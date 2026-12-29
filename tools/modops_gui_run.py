@@ -1,14 +1,9 @@
 from modops_stability import _process_image_path, _try, _windows_process_api, mo2_dialog_guard
 from modops_tool_engine import manifest
-import ctypes, filecmp, json, os, re, shutil, stat, subprocess, tempfile, time
-from pathlib import Path
+import ctypes, filecmp
 from modops_shared import use_shared, wapi
 use_shared(globals(), 'gui_run_c')
-from ctypes import byref as _byref, c_int as _cint, c_void_p as _cvp
-from re import M as _RM, search as _rsearch
-from contextlib import suppress as _sup
 from modops_win32 import dll as wdll
-from ctypes import POINTER as _cptr, create_unicode_buffer as _cub
 class AutogenError(RuntimeError): ui_tree = None
 sha256_text = sha256_json
 def default_fetch_json(url, timeout=3):
@@ -116,7 +111,7 @@ def set_aside_old_log(log_path):
 def check_switches(tool):
     if (allowed := tool.get("allowed_switches")) is None: return
     for arg in gl(tool, "args"):
-        if nany((re.fullmatch(p, str(arg)) for p in allowed)): raise AutogenError('UNSUPPORTED_SWITCH: {}: {}'.format(tool['label'], arg))
+        if nany((_rfull(p, str(arg)) for p in allowed)): raise AutogenError('UNSUPPORTED_SWITCH: {}: {}'.format(tool['label'], arg))
 def check_final_log(hooks, tool, *, attempts=3, pause=2):
     if not (spec := tool.get("final_log")): return []
     bad = _re_m(spec.get("errors"))
@@ -199,7 +194,7 @@ def set_grass_lod(exe, want, timeout, *, sleep=time.sleep, **api):
     density = max((h for h, ((top, left), _) in combos.items() if top == sub2(combos[mode], 0, 0) and left < sub2(combos[mode], 0, 1)),
             key=lambda h: sub2(combos[h], 0, 1))
     for h, value in ((mode, want["mode"]), (density, want["density"])):  # CB_SETCURSEL, then the notice a click would send
-        if str(value) not in sub2(combos, h, 1): raise AutogenError(f"UI_STEP_FAILED: grass LOD value {value} is not offered")
+        if str(value) not in sub2(combos, h, 1): raise AutogenError('UI_STEP_FAILED: grass LOD value %s is not offered' % value)
         form.send(h, 0x14E, sub2(combos, h, 1).index(str(value)))
         form.send(form.call("GetParent", form.W.HWND, (form.W.HWND,), h), 0x111, 1 << 16 | form.call("GetDlgCtrlID", _cint, (form.W.HWND,), h) & 0xFFFF, h)
     form.click(form.find("OK"))
@@ -254,7 +249,7 @@ def run_gui_tool(hooks, tool, *, evidence_path):
             if callable(ga(proc, "wait")) and not _wait_process_exit(proc, exit_wait):
                 hooks.terminate(proc.pid)
                 _wait_process_exit(proc, min(15, exit_wait))
-                raise AutogenError(f"EXIT_TIMEOUT: {label}: process did not exit after finish")
+                raise AutogenError('EXIT_TIMEOUT: %s: process did not exit after finish' % label)
             evidence["exit_code"] = code = proc.poll() if proc is not None else None
             if is_int(code) and code != 0: raise AutogenError('TOOL_EXIT_CODE: {}: {}'.format(label, code))
             upd_k(evidence, 'final_log status', check_final_log(hooks, tool), "SUCCESS")
@@ -267,7 +262,7 @@ def run_gui_tool(hooks, tool, *, evidence_path):
         if proc is not None and proc.poll() is None and vne(evidence, "status", "SUCCESS"):
             hooks.terminate(proc.pid)
             _wait_process_exit(proc, exit_wait)
-        evidence["seconds"] = round(hooks.now() - started, 1)
+        evidence["seconds"] = r1(hooks.now() - started)
         _try(lambda: write_json(Path(evidence_path), evidence, indent=1), None, OSError)
 def _tree_hashes(root):
     paths = lflt(isf, sorted(grglob(root)))
@@ -301,8 +296,7 @@ def install_output(ctx, snapshot, restore, produced, mod_name, *, schema, finger
     if (target := mp(ctx, mod_name)).is_symlink(): raise AutogenError(f"OUTPUT_TARGET_IS_LINK: {mod_name}")
     snap = snapshot(ctx, mods=[mod_name])
     stage = sfx_p(target, ".modops-new")
-    moved = False
-    swapped = False
+    moved = swapped = False
     is_dyndolod = schema == "modops.lod-auto.v1" and (geq(extra or {}, "tool", "dyndolod") or cf_start(mod_name, "dyndolod output"))
     with aside_owner(target):
         try:

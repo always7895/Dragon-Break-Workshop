@@ -1,5 +1,3 @@
-import os
-from pathlib import Path
 from modops_shared import use_shared, sha256_bytes as digest
 use_shared(globals(), 'compact_c')
 from modops_stability import eligibility, scan_formids
@@ -49,7 +47,7 @@ def _rewrite(ctx, path, provider, dependents, reference_index, data, *, for_comm
     candidate, stats = transform(data, mapping, light=True, upgrade_hedr=hedr_up)
     if hedr_up: verifier(data, candidate, mapping, stats, upgrade_hedr=True)
     else: verifier(data, candidate, mapping, stats)
-    return mapping, candidate, stats, hedr_up, tuple(gor(info, "_regen_deps", ()))
+    return mapping, candidate, stats, hedr_up, tuple(gt(info, "_regen_deps"))
 def preview_one(ctx, name, *, provider, dependents=(), reference_index=None, allow_hedr_upgrade=False):
     if not _esp_ok((path := mp(ctx, provider, name))): return _QT102
     try:
@@ -79,6 +77,10 @@ def budget_compaction_projection(ctx, entries):
         plugin for plugin, owner, key in todo
         if preview_one(ctx, plugin, provider=owner, dependents=gt(depends, key), reference_index=ref_idx)[0]
     ]
+def _rel_mod(ctx): return __import__("modops_relief") if ga(ctx, "profile_dir") and isd(ctx.profile_dir) else None
+def _has_tx(ctx, rel, name, min_l, exact=False):
+    return any((veq(t, "layer", min_l) if exact else vgt(t, "layer", min_l))
+               and any(cfk(r, "plugin") == cf(name) and ng(r, "restored_at") for r in gseq(t, "receipts")) for t in rel._act_txs(ctx))
 def compact_one(ctx, name, *, provider, dependents=(), allow=True, verifier=validate_rewrite, reference_index=None, allow_hedr_upgrade=False):
     def skip(reason, **extra): return {"plugin": name, "mod": provider, "status": "SKIPPED", "reason": reason, **extra}
     path = mp(ctx, provider, name)
@@ -93,6 +95,10 @@ def compact_one(ctx, name, *, provider, dependents=(), allow=True, verifier=vali
         if is_dict(prev := read_json_or(receipt, {}, encoding="utf-8")) and isf(orig_file):
             orig_hash = digest(orig_file.read_bytes())
             if geq(prev, "target_sha256", before_hash) and orig_hash == prev.get("source_sha256"):
+                if (rel := _rel_mod(ctx)) and not _has_tx(ctx, rel, name, 2, exact=True):
+                    rel.sync_l2_receipt(ctx, provider, name, orig_file.read_bytes(), data,
+                                        {i16(k): i16(v) for k, v in gmap(prev, "formids").items()},
+                                        hedr_upgraded=gb(prev, "hedr_upgraded"), invalidated=gseq(prev, "invalidated_generators"))
                 return mk('plugin mod status source_sha256', name, provider, "ALREADY_COMPACTED", prev["source_sha256"])
             if geq(prev, "source_sha256", before_hash) and orig_hash == before_hash: archive_receipt(rdir, name)
         if exi(receipt) or exi(orig_file): return skip("RECEIPT_CONFLICT")
@@ -117,8 +123,8 @@ def compact_one(ctx, name, *, provider, dependents=(), allow=True, verifier=vali
         unlink_ok(receipt)
         raise
     finally: unlink_ok(temp)
-    if ga(ctx, "profile_dir") and isd(ctx.profile_dir):
-        __import__("modops_relief").sync_l2_receipt(ctx, provider, name, data, candidate, mapping, hedr_upgraded=hedr_up, invalidated=regen_deps)
+    if rel := _rel_mod(ctx):
+        rel.sync_l2_receipt(ctx, provider, name, data, candidate, mapping, hedr_upgraded=hedr_up, invalidated=regen_deps)
     return mk('plugin mod status new_records source_sha256 target_sha256 hedr_upgraded invalidated_generators',
         name, provider, "COMPACTED", len(mapping), before_hash, rec["target_sha256"], hedr_up, list(regen_deps),
     )
@@ -146,7 +152,12 @@ def restore_compact_cli(ctx, plugin, *, provider=None):
         for p in f.iterdir() if isf(p) and ncf(p) == plugin.casefold()
     ]
     if lne(cands, 1): raise ModopsError('restore-compact: expected one installed {}, found {}'.format(plugin, len(cands)))
+    rel = _rel_mod(ctx)
+    if rel and _has_tx(ctx, rel, plugin, 2): raise ModopsError("RELIEF_HIGHER_LAYER_ACTIVE: run restore-relief before restore-compact for " + plugin)
+    prev_rec = read_json_or(cands[0].with_name(".modops-compact") / (cands[0].name + ".json"), None, encoding="utf-8")
+    inv = set(gseq(prev_rec, "invalidated_generators")) if is_dict(prev_rec) else set()
     out = restore_compacted(cands[0])
-    if ga(ctx, "profile_dir") and isd(ctx.profile_dir):
-        __import__("modops_relief").mark_plugin_restored(ctx, plugin, layer=2)
+    if rel:
+        inv.update(rel.mark_plugin_restored(ctx, plugin, layer=2))
+        if inv: rel.invalidate_step6_receipts(ctx, sorted(inv))
     return out

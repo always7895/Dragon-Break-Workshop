@@ -1,10 +1,8 @@
 """C1 quality ladder: presets (Community Shaders + INI keys) tried highest first, each on a fresh launch."""
-import math
-from pathlib import Path
 from modops_shared import use_shared
 use_shared(globals())
 SCHEMA = "modops.c1.v1"
-CONFIG = Path(__file__).resolve().parent.parent / 'config/c1-presets.json'
+CONFIG = REPO_ROOT / 'config/c1-presets.json'
 def _vista(key, editor_id, form_id, world_id, world): return mk('key command editor_id form_id kind exact worldspace_form_id worldspace_editor_id', key,
         "coc " + editor_id.lower(), editor_id, form_id, "exterior", True, world_id, world)
 VISTAS = {r[0]: _vista(*r) for r in qa_table("c1_vistas")}
@@ -31,14 +29,14 @@ def run_stage(specs, *, hop, vista, warmup_s, wait, fg):
 def gate(c1, count=3):
     rows = glist(c1 or {}, "vistas")
     bad = nx((r for r in rows if vne(r, "status", "PASS")))
-    return (bad["status"], bad["reason"]) if bad else (("PASS", "C1_GATES_MET") if lge(rows, count) else ("UNVERIFIED", "C1_VISTAS_MISSING"))
+    return (bad["status"], bad["reason"]) if bad else (_QT4018 if lge(rows, count) else _QT4017)
 def _fps(v): return type(v) in (int, float) and math.isfinite(v) and v > 0
 def fg_eval(on_fps, off_fps, *, ratio_max=1.25, interop_ms=1.0, fps_ceiling=120.0, refresh_hz=None, min_samples=3):
     caps = lflt(_fps, (fps_ceiling, refresh_hz))
     keys = sorted(k for k in on_fps.keys() & off_fps.keys() if _fps(on_fps[k]) and _fps(off_fps[k]))
     out = {"ratio_max": ratio_max, "interop_ms": interop_ms, "ceiling_fps": min(caps) if caps else None}
     if llt(keys, min_samples): return dict(out, status="UNVERIFIED", reason="FG_AB_SAMPLES_MISSING", recommend="fg-off")
-    ratios = {k: round(max(1000 / on_fps[k] - interop_ms, 0.0) * off_fps[k] / 1000, 3) for k in keys}
+    ratios = {k: r3(max(1000 / on_fps[k] - interop_ms, 0.0) * off_fps[k] / 1000) for k in keys}
     base = min(off_fps[k] for k in keys)
     worst = max(ratios.values())
     upd_k(out, 'ratios worst base_fps', ratios, worst, base)
@@ -46,7 +44,7 @@ def fg_eval(on_fps, off_fps, *, ratio_max=1.25, interop_ms=1.0, fps_ceiling=120.
     ok = worst <= ratio_max
     return dict(out, status="PASS" if ok else "FAIL", recommend="fg-on" if ok else "fg-off", reason="FG_AB_WITHIN_RATIO" if ok else "FG_FRAME_TIME_ABOVE_RATIO")
 def fg_ab(on, off, ratio_max, *, interop_ms=0.0, fps_ceiling=None, refresh_hz=None, min_samples=3):
-    if on.get("fg") is not True or off.get("fg") is not False: return _unverified("FG_STATE_NOT_PROVEN", ratio_max=ratio_max)
+    if gnis(on, "fg") or gnf(off, "fg"): return _unverified("FG_STATE_NOT_PROVEN", ratio_max=ratio_max)
     fps = lambda t: {r["key"]: g0(gmap(r, "frame_time"), "median_fps") for r in t["vistas"]}  # noqa: E731
     return fg_eval(fps(on), fps(off), ratio_max=ratio_max, interop_ms=interop_ms, fps_ceiling=fps_ceiling, refresh_hz=refresh_hz, min_samples=min_samples)
 def _with_fg(preset, mode):
@@ -59,7 +57,7 @@ def _trial(name, variant, preset, run, apply, fg_mode, idle=dict):
     return mk('name variant status reason fg vistas', name, variant, status, reason, c1.get("fg"), glist(c1, "vistas"))
 def _gain(on, off, ratio=1.15):  # FG on needs >= ratio x FG off on worst vista
     worst = lambda t, k: min(g0(gmap(r, "frame_time"), k) for r in t["vistas"])  # noqa: E731
-    return any(worst(on, k) > ratio * worst(off, k) for k in ("p1_low_fps", "median_fps"))
+    return any(worst(on, k) > ratio * worst(off, k) for k in _QT4016)
 def run_ladder(cfg, *, run, apply, save, readback, idle=dict, fg_capable=True):
     report = (mk('schema status reason presets winner fg_ab readback fg_rollback selected_fg', SCHEMA, "FAIL", "NO_PRESET_PASSED", [], None,
             None, None, False, None))
@@ -93,7 +91,7 @@ def run_ladder(cfg, *, run, apply, save, readback, idle=dict, fg_capable=True):
         report["readback"] = readback()
         s0 = "PASS" if report["fg_rollback"] or vno(report, "fg_ab") else sub2(report, "fg_ab", "status")
         s1 = sub2(report, "readback", "status")
-        report.update(status="PASS" if (s0, s1) == ("PASS", "PASS") else ("FAIL" if "FAIL" in (s0, s1) else "UNVERIFIED"), reason=("C1_PASS_FG_OFF" if report["fg_rollback"] else "C1_PASS") if (s0, s1) == ("PASS", "PASS") else (("FG_AB_" + s0) if s0 != "PASS" else ("READBACK_" + s1)))
+        report.update(status="PASS" if (s0, s1) == _QT4015 else ("FAIL" if "FAIL" in (s0, s1) else "UNVERIFIED"), reason=("C1_PASS_FG_OFF" if report["fg_rollback"] else "C1_PASS") if (s0, s1) == _QT4015 else (("FG_AB_" + s0) if s0 != "PASS" else ("READBACK_" + s1)))
     save(report)
     return report
 def demote(profile_dir, world, apply, cfg=None):
@@ -106,8 +104,7 @@ def demote(profile_dir, world, apply, cfg=None):
     presets = (cfg or load_config())["presets"]
     names = plk(presets, "name")
     won = g2(rep := read_json_or(path, {}, encoding="utf-8"), "winner", "name")
-    if nsw(reason, ("PERF_P1_LOW_FPS_BELOW",
-        "PERF_MEDIAN_FPS_BELOW")) or won not in names or _fps(a) and a > fl and (m is None or _fps(m) and m >= fl): return
+    if nsw(reason, _QT4014) or won not in names or _fps(a) and a > fl and (m is None or _fps(m) and m >= fl): return
     fg_on = any((t["name"], t["variant"], t["status"]) == (won, "fg-on", "PASS") for t in gt(rep, "presets")) and g2(rep, "fg_ab", "status") == "PASS"
     if fg_on and ng(rep, "selected_fg"): low = _with_fg(presets[names.index(won)], 1)
     elif won != names[-1]: low = _with_fg(presets[names.index(won) + 1], 0)

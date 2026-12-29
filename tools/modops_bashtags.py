@@ -1,10 +1,6 @@
-import contextlib, os, struct, zlib
-from pathlib import Path
 from modops_conflicts import COMPRESSED, decompress_record, iter_subrecords
 from modops_shared import use_shared
 use_shared(globals(), 'bashtags_c')
-from re import I as _RI, compile as _rcomp
-from re import error as _rerr
 class Unknown:
     _instance = None
     def __new__(cls):
@@ -16,8 +12,7 @@ UNKNOWN = Unknown()
 class MasterlistError(ValueError): pass
 def _scan(text, flow=False):
     quote = None
-    depth = 0
-    i = 0
+    depth = i = 0
     while lgt(text, i):
         c = text[i]
         if quote == "'":
@@ -239,14 +234,14 @@ class Masterlist:
                 for t in _list(data.get("bash_tags"))], [PluginEntry(p) for p in _list(data.get("plugins")) if is_dict(p)], {}, []
         for pos, entry in enumerate(self.plugins):
             entry.position = pos
-            (self.regexes if entry.regex else self._exact.setdefault(ncf(entry), [])).append(entry)
+            (self.regexes if entry.regex else sdl(self._exact, ncf(entry))).append(entry)
     def entries_for(self, plugin_name):
         return sk(list(gl(self._exact, cf(plugin_name))) + [e for e in self.regexes if e.matches(plugin_name)], ag('position'))
 def load_masterlist(path, expected_sha256=None):
     raw = rbytes(path)
     if expected_sha256 and cfne(digest := sha256_bytes(raw),
             cf(expected_sha256)): raise MasterlistError('masterlist sha256 {} does not match the pin {}'.format(digest, expected_sha256))
-    return Masterlist(parse_yaml(raw.decode("utf-8-sig")), sha256_bytes(raw))
+    return Masterlist(parse_yaml(dec_s(raw)), sha256_bytes(raw))
 def _tokens(text):
     out = []
     pos = 0
@@ -342,7 +337,7 @@ class _Parser:
         if name == "checksum" and leq(args, 2) and sub2(args, 0, 0) == "str":
             if ctx.checksums is None or (ex := has(strs[0])) is not True: return UNKNOWN if ctx.checksums is None else ex
             if (crc := ctx.checksums(strs[0])) is None: return UNKNOWN
-            try: return crc == int(sub2(args, 1, 1), 16)
+            try: return crc == i16(sub2(args, 1, 1))
             except ValueError: return UNKNOWN
         if name in _QT1 and leq(args, 3) and plk(args, 0) == ["str", "op", "str"]:
             op = sub2(args, 1, 1)
@@ -369,7 +364,7 @@ def parse_bash_tags(text): return uniq((p.strip() for g in _BASH.findall(text or
 def read_description(path):
     with (path := Path(path)).open("rb") as s:
         ban(lne(head := s.read(24), 24) or head[:4] != b"TES4", f"{path.name} does not start with TES4")
-        size, flags = struct.unpack_from("<II", head, 4)
+        size, flags = _upf("<II", head, 4)
         ban(lne(body := s.read(size), size), f"{path.name} TES4 body is truncated")
     for _t, payload in iter_subrecords(decompress_record(body) if flags & COMPRESSED else body, wanted={b"SNAM"}):
         raw = payload.split(b"\0", 1)[0]
@@ -389,14 +384,14 @@ class DataFileResolver:
             while stack:
                 folder, prefix = stack.pop()
                 dkey = prefix[:-1]
-                with contextlib.suppress(PermissionError), os.scandir(folder) as it:
+                with _sup(PermissionError), os.scandir(folder) as it:
                     for entry in it:
                         low = ncf(entry)
                         rel = prefix + low
                         if isd_ns(entry): ap(stack, entry.path, rel + "/")
                         elif entry.is_file():
                             self._index[rel] = p_ent(entry)
-                            self._dirs.setdefault(dkey, {})[low] = entry.name
+                            sdd(self._dirs, dkey)[low] = entry.name
     def _resolve(self, path):
         norm = sl(str(path)).strip("/")
         if norm.startswith("../"): return None if self.game_root is None else (t if (t := self.game_root / norm[3:]).is_file() else False)
@@ -424,8 +419,8 @@ FORMID_LAYOUT = {(t, s): {k: tuple(v) if k.endswith("fids") else v for k, v in r
 PHASE1_TAGS = {k: tuple(v) for k, v in vit(_TAG_DATA, "phase1_tags")}
 TAG_ALIASES = _TAG_DATA["tag_aliases"]
 def tags_covering(record_type, subrecord, tag_names):
-    rt = record_type.decode() if isinstance(record_type, bytes) else str(record_type)
-    sub = subrecord.decode() if isinstance(subrecord, bytes) else str(subrecord)
+    rt = record_type.decode() if is_by(record_type) else str(record_type)
+    sub = subrecord.decode() if is_by(subrecord) else str(subrecord)
     return [name for name in (t for n in tag_names for t in TAG_ALIASES.get(n,
             [n])) if any((ts is None or rt in ts) and (ss is None or sub in ss) for ts, ss in gt(TAG_COVERAGE, name))]
 def file_crc32(path):

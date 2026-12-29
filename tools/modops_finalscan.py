@@ -1,17 +1,10 @@
-from contextlib import suppress
-import configparser, lzma, zlib
-from collections import Counter
-from pathlib import Path
+import lzma
 import modops_contracts_leaf as cc
 from modops_size import load_order_master_digest
 import modops_translate as tr
-from struct import unpack_from as _up
-from struct import error as _SE
 from modops_translate import FILL_MOD as _FM
 from modops_shared import use_shared
 use_shared(globals(), 'finalscan_c')
-from json import loads as _jloads
-from zlib import error as _zerr
 from modops_contracts_leaf import missing_glyphs as _con_missing_glyphs
 from modops_translate import (
     FILL_MOD as _tra_FILL_MOD, _ASSET_TEXT as _tra__ASSET_TEXT, _CS_EN as _tra__CS_EN, _CS_ZHTW as _tra__CS_ZHTW, _INI_PAIR as _tra__INI_PAIR, _archives as _tra__archives, _decode_data as _tra__decode_data, _decode_utf8 as _tra__decode_utf8, _load_json_dups as _tra__load_json_dups, _parent_semantic_record as _tra__parent_semantic_record, _parse_translation_txt_data as _tra__parse_translation_txt_data, _pex_string_table as _tra__pex_string_table, _plugin_field_text as _tra__plugin_field_text, _stem as _tra__stem, _translation_txt_pairs as _tra__translation_txt_pairs, _txt_lines as _tra__txt_lines, _winning_parent_index as _tra__winning_parent_index, decode_text as _tra_decode_text, is_translation_key as _tra_is_translation_key, iter_skse_tween_values as _tra_iter_skse_tween_values, keep_source_reason as _tra_keep_source_reason, mcm_display_strings as _tra_mcm_display_strings, owner_terms as _tra_owner_terms, skse_ui_pattern as _tra_skse_ui_pattern, strings_kind as _tra_strings_kind, translation_source as _tra_translation_source,
@@ -29,8 +22,7 @@ def _whole_swf(ok):
 def _swf_glyphs(data): return set().union(*(glyphs for _, glyphs in _swf_fonts(data)))
 def _swf_fonts(data):
     _whole_swf(lge(data, 8))
-    _v1 = data[:3]
-    if _v1 == b"CWS": data = data[:8] + zlib.decompress(data[8:])
+    if (_v1 := data[:3]) == b"CWS": data = data[:8] + zlib.decompress(data[8:])
     elif _v1 == b"ZWS":
         _whole_swf(lge(data, 17))
         data = data[:8] + lzma.LZMADecompressor(lzma.FORMAT_ALONE).decompress(data[12:17] + b"\xff" * 8 + data[17:])  # unknown size: accepts streams with or without an end marker
@@ -74,8 +66,8 @@ def _ttf_glyphs(data):
             if (fmt := _up(">H", data,
                     sub)[0]) == 4:  # shortcut: glyph-0 holes inside a segment count as covered, decode idRangeOffset if a font relies on them
                 n = _up(">H", data, sub + 6)[0] // 2
-                ends = _up(f">{n}H", data, sub + 14)
-                starts = _up(f">{n}H", data, sub + 16 + 2 * n)
+                ends = _up('>%sH' % n, data, sub + 14)
+                starts = _up('>%sH' % n, data, sub + 16 + 2 * n)
                 out.update(chr(c) for s, e in zip(starts, ends) for c in range(s, min(e, 0xFFFE) + 1))
             elif fmt == 12:
                 for g in range(_up(">I", data, sub + 12)[0]):
@@ -113,7 +105,7 @@ def _vfs_bytes(sc, rel, *, include_game_bsa=True, cache=None):
     for bsa in bsas:
         if nisf(bsa): continue
         if (inv := cache.get(bsa)) is None:
-            try: inv = cache[bsa] = {cfn(r): r for r in _tra__archives.bsa_inventory(bsa)}
+            try: inv = cache[bsa] = by_cfn(_tra__archives.bsa_inventory(bsa))
             except _READ_ERRORS: inv = cache[bsa] = {}
         if (ent := inv.get(rel.casefold())) is not None:
             size, flags = gv(ent, 'length flags')
@@ -141,18 +133,17 @@ def extract_profile_font_glyphs(sc):
         found = {}
         for root in (f / sub for f in folders if isd(f / sub)): found.update((relp(p, root).casefold(), p) for p in root.glob(pattern))
         return [g for p in found.values() if (g := _cached_ttf(p))]
-    for lib in _FONTLIB.findall(cfg_raw.decode("utf-8-sig", "replace")):
+    for lib in _FONTLIB.findall(dec_sr(cfg_raw)):
         declared.add(kind := "handwritten" if "handwritten" in (rel := tr._resource_path(lib)) else "book" if "skyrimbooks" in rel else "ui")
         sets[kind] |= vfs_swf(rel, lib)
     if "book" not in declared: sets["book"] = set(sets["ui"])
     smf_en = False
-    smf_pri = ""
-    cs_lang = ""
+    smf_pri = cs_lang = ""
     cs_cjk = set()
     with suppress(OSError, *_DECODE_ERRORS, configparser.Error):
         if (ini := loose("skse/plugins/sksemenuframework.ini")) is not None:
             cp = configparser.ConfigParser(interpolation=None, strict=True)
-            cp.read_string(ini.decode("utf-8-sig"))
+            cp.read_string(dec_s(ini))
             if fs_sec := nx((s for s in cp.sections() if cfeq(s, "fonts"))):
                 smf_en, smf_pri = (scf(cp.get(fs_sec, key, fallback="")) for key in _QT9)
                 smf_en = smf_en == "true"
@@ -161,7 +152,7 @@ def extract_profile_font_glyphs(sc):
     sets["smf"] = vfs_swf("interface/fonts_en.swf") | smf_ttf | (vfs_swf("interface/fonts_cn.swf") if smf_en and smf_pri == "futura condensed (cn)" else set())
     with suppress(OSError, *_DECODE_ERRORS, AttributeError):
         if (su := loose("skse/plugins/communityshaders/settingsuser.json")) is not None:
-            cs_lang = gstr(gmap(_jloads(su.decode("utf-8-sig")), "General"), "Language")
+            cs_lang = gstr(gmap(_jloads(dec_s(su)), "General"), "Language")
     if cs_lang == "zh_TW":
         wf = Path(env("WINDIR", r"C:\Windows"), "Fonts")
         cs_cjk = next((g for fn in _QT8 if (g := _cached_ttf(wf / fn))), set())
@@ -176,7 +167,7 @@ def load_allowlist(path=None):
     problems = []
     for i, entry in enumerate(gl(data, "entries") if is_dict(data) else []):
         if ndict(entry) or not strip_s(gstr(entry, "reason")) or nany((gnin(entry, f, _QT101) for f in _MATCH_FIELDS)):
-            problems.append(f"allowlist entry {i}: needs a reason and a matcher field")
+            problems.append('allowlist entry %s: needs a reason and a matcher field' % i)
         else: entries.append(entry)
     return entries, problems
 def _allowed(gap, entries):
@@ -287,8 +278,14 @@ def _translation_files(sc, language, vt=None):
             except ValueError: continue
             for ln in filter(None, lines): add(f"{rel} (rogue)", ln)
             continue
-        ok_p, fb, cur_non, orig_non, extra_bad = True, None if language == "english" else rel[:-len(language + ".txt")] + "english.txt", None, None, False
-        pairs, keys, src_mod, orig_pairs, plain = [], set(), _src_mod(sc, rel, mod, fb), None, None
+        ok_p = True
+        fb = None if language == "english" else rel[:-len(language + ".txt")] + "english.txt"
+        cur_non = orig_non = None
+        extra_bad = False
+        pairs = []
+        keys = set()
+        src_mod = _src_mod(sc, rel, mod, fb)
+        orig_pairs = plain = None
         try:
             raw_b = path.read_bytes()
             pairs = _tra__translation_txt_pairs(raw_b)
@@ -457,7 +454,7 @@ def _winning_strings(sc, vt=None, final=None):
 class _JObj(list): pass
 def _json_str_leaves(obj):
     if is_text(obj): yield obj
-    elif isinstance(obj, (dict, list)):
+    elif isinstance(obj, _T_DL):
         for v in obj.values() if is_dict(obj) else (v for _, v in obj) if isinstance(obj, _JObj) else obj: yield from _json_str_leaves(v)
 def _check_fill_json(cur_raw, orig_raw, allow_key, *, cs_from_en=False, allow_orig_dups=False):
     def load(raw): return (_jloads(raw, object_pairs_hook=_JObj), ()) if allow_orig_dups else _tra__load_json_dups(raw)
@@ -526,14 +523,13 @@ def _mcm_values(sc, vt=None):
         if wraps(rel, "mcm/config/", ".json"):
             filled = mod == _FM
             src_mod = _src_mod(sc, rel, mod)
-            orig_raw = None
-            orig_v = None
+            orig_raw = orig_v = None
             if filled and (op := _orig_prov(sc, rel)) is not None:
                 with suppress(OSError, ValueError): orig_v = list(tr.mcm_display_strings(tr._load_json_dups(orig_raw := _tra__decode_data(op.read_bytes()))[0]))
             try:
                 raw_b = path.read_bytes()
                 bad_enc = not filled and _tra__decode_utf8(raw_b) is None
-                cur_raw = raw_b.decode("utf-8-sig") if filled else _tra__decode_data(raw_b)
+                cur_raw = dec_s(raw_b) if filled else _tra__decode_data(raw_b)
                 doc, dups = _tra__load_json_dups(cur_raw)
                 cur_v = list(_tra_mcm_display_strings(doc))
                 for i, t in enumerate(cur_v):
@@ -609,7 +605,7 @@ def _skse_values(sc, vt):
     checked = vt is not None
     def add(text="", formid=None, *, surface, tag="", **flags): out.append(_row(('%s%s (%s)' % (rel, tag, src_m)), text, src_m, surface, rel, formid, **flags))
     def text_of(path):
-        try: return path.read_bytes().decode("utf-8-sig") if path is not None else None
+        try: return dec_s(path.read_bytes()) if path is not None else None
         except _E_OU: return
     def values_of(path):
         try: return _tra_iter_skse_tween_values(rel, path)
@@ -656,7 +652,7 @@ def _skse_values(sc, vt):
             shown = len(out)
             raw_ok_ini = False
             with suppress(OSError, ValueError):
-                raw_ok_ini = rel.endswith(".ini") and all(ln.lstrip().startswith((b";", b"#")) or _tra__decode_utf8(ln) is not None for ln in path.read_bytes().splitlines())
+                raw_ok_ini = rel.endswith(".ini") and all(ln.lstrip().startswith(_QT4027) or _tra__decode_utf8(ln) is not None for ln in path.read_bytes().splitlines())
                 for k, v in _tra_iter_skse_tween_values(rel, path, fallback=True)[1]:
                     if is_text(v) and v.strip() and not (raw_ok_ini and _tra_keep_source_reason(v)): add(v, k, surface=bad_s, tag=f" {k}", _raw_corrupt=True)
             if leq(out, shown) and not raw_ok_ini: add(surface=bad_s, _raw_corrupt=True)
@@ -666,10 +662,14 @@ def _record_key(gap): return gap.get("origin"), gap.get("object_id")
 def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="english", sample_limit=40, simplified_only=None, glyphs=None):
     learned = pf(ctx, "modops-translate-dictionary.json") if ga(ctx, "profile_dir") else None
     dictionary = learned if learned is not None and isf(learned) else tr.ROOT / "config/cht-dictionary.json"
-    sc = scan if scan is not None else tr._scan_with_prior_fill(ctx, dictionary)[0]
+    sc = (scan if scan is not None else tr._scan_with_prior_fill(ctx, dictionary)[0])
     (entries, allow_problems), ucfg = load_allowlist(allowlist_path), tr._config(tr.TAIWAN_UNIFY_PATH, tr._unify_rules)
     listed = _allowlist_matcher(entries)
-    left, kept, allowed, vt, vt_auto, parsed = [], 0, 0, ga(sc, "validated_targets"), False, getattr(sc, "parsed", ())
+    left = []
+    kept = allowed = 0
+    vt = ga(sc, "validated_targets")
+    vt_auto = False
+    parsed = getattr(sc, "parsed", ())
     fill_archives = [a for a in gseq(_attr(sc, "runtime"), "loaded_archives") if is_dict(a) and geq(a, "mod", _FM)]
     if vt is None and ga(ctx, "mo2") is not None and (fill_archives or any(geq(p, "mod", _tra_FILL_MOD) for p in parsed) or any(m == _tra_FILL_MOD for m,
         _ in _attr(sc, "winners").values())):

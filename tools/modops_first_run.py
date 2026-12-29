@@ -1,5 +1,4 @@
 """Normal GO/PLAY pinned first-run native component (offline, snapshot-owned)."""
-import json
 from modops_shared import use_shared
 use_shared(globals())
 from modops_tool_engine import ROOT
@@ -17,9 +16,9 @@ def verify_pin():
     except _E_OV as exc: raise FirstRunError("missing first-run policy") from exc
     if gne(policy, "schema", "modops.first-run-policy.v1") or gne(policy, "runtime", "1.7.104") or gne(policy, "plugin",
             "ModOpsFirstRun") or gne(policy, "mo2_mod",
-                    MOD_NAME) or policy.get("normal_go_play") is not True: raise FirstRunError("invalid normal GO/PLAY first-run policy")
+                    MOD_NAME) or gnis(policy, "normal_go_play"): raise FirstRunError("invalid normal GO/PLAY first-run policy")
     for path, key in ((SOURCE, "source_sha256"), (DLL, "dll_sha256")):
-        if nisf(path) or sha256(path) != policy.get(key): raise FirstRunError(f"first-run {key} pin mismatch")
+        if nisf(path) or sha256(path) != policy.get(key): raise FirstRunError('first-run %s pin mismatch' % key)
     header = __import__("modops_stability").parse_skse_version(DLL)
     if gne(header, "status", "HEADER_OK") or gne(header, "name", "ModOpsFirstRun") or ng(header,
             "compatible"): raise FirstRunError("first-run native DLL header is not compatible")

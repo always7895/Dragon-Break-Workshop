@@ -1,10 +1,6 @@
 """Traditional Chinese coverage, dictionary harvest and text fill for the whole modlist (stdlib only)."""
-from contextlib import suppress
-import html, math, os, re, struct, sys, threading, time, unicodedata, zlib
+import html
 from concurrent.futures import ThreadPoolExecutor
-from collections import Counter, defaultdict
-from functools import lru_cache
-from pathlib import Path
 import modops_vfs_engine as _archives
 from modops_conflicts import PluginError, effective_load_order, iter_records, iter_subrecords, read_tes4
 from modops_contracts_leaf import KANA as _KANA, TAG as _TAG, has_cyrillic, has_hangul
@@ -12,27 +8,16 @@ from modops_decision_engine import tes4_bytes as _tes4_bytes
 from modops_lstring import (_body as _record_body, _child, _sub_bytes as _encode_sub, build_table as _build_strings_table, encode_entry as _encode_strings_entry, string_spans as _lstring_spans, table_kind as strings_kind)
 from modops_vfs_engine import _lz4_decode, _u32, open_plugin as _open_plugin, pex_string_table as _pex_string_table
 import modops_owner_terms as owner_terms, modops_s2twp as s2twp
-from json import loads as _jl
-from re import compile as _rc, escape as _resc, fullmatch as _rfm, sub as _rsub
-from struct import pack as _pk, unpack_from as _up
-from struct import error as _SE
 from modops_shared import use_shared
 use_shared(globals())
-from hashlib import sha256 as _sha256
-from re import I as _RI, findall as _rfind, search as _rsearch
-from struct import unpack as _upk
-from configparser import ConfigParser as _CfgParser
-from struct import pack_into as _pki
-from threading import Lock as _Lock
 from modops_owner_terms import file_stamp as _own_file_stamp, one_stat_per_run as _own_one_stat_per_run
 from modops_s2twp import _tables as _s2t__tables, convert as _s2t_convert
 from modops_vfs_engine import BASE_PLUGINS as BASE_MASTERS, bsa_member_data as _vfs_bsa_member_data
-from configparser import Error as _CfgErr
-from marshal import dumps as _mdumps, loads as _mloads
+from modops_vfs_engine import SP_FULLNAME, _ce_won, sp_english
 _ul = uniq
 def _ut(x): return tuple(dict.fromkeys(x))
 load_consts(globals(), "translate_rx")
-_PARSE_ERRORS = (ValueError, _SE, zlib.error)  # PluginError, UnicodeError and JSON errors are ValueErrors
+_PARSE_ERRORS = (ValueError, _SE, _zerr)  # PluginError, UnicodeError and JSON errors are ValueErrors
 _READ_ERRORS = (OSError, *_PARSE_ERRORS)
 ROOT = REPO_ROOT
 _CT = read_json(ROOT / "config/cht-tables.json")
@@ -94,7 +79,7 @@ def _s2twp_output(text):
         pos = m.end()
     return j0([*out, _s2t_convert(text[pos:])])
 FORCED_WORDS_PATH, TAIWAN_UNIFY_PATH, PEX_NOTIFICATIONS_PATH, SKSE_UI_CONFIG_PATH = (
-    ROOT / f"config/cht-{n}.json" for n in _QT59
+    ROOT / ('config/cht-%s.json' % n) for n in _QT59
 )
 _CFG_CACHE = {}
 def _config(path, build):
@@ -251,7 +236,7 @@ def japanese_plugins(parsed):
     return names
 def is_japanese_source(text, *, japanese_plugin=False): return has_kana(text) or (japanese_plugin and _CJK_RE.search(_TAG.sub(" ", text)) is not None)
 def _validated_pair(text, pair):
-    return (isinstance(pair, tuple) and leq(pair, 2) and veq(pair, 1, text) and (vne(pair, 0,
+    return (is_tup(pair) and leq(pair, 2) and veq(pair, 1, text) and (vne(pair, 0,
             pair[1]) or classify_source(pair[0]) == "CHS") and is_text(pair[0]) and bool(pair[0]) and (classify_source(pair[0]) != "CHT"
                     or is_japanese_source(pair[0], japanese_plugin=True) or is_mojibake_text(pair[0])) and _clean_cht(pair[1]))
 def _owner_fold(text):
@@ -367,8 +352,8 @@ def _is_ambig_big5_l1(b, tg, cjkg, gbk_bi2, punct, cht_bi1=()):
         cht_bi1) >= _c0 - 1 else lle(cjkg, 2) and all(c in _known_han() or _big5_l1(c) for c in c950) and (_bi_hits(tg,
         gbk_bi2) == 0 or (_c0 == 2 and veq(c950, 0, c950[1])))
 def _is_1c_b5_gbk_ambig(b, txt):
-    if lne(cjk := [c for c in txt if _is_cjk(c)], 1) or (gt := _decode_utf8(b, "gbk")) is None: return False
-    return not (_emb_cjk(b, gt) or _bad_non_cjk(gt, _decode_stats()[5])) and leq(gc := [c for c in gt if _is_cjk(c)], 1) and vne(gc, 0,
+    if lne(cjk := lflt(_is_cjk, txt), 1) or (gt := _decode_utf8(b, "gbk")) is None: return False
+    return not (_emb_cjk(b, gt) or _bad_non_cjk(gt, _decode_stats()[5])) and leq(gc := lflt(_is_cjk, gt), 1) and vne(gc, 0,
             cjk[0]) and _gbk_l1(gc[0])
 def _is_4b_cyr_big5_ambig(b, punct):
     if lne(b, 4) or (t950 := _decode_utf8(b, "cp950")) is None: return False
@@ -605,7 +590,7 @@ def _official_bsa_strings(game_dir, stem, kind, cache=None):
     if (key := (str(bsa := Path(game_dir, 'Data/Skyrim - Interface.bsa')), stem_cf, kind_cf)) not in (cache := nn(cache, {})):
         if nisf(bsa): return {}, {}
         try:
-            if (inv := cache.get(("inv", str(bsa)))) is None: inv = cache[("inv", str(bsa))] = {cfn(r): r for r in _archives.bsa_inventory(bsa)}
+            if (inv := cache.get(("inv", str(bsa)))) is None: inv = cache[("inv", str(bsa))] = by_cfn(_archives.bsa_inventory(bsa))
             total = fsz(bsa)
             with bsa.open("rb") as h:
                 out = {lang: parse_strings(_vfs_bsa_member_data(h, r, total),
@@ -636,7 +621,7 @@ def _repair_string(sid, raw, dictionary, cn_map, en_map, *, surface="localized_s
 def repair_corrupted_strings(data, kind, dictionary, cn_map, en_map): return _rewrite_strings(data, kind, lambda sid, raw: _repair_string(sid, raw, dictionary, cn_map, en_map))
 def _origins(masters, path): return cfl(masters) + [ncf(path)]
 def _record_error(path, kind, form_id, pos,
-        exc): return PluginError('{}: {} {:08X} at file offset {} (payload starts {}): {}'.format(path.name, kind.decode('latin-1'), form_id, pos,
+        exc): return PluginError('{}: {} {:08X} at file offset {} (payload starts {}): {}'.format(path.name, dec_l(kind), form_id, pos,
                 pos + 24, exc))
 _VMAD_FIXED = {0: 0, 1: 8, 3: 4, 4: 4, 5: 1}
 _VMAD_ARRAY = {11: 8, 13: 4, 14: 4, 15: 1}
@@ -652,12 +637,12 @@ def _vmad_spans(p, *, all_strings=False, objs=None):
     ver, fmt, scripts = _upk("<hhH", take(6))
     ban(ver not in _QT105 or fmt != 2, "unsupported VMAD version")
     for _ in range(scripts):
-        script = wstr()[1].decode("latin-1").casefold()
+        script = dec_l(wstr()[1]).casefold()
         _ = take(1)
         for _ in range(_upk("<H", take(2))[0]):
-            name, (ptype, _status) = wstr()[1].decode("latin-1").casefold(), take(2)
+            name, (ptype, _status) = dec_l(wstr()[1]).casefold(), take(2)
             if ptype in _VMAD_FIXED or ptype in _VMAD_ARRAY:
-                raw = take(_VMAD_FIXED[ptype] if ptype in _VMAD_FIXED else _upk("<I", take(4))[0] * _VMAD_ARRAY[ptype])
+                raw = take((_VMAD_FIXED[ptype] if ptype in _VMAD_FIXED else _upk("<I", take(4))[0] * _VMAD_ARRAY[ptype]))
                 if objs is not None and ptype in _QT106: objs += [_u32(raw, o) for o in range(4, len(raw), 8)]  # object: u16, alias, FormID
             elif ptype in _QT107:
                 for _ in range(1 if ptype == 2 else _upk("<I", take(4))[0]):
@@ -729,7 +714,7 @@ def read_plugin_text(path, *, all_groups=False, data=None):
                 continue
             if (rk := ((origin := origins[idx]), oid)) in res["records"]: res["dups"].add(rk)
             res["records"].add(rk)
-            res["rtypes"][rk] = kind.decode("latin-1")
+            res["rtypes"][rk] = dec_l(kind)
             if gpath is not last_path: last_path, gparents = gpath, [(g[1], origins[g[0] >> 24],
                     g[0] & 0xFFFFFF) for gpos in gpath if vin(g := _up("<II", mm, gpos + 8), 1, _QT1042) and lgt(origins, g[0] >> 24)]  # once per group path
             for gp in gparents:
@@ -745,7 +730,7 @@ def read_plugin_text(path, *, all_groups=False, data=None):
                                 push(res["vmad_payloads"], rk, payload)
                                 push(res["vmad_digests"], rk, sha256_bytes(payload))
                 continue
-            seen, rtype, edid, edid_n, vmad_n, gmst_p, nt = defaultdict(int), kind.decode(), b"", 0, 0, [], _sha256(kind + _pk("<I", flags & ~0x40000))
+            seen, rtype, edid, edid_n, vmad_n, gmst_p, nt = defaultdict(int), kind.decode(), b"", 0, 0, [], _h256(kind + _pk("<I", flags & ~0x40000))
             try:
                 for sub, payload in iter_subrecords(_record_body(mm, pos, end, flags)):
                     if sub not in wanted and sub != b"VMAD":
@@ -984,11 +969,11 @@ class _ModRow:
         untrans = t["EN"] + t["CHS"] + t["KO"]
         judged = t["CHT"] + untrans + t["JA"]
         return mkd('mod plugins untranslated japanese_source percent_cht totals surfaces samples problems', self.name, sorted(self.plugins), untrans,
-                t["JA"], round(100.0 * t["CHT"] / judged, 2) if judged else None, t, self.surfaces, self.samples, self.problems)
+                t["JA"], r2(100.0 * t["CHT"] / judged) if judged else None, t, self.surfaces, self.samples, self.problems)
 def _decode_data(raw):
     if raw[:2] in (b"\xff\xfe", b"\xfe\xff"): return raw.decode("utf-16")
     if b"\0" in raw[:200]: return raw.decode("utf-16-le", "replace")
-    try: return raw.decode("utf-8-sig")
+    try: return dec_s(raw)
     except UnicodeDecodeError: return decode_text(raw)
 def _txt_lines(text, keepends=False): return [m[0] if keepends else m[0].rstrip("\r\n") for m in _TXT_LINE.finditer(text) if m[0]]
 def _translation_txt_pairs(data):
@@ -1106,7 +1091,9 @@ def _pex_notify_literals(data):
         menu = set()
         tabs = set()
         for _name, _calls, _lits, code in functions:
-            temps, pages, now = {}, set(), set()  # now: temporaries that hold the open page
+            temps = {}
+            pages = set()
+            now = set()  # now: temporaries that hold the open page
             def texts(arg): return {arg[1]} if veq(arg, 0, 2) else temps.pop(cfk(arg, 1), None) or gt(held, cfk(arg, 1)) if veq(arg, 0,
                     1) else ()  # a compiler temporary is read once
             for op, args in code:
@@ -1166,8 +1153,7 @@ def _pex_parse(data):
         for _ in range(u(">H")):
             named(*u(">HHH"))
             pos += 1
-            lines = u(">H")
-            pos += 2 * lines
+            pos += 2 * u(">H")
     for _ in range(u(">H")): named(u(">HB")[0])
     found = []
     variables = []
@@ -1268,8 +1254,7 @@ def fill_desc_ini(data, dictionary):
     text, changed = translate_desc_ini(_decode_data(data), dictionary)
     return _bom(data) + text.encode(), changed
 def desc_ini_report(winners, limit=10):
-    files = 0
-    total = 0
+    files = total = 0
     left = []
     for rel, (mod, path) in sitems(winners):
         if new(rel, "_desc.ini") or "/" in rel: continue
@@ -1281,7 +1266,7 @@ def desc_ini_report(winners, limit=10):
                  for r in rows if classify_source(r["text"]) in _QT7 and not keep_source_text(r["text"])]
     return mk('files total_entries english_left unique_english samples', files, total, len(left), len(plks(left, "text")), left[:limit])
 def fill_tween_json(data, dictionary):
-    text = data.decode("utf-8-sig")
+    text = dec_s(data)
     bom = _bom(data)
     changed = {}
     swap = lambda k, s: changed.setdefault(s, t) if k in _QT29 and (t := _translation_for(s, dictionary, "tween_json")) is not None and t != s else s
@@ -1303,7 +1288,7 @@ def _build_skse_ui(d):
         ap(specs, grx(kf), m_tup(grx, gseq(c, "exclude")), mode, _rc(c["rx"] if mode == "line" else c.get("key_rx", "."), _RI))
         if kf.startswith("skse/plugins/"): sk_p.append(kf)
     return mkd('files specs skse_rx values compare',
-        files, tuple(specs), _rc("|".join(f"(?:{grx(k).pattern})" for k in sk_p)) if sk_p else None, dict(gmap(d, "values")),
+        files, tuple(specs), _rc("|".join('(?:%s)' % grx(k).pattern for k in sk_p)) if sk_p else None, dict(gmap(d, "values")),
         {k.casefold(): v for k, v in (gmap(d, "compare_equipment")).items()},
     )
 def _skse_ui(): return _config(SKSE_UI_CONFIG_PATH, _build_skse_ui)
@@ -1348,14 +1333,13 @@ def fill_skse_ui(data, rel, dictionary):
 CE_TRANSLATIONS = dict(_skse_ui()["compare"])
 def fill_compare_translation_ini(data):
     bom = _bom(data)
-    text = data.decode("utf-8-sig")
+    text = dec_s(data)
     changed = {}
     out = []
     for line in _txt_lines(text, keepends=True):
         body = line.rstrip("\r\n")
         key, sep, val = body.partition("=")
-        nv = _ce_value_target(key, val) if sep and nsw(body.lstrip(), "#") else None
-        if nv is None: out.append(line)
+        if (nv := _ce_value_target(key, val) if sep and nsw(body.lstrip(), "#") else None) is None: out.append(line)
         else:
             changed[scf(key)] = nv
             out.append('{}={}{}{}'.format(key, val[:len(val) - len(val.lstrip())], nv, line[len(body):]))
@@ -1365,7 +1349,7 @@ def localize_overwrite_ui_files(mo2, backup_dir=None, *, dictionary=None, dictio
     def mcm(raw):
         base = load_dictionary(ROOT / "config/cht-dictionary.json")
         d = ({**base, **load_dictionary(dictionary_path)} if dictionary_path else base) if dictionary is None else dictionary
-        return fill_skse_ui(raw, MCM_UNLOCKED_JSON, dictionary if dictionary is not None else {**_id_exact_entries(d), **usable_dictionary(d)[0]})
+        return fill_skse_ui(raw, MCM_UNLOCKED_JSON, (dictionary if dictionary is not None else {**_id_exact_entries(d), **usable_dictionary(d)[0]}))
     return localize_compare_equipment_ini(mo2, backup_dir) + _localize_overwrite(mo2, MCM_UNLOCKED_JSON, mcm, backup_dir) + _localize_overwrite(mo2, _DRP_INI, _patch_drp_ini, backup_dir)
 def _localize_overwrite(mo2, rel, fill, backup_dir):
     path = Path(mo2, "overwrite", rel)
@@ -1380,7 +1364,7 @@ def _localize_overwrite(mo2, rel, fill, backup_dir):
     return len(changed)
 def fill_mcm_config(data, dictionary, *, allow_empty=False):
     bom = _bom(data)
-    raw = data.decode("utf-8-sig")
+    raw = dec_s(data)
     changes = {}
     doc = _load_json_dups(raw)[0]
     def val(txt):
@@ -1513,7 +1497,7 @@ def _init_scan(ctx, extra=(), extra_resources=(), prior=None):
     ptxt = pf(ctx, "plugins.txt")
     order = []
     seen = set()
-    listed = {scf(l.strip().lstrip("*")) for l in ptxt.read_text(encoding="utf-8-sig").splitlines() if l.strip() and nsw(l.lstrip(),
+    listed = {scf(l.strip().lstrip("*")) for l in rtext_s(ptxt).splitlines() if l.strip() and nsw(l.lstrip(),
             "#")} if ptxt.is_file() else set()
     for name in [*BASE_MASTERS, *[p for p in implicit if cfnin(p, listed) and cfin(p, sc.visible)], *active_plugins(ctx.profile_dir), *(n for n, _ in extra)]:
         if cfnin(name, seen):
@@ -1543,8 +1527,8 @@ def _skip_vmad_modname(sc, mod, txt):
         info = sc._mcm_info = (mods, names)
     return mod in info[0] or _QR125.sub("", txt.casefold()) in info[1]
 def iter_skse_tween_values(rel, path, *, fallback=False):
-    raw = lambda: path if isinstance(path, (bytes, bytearray)) else path.read_bytes()
-    dec = lambda b: _decode_data(b) if fallback else b.decode("utf-8-sig")
+    raw = lambda: path if isinstance(path, _T_BA) else path.read_bytes()
+    dec = lambda b: _decode_data(b) if fallback else dec_s(b)
     if _TWEEN_REL.fullmatch(rel):
         vals = []
         _rewrite_json_values(dec(raw()), lambda k, v: (ap(vals, k, v) or v) if k in _QT29 else v)
@@ -1601,7 +1585,7 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, p
         return {"mod": plugin["mod"], "surface": "vmad" if sub == "VMAD" else "plugin_text", "plugin": pn, "formid": '{}:{:06X}'.format(origin, oid),
             "record": rtype, "subrecord": sub,
                 "n": n, "text": txt, "class": cls, "strings": sfile, "parsed": pos, "origin": origin, "object_id": oid,
-                **({"edid": dec_r(raw_ed)} if isinstance(raw_ed, bytes) and raw_ed else {}),
+                **({"edid": dec_r(raw_ed)} if is_by(raw_ed) and raw_ed else {}),
                 "string_id": val if is_int(val) else None,
                 "strings_path": _strings_rel(pn, strings_kind(rtype, sub)) if is_int(val) else None}
     def add_surf_gap(t_row, mod, surface, rel, formid, rec_t, sub_t, txt, cls, n=0):
@@ -1618,7 +1602,10 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, p
         is_fill = veq(plugin, "mod", FILL_MOD)
         for fields in sub2(plugin, "record", "texts"):
             origin, oid, rtype, sub, n, val = fields
-            rkey, key, spos, sfile, srel = (origin, oid), (origin, oid, sub, n), sc.fill_source_positions.get((origin, oid)), None, None
+            rkey = (origin, oid)
+            key = (origin, oid, sub, n)
+            spos = sc.fill_source_positions.get((origin, oid))
+            sfile = srel = None
             if is_int(val):
                 skind = strings_kind(rtype, sub)
                 srel = _strings_rel(pname, skind)
@@ -1643,7 +1630,7 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, p
             moj = txt_moj or raw_bad
             clean = last_clean.get(key)
             edid = None if is_fill else sub2(plugin, "record", "edids").get(rkey)
-            if moj and clean is None and edid and edid.lower().endswith(b"patched"): clean = clean_by_edid.get((rtype, edid[:-7].lower(), sub, n))
+            if moj and clean is None and edid and cf_end(edid, b"patched"): clean = clean_by_edid.get((rtype, edid[:-7].lower(), sub, n))
             uni = taiwan_unify(txt, surface="vmad" if sub == "VMAD" else "plugin", cfg=ucfg) if cls == "CHT" and not is_fill and not moj else txt
             raw_untr, raw_amb = (u := not is_fill and _raw_untrusted(raw, txt)), (u and not _raw_q_only(raw, txt))
             if cls in _QT27 and not is_fill and _is_truncated_utf8(raw): cls = "OTHER"
@@ -1754,10 +1741,10 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, p
             except _E_OV: surf = None
             if surf:
                 t_row = row(mod)
-                for ordinal, (sk, sv) in enumerate(vals):
-                    if is_text(sv) and sv.strip() and not is_translation_key(sv): add_surf_gap(t_row, mod, surf, rel, sk,
+                for ordinal, (_sk, sv) in enumerate(vals):
+                    if is_text(sv) and sv.strip() and not is_translation_key(sv): add_surf_gap(t_row, mod, surf, rel, _sk,
                         "skse" if surf == "skse_ui" else "tween", "value", sv, scan_class(sv, g2(validated_targets, surf, (rel, ordinal))), ordinal)
-    mods = sorted((r.as_dict() for r in rows.values()), key=lambda x: (-x["untranslated"], cfk(x, "mod")))
+    mods = sk((r.as_dict() for r in rows.values()), lambda x: (-x["untranslated"], cfk(x, "mod")))
     counted = CLASSES + _QT129
     overall = {c: sum(sub2(m, "totals", c) for m in mods) for c in counted}
     judged = overall["CHT"] + overall["EN"] + overall["CHS"] + overall["JA"] + overall["KO"]
@@ -1768,14 +1755,14 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, p
             for k, v in cnts.items(): into[k] += v
     for cnts in surfaces.values():
         j = cnts["CHT"] + cnts["EN"] + cnts["CHS"] + cnts["JA"] + cnts["KO"]
-        cnts["percent_cht"] = round(100.0 * cnts["CHT"] / j, 2) if j else None
+        cnts["percent_cht"] = r2(100.0 * cnts["CHT"] / j) if j else None
     sc.report = mkd('schema profile plugins_scanned active_plugins_not_found overall surfaces mods translation_files mcm_configs japanese_source seconds',
         SCHEMA, ctx.profile, len(sc.parsed), missing,
         mku(overall, 'untranslated japanese_source identifier_skipped percent_cht',
                      overall["EN"] + overall["CHS"] + overall["KO"], overall["JA"], overall["ID"],
-                     round(100.0 * overall["CHT"] / judged, 2) if judged else None,
+                     r2(100.0 * overall["CHT"] / judged) if judged else None,
                  ),
-        surfaces, mods, translations, mcm, japanese_report(sc), round(mono() - started, 1),
+        surfaces, mods, translations, mcm, japanese_report(sc), r1(mono() - started),
     )
     return sc
 def installed_language_options(ctx, mod):
@@ -1787,7 +1774,7 @@ def japanese_report(sc, *, samples=5):
         r = mods.setdefault(g["mod"], mkd('count plugins surfaces samples', 0, defaultdict(int), defaultdict(int), []))
         r["count"], r["plugins"][g["plugin"]], r["surfaces"][g["surface"]] = r["count"] + 1, sub2(r, "plugins", g["plugin"]) + 1, sub2(r, "surfaces",
                 g["surface"]) + 1
-        if llt(r["samples"], samples): vapp(r, "samples", {k: g.get(k) for k in _QT23})
+        if llt(r["samples"], samples): vapp(r, "samples", pick_g(g, _QT23))
     for mod, r in mods.items():
         upd_k(r, 'plugins surfaces installed_language_options classification', dict(sorted(vit(r, "plugins"))), dict(sorted(vit(r, "surfaces"))),
                 installed_language_options(sc.ctx, mod), "japanese_source")
@@ -1802,7 +1789,7 @@ def _nontext_records(path, own_origin):
             if not fid: continue
             if lle(origins, fid >> 24) or (key := (origins[fid >> 24],
                     fid & 0xFFFFFF)) in res: raise ValueError('unresolved or duplicate FormID {:08X} at {}'.format(fid, pos))
-            dg = _sha256(kind + _pk("<I", flags & ~0x40000))
+            dg = _h256(kind + _pk("<I", flags & ~0x40000))
             try:
                 for tag, payload in iter_subrecords(_record_body(mm, pos, end, flags)):
                     if tag not in gseq(tf, kind): dg.update(tag + _pk("<I", len(payload)) + payload)
@@ -1895,7 +1882,11 @@ class _CachedDict(dict):
         self._cache_token = token
     __setitem__ = _clear_tok(dict.__setitem__)
     __delitem__ = _clear_tok(dict.__delitem__)
-    update, pop, popitem, clear, __ior__ = _clear_tok(dict.update), _clear_tok(dict.pop), _clear_tok(dict.popitem), _clear_tok(dict.clear), _clear_tok(dict.__ior__)
+    update = _clear_tok(dict.update)
+    pop = _clear_tok(dict.pop)
+    popitem = _clear_tok(dict.popitem)
+    clear = _clear_tok(dict.clear)
+    __ior__ = _clear_tok(dict.__ior__)
     def setdefault(self, key, default=None):
         if key not in self: self._cache_token = None
         return super().setdefault(key, default)
@@ -1908,12 +1899,11 @@ def load_dictionary(path):
     stamp = (str(path.resolve()), (st := path.stat()).st_mtime_ns, st.st_size)
     if (cached := _DICTIONARY_CACHE.get(stamp[0])) is None or vne(cached, 0, stamp):
         mkey = (2, sys.version_info[:2], *stamp[1:])
-        entries = None
-        csha = None
+        entries = csha = None
         mp = path.with_suffix(".marshal") if st.st_size >= 1 << 20 and path.name == "modops-translate-dictionary.json" else None
         if mp is not None and isf(mp):
             with suppress(OSError, ValueError, TypeError, EOFError):
-                if (isinstance(raw := _mloads(mp.read_bytes()), tuple) and leq(raw, 3) and veq(raw, 0, mkey)
+                if (is_tup(raw := _mloads(mp.read_bytes())) and leq(raw, 3) and veq(raw, 0, mkey)
                         and (st.st_size < 65536 or is_text(raw[1])) and is_dict(raw[2])
                         and all(is_text(k) and is_text(v) for k, v in vit(raw, 2))):
                     csha = raw[1]
@@ -1921,7 +1911,7 @@ def load_dictionary(path):
         if entries is None:
             raw_b = path.read_bytes()
             def _parse():
-                ent = og(_jl(raw_b.decode("utf-8-sig")), "entries")
+                ent = og(_jl(dec_s(raw_b)), "entries")
                 ban(ndict(ent) or nall((is_text(k) and is_text(v) for k, v in ent.items())), f"{path}: 'entries' must map EN text to CHT text")
                 return ent
             if lge(raw_b, 65536):
@@ -1941,7 +1931,7 @@ _SMALL_USABLE_CACHE = {}
 _FILE_USABLE_CACHE = {}
 for _clr in (_USABLE_FILL_CACHE.clear, _SMALL_USABLE_CACHE.clear, _FILE_USABLE_CACHE.clear): register_cache(_clr)
 def _file_tok(d):
-    return t if isinstance(d, _CachedDict) and (t := d._cache_token) is not None and not (isinstance(t, tuple) and t[:1] == ("ci",)) else None
+    return t if isinstance(d, _CachedDict) and (t := d._cache_token) is not None and not (is_tup(t) and t[:1] == ("ci",)) else None
 def merge_dictionary(hand, harvested): return _CachedDict(hand, t) if not harvested and (t := _file_tok(hand)) is not None else {**harvested, **hand}
 _uf_now = lambda: (
     owner_terms.apply, owner_terms.apply_table, owner_terms.load_rules,
@@ -1978,7 +1968,7 @@ def usable_dictionary(entries):
         hit = _FILE_USABLE_CACHE.get(fk := (tok, id(ucfg)))
         if hit is None or hit[0] is not ucfg:
             if lge(_FILE_USABLE_CACHE, 64): _FILE_USABLE_CACHE.clear()
-            res = disk_memo("udict", _udep(tok), _compute) if isinstance(tok, tuple) and tok[:1] == ("sha",) else _compute()
+            res = disk_memo("udict", _udep(tok), _compute) if is_tup(tok) and tok[:1] == ("sha",) else _compute()
             hit = _FILE_USABLE_CACHE[fk] = (ucfg, res[0], res[1])
         return dict(hit[1]), lmap(dict, hit[2])
     if real and tok is None and is_dict(entries) and lle(entries, 256) and all(is_text(k) and is_text(v) for k, v in entries.items()):
@@ -2006,7 +1996,7 @@ def _usable_fill_dictionary(sc, dictionary):
     if base is None or base[0] is not ucfg:
         if lge(_USABLE_FILL_CACHE, 64): _USABLE_FILL_CACHE.clear()
         fn = lambda: usable_dictionary(owner_terms.apply_table(dictionary))
-        res = disk_memo("usable", _udep(tok), fn) if _is_real_uf() and isinstance(tok, tuple) and tok[:1] == ("sha",) else fn()
+        res = disk_memo("usable", _udep(tok), fn) if _is_real_uf() and is_tup(tok) and tok[:1] == ("sha",) else fn()
         base = _USABLE_FILL_CACHE[key] = (ucfg, res[0], res[1])
     if not extra: return _ci_wrap(base[1]), lmap(dict, base[2])
     eu, er = usable_dictionary(owner_terms.apply_table(extra))
@@ -2114,8 +2104,7 @@ def rejected_rows(sc):
     rows = {}
     for g in (*sc.gaps, *sc.refill_gaps, *sc.rejected_gaps):
         if (why := sc.rejected.get(g["text"])) is not None:
-            context = {k: g[k] for k in _QT18}
-            rows.setdefault(g["text"], mku({k: g[k] for k in _QT17}, 'count reason context', 0, why, context))["count"] += 1
+            rows.setdefault(g["text"], mku(pick_k(g, _QT17), 'count reason context', 0, why, pick_k(g, _QT18)))["count"] += 1
     return list(rows.values())
 def harvest_positional(sc):
     found = {}
@@ -2145,7 +2134,7 @@ def _rebuild_body(body, wanted, replacements, *, zero_loc=False):
             payload, n = _vmad_rewrite(payload, {n: v for (name, n), v in replacements.items() if name == "VMAD"})
             replaced += n
         elif kind in wanted:
-            name = kind.decode("latin-1")
+            name = dec_l(kind)
             n = seen[name]
             seen[name] = seen[name] + 1
             if (new := replacements.get((name, n))) is not None: payload, replaced = new.encode() + b"\0", replaced + 1
@@ -2192,7 +2181,7 @@ def _inline_parent_full(path, kind, payload, resolve):
     ban(ntext(txt := resolve(path, kind, b"FULL", sid)) or "\0" in txt, f"winning parent localized FULL ID {sid} is unavailable")
     return txt.encode() + b"\0"
 def _parent_offsets(kind, tag, payload, bad_prefix):
-    name = tag.decode("latin-1")
+    name = dec_l(tag)
     size = len(payload)
     if kind == b"WRLD" and tag == b"RNAM": ok, offsets = size >= 8 and size == 8 + 8 * _u32(payload, 4), range(8, size, 8)
     elif tag in _PARENT_FORM_IDS[kind]: ok, offsets = size == 4, (0,)
@@ -2284,15 +2273,15 @@ def _translate_parent_full(raw_rec, dictionary):
 _FILL_FIDS = _bm(_CT["fill_fids"])
 def _layout_fid_offsets(kind, tag, p):
     import modops_conflict_patch as cp
-    if (spec := cp.layout(kind.decode("latin-1"), tag.decode("latin-1"))) is None: return ()
+    if (spec := cp.layout(dec_l(kind), dec_l(tag))) is None: return ()
     if (sk := spec[0]) == "fid": return spec[2] if vin(spec, 1, (None, len(p))) else ()
     if sk == "arr": return () if len(p) % spec[1] else tuple(at + o for at in range(0, len(p), spec[1]) for o in spec[2])
     if sk == "sized": return gseq(dict(spec[1]), len(p))
     if sk == "coed": return (0,) if leq(p, 12) else ()
     if sk == "ctda":
-        with suppress(cp.Skip, ValueError, _SE): return cp._ctda_offsets(p, kind.decode("latin-1"), tag.decode("latin-1"))
+        with suppress(cp.Skip, ValueError, _SE): return cp._ctda_offsets(p, dec_l(kind), dec_l(tag))
     if sk == "alttex":
-        with suppress(cp.Skip, ValueError, _SE): return cp._alttex_offsets(p, kind.decode("latin-1"), tag.decode("latin-1"))
+        with suppress(cp.Skip, ValueError, _SE): return cp._alttex_offsets(p, dec_l(kind), dec_l(tag))
     return ()
 def _clamp_sub_formids(kind, tag, p, own):
     if kind in _PARENT_FORM_IDS:
@@ -2321,9 +2310,13 @@ def _fill_one(plugin, items, record_winners, *, load_order=(), winning_cache=Non
     dictionary = dictionary or {}
     wanted = defaultdict(dict)
     for idx, gap, cht in items: wanted[(gap["origin"], gap["object_id"])][(gap["subrecord"], gap["n"])] = (idx, gap, cht)
-    for k in force: wanted.setdefault(k, {})
+    for k in force: sdd(wanted, k)
     out = mkd('records strings filled skipped validated_targets keys', 0, 0, set(), [], {}, set())
-    selected, parents, tree, winning_cache, parent_rep = {}, {}, {}, (nn(winning_cache, {})), [None]
+    selected = {}
+    parents = {}
+    tree = {}
+    winning_cache = nn(winning_cache, {})
+    parent_rep = [None]
     loc_fields = defaultdict(dict)
     def skip(formid, kind, reason): vapp(out, "skipped", {"formid": formid, "record": kind.decode(), "reason": reason})
     if sub2(plugin, "record", "localized"):
@@ -2388,7 +2381,11 @@ def _fill_one(plugin, items, record_winners, *, load_order=(), winning_cache=Non
                                 len(replacements)) else "corrupted out-of-range VMAD FormID")
                 continue
             chk(path, f"fill record has no top-level GRUP at {pos}")
-            required, parent_vt, losing, next_names, next_raw = {}, {}, None, list(out["masters"]), list(out["raw_masters"])
+            required = {}
+            parent_vt = {}
+            losing = None
+            next_names = list(out["masters"])
+            next_raw = list(out["raw_masters"])
             for depth, gpos in enumerate(path):
                 label, gtype = _up("<II", mm, gpos + 8)
                 if pkind := {1: b"WRLD", 6: b"CELL", 7: b"DIAL"}.get(gtype):
@@ -2459,7 +2456,7 @@ def _fill_one(plugin, items, record_winners, *, load_order=(), winning_cache=Non
         parts = []
         gcnt = 0
         for pos in sorted(branch):
-            if isinstance(node := branch[pos], bytes): parts.append(node)
+            if is_by(node := branch[pos]): parts.append(node)
             else:
                 content, nested = emit(node[1])
                 parts.append(node[0][:4] + _pk("<I", 24 + len(content)) + node[0][8:] + content)
@@ -2475,7 +2472,7 @@ def _res_info(relative, source, mod, surface, strings, raw, data, **extra):
     return {"relative": relative, "source": str(source), "source_mod": mod, "surface": surface, "strings": strings, "source_sha256": sha256_bytes(raw), "sha256": sha256_bytes(data), **extra}
 def _patch_ini_values(raw, required_ok, repl_fn, *, strip_comment=False):
     try:
-        text = raw.decode("utf-8-sig")
+        text = dec_s(raw)
         parser = _CfgParser(interpolation=None, strict=True, inline_comment_prefixes=_QT113)
         parser.read_string(text)
     except (UnicodeError, _CfgErr): return raw, {}
@@ -2486,7 +2483,7 @@ def _patch_ini_values(raw, required_ok, repl_fn, *, strip_comment=False):
     for line in slines(text):
         body = line.rstrip("\r\n")
         eol = line[len(line.rstrip("\r\n")):]
-        if hd := _QR139.fullmatch(body): current = scf(hd.group(1))
+        if hd := _QR139.fullmatch(body): current = scf(hd[1])
         if (m := _QR9047.fullmatch(body)) and (spec := repl_fn(current,
                 scf(m[2]))) is not None and (vstrip(m, 3) != spec[1] or (strip_comment and vstrip(m, 4))):
             body = m[1] + spec[1] + ("" if strip_comment else m[4])
@@ -2520,7 +2517,7 @@ def _exact_font_names(data, find):
     import modops_finalscan as fs
     names = {}
     changed = {}
-    for lib in fs._FONTLIB.findall(data.decode("utf-8-sig", "replace")):
+    for lib in fs._FONTLIB.findall(dec_sr(data)):
         with suppress(*_READ_ERRORS, *fs._DECODE_ERRORS, IndexError):
             if hit := find(_resource_path(lib)): names = {**{n.casefold(): n for n, _ in fs._swf_fonts(hit[1].read_bytes())}, **names}
     def exact(m):
@@ -2625,9 +2622,9 @@ def _resource_fills(sc, dictionary):
             try: data, changed = fn(raw := source.read_bytes())
             except (OSError, *exc): continue
         if not changed and (surface != "translation_txt" or raw == source.read_bytes()): continue  # lines added from below count as a change
-        if rel_out == _CS_ZHTW and rel == _CS_EN: data = _bom(data) + enc_u(_rewrite_json_values(data.decode("utf-8-sig"), lambda k, v: _QT1053.get(k, v)))
+        if rel_out == _CS_ZHTW and rel == _CS_EN: data = _bom(data) + enc_u(_rewrite_json_values(dec_s(data), lambda k, v: _QT1053.get(k, v)))
         ban(owner == "(overwrite)", f"MO2 overwrite would outrank the fill mod: {rel}")
-        occ = sum(t in changed for t in mcm_display_strings(_load_json_dups(raw.decode("utf-8-sig"))[0])) if surface == "mcm_config" else len(changed)
+        occ = sum(t in changed for t in mcm_display_strings(_load_json_dups(dec_s(raw))[0])) if surface == "mcm_config" else len(changed)
         ap(prepared, rel_out, _res_info(relative, source, owner, surface, occ, raw, data), data, changed, raw)
     _owner_term_fills(sc, prepared)
     prepared.extend(_cht_skse_font_fills(sc))
@@ -2694,7 +2691,7 @@ def _iter_resource_pairs(rel, surface, source_data, output_data):
         out_m = parse_strings(output_data, kind)
         yield from ((sid, decode_text(sr), decode_text(out_m[sid])) for sid, sr in src_m.items() if sid in out_m)
     elif surface == "mcm_config":
-        sd, (od, od_dups) = _load_json_dups(source_data.decode("utf-8-sig"))[0], _load_json_dups(output_data.decode("utf-8-sig"))
+        sd, (od, od_dups) = _load_json_dups(dec_s(source_data))[0], _load_json_dups(dec_s(output_data))
         sv = mcm_display_strings(sd)
         if leq(sv, len((ov := [] if od_dups else mcm_display_strings(od)))): yield from ((i, s, o) for i, (s, o) in enumerate(zip(sv, ov)))
     elif surface in _QT15:
@@ -2844,8 +2841,7 @@ def _read_source_receipts(sc, *, by_fill=False):
     base_w = {k: sn for sn, p in srcs.items() if not _is_conflict_patch(p) for k in _ids(p)}
     for fill in getattr(sc, "parsed", ()):
         if not _is_generated_fill(fill) or amap(fill["record"].get, _UNSOUND): continue
-        folder = vp(fill, "path").parent
-        if folder not in seen:
+        if (folder := vp(fill, "path").parent) not in seen:
             d = read_json_or(folder / SOURCE_RECEIPT_NAME, encoding="utf-8")
             cf = {k.casefold(): v for k,
                 v in vit(d, "fills") if is_text(k)} if is_dict(d) and geq(d, "schema", SOURCE_RECEIPT_SCHEMA) and gt_d(d, "fills") else None
@@ -2896,13 +2892,13 @@ def read_japanese_source(path=None):
         try:
             if ndict(row) or nall((gt_s(row, k) for k in _QT13)) or nint(n := g0(row, "n")): raise TypeError
             m = _JA_FORMID.match(row["formid"])
-            key = (cf(m[1]), int(m[2], 16), row["subrecord"], n)
+            key = (cf(m[1]), i16(m[2]), row["subrecord"], n)
             ja, cht = gv(row, 'ja cht')
         except _E_VKTA:
             rejected["malformed row"] += 1
             continue
         if prob := (japanese_problem(ja, cht) or ("source is not Japanese" if not is_japanese_source(ja, japanese_plugin=True) else None)): rejected[prob] += 1
-        else: hits.setdefault(key, {})[ja] = cht
+        else: sdd(hits, key)[ja] = cht
     return hits, dict(rejected)
 _ID_EXACT_CACHE = {}
 register_cache(_ID_EXACT_CACHE.clear)
@@ -2922,7 +2918,20 @@ def _id_exact_entries(dictionary):
 def build_cht_fill(ctx, dictionary, out_path, scan=None, japanese_source=None, reverse_formid_map=None):
     from modops_conflicts import generator_owners, is_foreign_generator_output
     sc = scan or scan_profile(ctx)
-    rev_fid = reverse_formid_map if reverse_formid_map is not None else (__import__("modops_relief").active_reverse_formid_map(ctx) if ga(ctx, "profile_dir") and isd(ctx.profile_dir) else {})
+    if reverse_formid_map is not None: rev_fid = reverse_formid_map
+    else:
+        rev_fid = {}
+        for row in sc.parsed:
+            p = row["path"]
+            cd = p.with_name(".modops-compact")
+            if isf(rec_p := cd / f"{p.name}.json") and isf(cd / f"{p.name}.orig") and is_dict(rc := read_json_or(rec_p, None)):
+                if geq(rc, "target_sha256", sha256_bytes(rbytes(p))):
+                    pk = ncf(p)
+                    for o, n in gmap(rc, "formids").items():
+                        try: rev_fid[(pk, i16(str(n)) & 0xFFFFFF)] = i16(str(o)) & 0xFFFFFF
+                        except ValueError: pass
+        if ga(ctx, "profile_dir") and isd(ctx.profile_dir):
+            rev_fid.update(__import__("modops_relief").active_reverse_formid_map(ctx))
     usable, rejected = _usable_fill_dictionary(sc, dictionary)
     ja_hits, ja_rejected = read_japanese_source(japanese_source)
     receipt_hits, receipt_stats = _read_source_receipts(sc)
@@ -2949,7 +2958,7 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None, japanese_source=None, r
     ja_emitted = []
     refill_skips = []
     refill_emitted = []
-    def add_skip(lst, gap, reason): lst.append({k: gap.get(k) for k in _QT12} | {"reason": reason})
+    def add_skip(lst, gap, reason): lst.append(pick_g(gap, _QT12) | {"reason": reason})
     owners = generator_owners(Path(mo2, "mods"), generated=_catalogue_generated(ctx)) if (mo2 := ga(ctx, "mo2")) is not None else {}
     if foreign := {i for i, p in enumerate(sc.parsed) if vne(p, "mod", GAME_LABEL) and is_foreign_generator_output(p["name"], p["mod"], owners)}:
         for idx, g in candidates.values():
@@ -3194,7 +3203,7 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None, japanese_source=None, r
                     "localized STRINGS resource not emitted or ID missing" if gok(gap, "string_id") else
                     refusal_msg(gap, "plugin record not emitted despite usable dictionary")) if (txt in usable or _translation_for(txt, usable, gap["surface"]) is not None) else
                    f"dictionary rejected: {rej_by_text[txt]}" if txt in rej_by_text else "no_dictionary_entry")
-            skipped_gaps.append({k: gap.get(k) for k in _QT9} | {"reason": rsn})
+            skipped_gaps.append(pick_g(gap, _QT9) | {"reason": rsn})
             reasons[rsn], by_mod[gap["mod"]][rsn] = reasons[rsn] + 1, sub2(by_mod, gap["mod"], rsn) + 1
     for it in (*refill_skips, *ja_skips): reasons[it["reason"]] += 1
     skipped.update(mkd('gaps refill receipt_reuse japanese_source by_reason by_mod owner_terms localized unsupported_record',
@@ -3286,7 +3295,7 @@ def glossary_index(entries, limit_words=_MAX_TERM_WORDS, *, lowercase_words=(), 
                             mainland_terms=mterms) is not None else None
             if llt(cache, 200000): cache[pair] = words
         if words and lle(words, limit_words) and not (leq(words, 1) and vin(words, 0, lowercase)) and cfnin(pair[0], blocked):
-            if veq(index.setdefault(key := j1(words), pair), 1, pair[1]) and vnin(pair, 0, v := index.forms.setdefault(key, [])): v.append(pair[0])
+            if veq(index.setdefault(key := j1(words), pair), 1, pair[1]) and vnin(pair, 0, v := sdl(index.forms, key)): v.append(pair[0])
     return index
 _SCRIPT_FONT_FACES = frozenset(_CT["script_font_faces"])
 _KEEP_CODES = frozenset(_CT["keep_codes"])
@@ -3309,7 +3318,7 @@ def _script_font_only_source(text):
             if not active: return False
             active.pop()
         elif _QR152.match(mk):
-            active.append((cfin(f.group(2),
+            active.append((cfin(f[2],
                     _SCRIPT_FONT_FACES)) if (f := _FONT_FACE.search(mk)) else (active[-1] if active and "face" not in mk.casefold() else False))
         prev = tag.end()
     return bool(active and active[-1]) if any(c.isalpha() for c in text[prev:]) else letters
@@ -3317,8 +3326,8 @@ def keep_source_reason(text, *, english_words=()):
     if _script_font_only_source(text): return "cipher script text (Dwemer, Daedric, Falmer, Dragon or mage font)"
     if ntext(text): return
     if bm := _KEEP_SOURCE_BRACKET.fullmatch(text):
-        tok = bm.group(1)
-        parts = bm.group(1).split("-")
+        tok = bm[1]
+        parts = bm[1].split("-")
         if _QR153.fullmatch(tok) or (lgt(parts, 1) and allm(_QR154.fullmatch, parts) and amap(_QR155.search, parts)):
             return "technical id (animation or keyword tag)"
     if _KEEP_BOOK_TAG.search(text) and (vp := j0(_KEEP_BOOK_TAG.sub("", text).split())) and all(unicodedata.category(c).startswith("P") for c in vp):
@@ -3327,7 +3336,7 @@ def keep_source_reason(text, *, english_words=()):
     if _QR156.search(vis) or not vis or lgt(j0(vis.split()), 12) or nfm(_QR157, vis): return
     if vis == "CBBE 3BA": return "technical id (body mesh code)"
     ordinary = _keep_source_dictionary_words()
-    corpus = english_words if isinstance(english_words, (set, frozenset)) else frozenset(w.casefold() for w in english_words if is_text(w))
+    corpus = english_words if isinstance(english_words, _T_SF) else frozenset(w.casefold() for w in english_words if is_text(w))
     if (leq(vis, 1) and vis.isupper()) or (2 <= len(vis) <= 7 and _ROMAN.fullmatch(vis) and vis not in _ROMAN_WORDS and cfnin(vis,
             ordinary) and cfnin(vis, corpus)):
         return "format token (single letter or roman numeral)"
@@ -3363,7 +3372,7 @@ def glossary_term_occurs(text, term, surface_forms=()):
     if not (is_text(text) and is_text(term) and term): return False
     vis = tuple(_glossary_visible_segments(text))
     return any(is_text(f) and f and not (leq(toks := _WORD.findall(f),
-            1) and toks[0].islower()) and any(_rsearch(r"(?<!\w)(?<![A-Za-z]-)" + re.escape(f) + r"(?!\w)(?!-[A-Za-z])",
+            1) and toks[0].islower()) and any(_rsearch(r"(?<!\w)(?<![A-Za-z]-)" + _resc(f) + r"(?!\w)(?!-[A-Za-z])",
                     p) for p in vis) for f in (term, *surface_forms))
 def _glossary_surface_at(segment, start, end, forms):
     if ((start and (segment[start - 1].isalnum() or veq(segment, start - 1, "_"))) or (lgt(segment, end) and (segment[end].isalnum() or veq(segment,
@@ -3399,7 +3408,7 @@ def glossary_supported_keys(index, known_pairs, authoritative_keys=(), min_conte
     official_pairs = official_keys if is_dict(official_keys) else {}
     off_keys = frozenset(j1((map(cf, _WORD.findall(en)))) for en in official_keys if is_text(en))
     case_counts = case_counts if is_dict(case_counts) else {}
-    h = _sha256()
+    h = _h256()
     def put(*vals):
         for v in vals: h.update(len(b := str(v).encode()).to_bytes(4, "big") + b)
     put("support.v3.value-core.official-or-combined", min_contexts, consensus_pct)
@@ -3410,7 +3419,12 @@ def glossary_supported_keys(index, known_pairs, authoritative_keys=(), min_conte
         for en, zh in sitems(sm):
             if is_text(en) and is_text(zh): put(tag, en, zh)
     if (cached := _GLOSSARY_SUPPORT_CACHE.get(ckey := h.digest())) is not None: return set(cached[0]), _glossary_support_copy(cached[1])
-    vals, off_vals, tot, agr, off_tot, off_agr = defaultdict(list), defaultdict(list), defaultdict(int), defaultdict(int), defaultdict(int), defaultdict(int)
+    vals = defaultdict(list)
+    off_vals = defaultdict(list)
+    tot = defaultdict(int)
+    agr = defaultdict(int)
+    off_tot = defaultdict(int)
+    off_agr = defaultdict(int)
     forms = getattr(index, "forms", {})
     max_w = max((len(k.split(" ")) for k in index), default=0)
     for en, zh in known_pairs.items():
@@ -3512,7 +3526,12 @@ def cht_todo(sc, filled=(), dictionary=None, *, excluded_texts=(), english_words
     dictionary = dictionary or {}
     filled = set(filled)
     excluded_texts = set(excluded_texts)
-    excluded, surfaces, mod_surfaces, kept_source, kept_where, mods = defaultdict(int), defaultdict(int), defaultdict(lambda: defaultdict(int)), defaultdict(int), {}, defaultdict(dict)
+    excluded = defaultdict(int)
+    surfaces = defaultdict(int)
+    mod_surfaces = defaultdict(lambda: defaultdict(int))
+    kept_source = defaultdict(int)
+    kept_where = {}
+    mods = defaultdict(dict)
     for idx, gap in enumerate(sc.gaps):
         if idx in filled or vnin(gap, "class", _QT7): continue
         txt = gap["text"]
@@ -3524,7 +3543,7 @@ def cht_todo(sc, filled=(), dictionary=None, *, excluded_texts=(), english_words
             surf = "localized_strings" if gok(gap, "string_id") else gap["surface"]
             _c0 = gap["mod"]
             surfaces[surf], mod_surfaces[_c0][surf] = surfaces[surf] + 1, sub2(mod_surfaces, _c0, surf) + 1
-            entry = mods[_c0].setdefault(txt, {"text": txt, "count": 0, "class": gap["class"], "context": {k: gap[k] for k in _QT301},
+            entry = mods[_c0].setdefault(txt, {"text": txt, "count": 0, "class": gap["class"], "context": pick_k(gap, _QT301),
                 **({"suggestion": dictionary[txt]} if txt in dictionary else {})})
             entry["count"] += 1
     rows = sk((mkd('mod strings unique surfaces entries', m, sum(plki(ent, "count")), len(ent), dict(sorted(vit(mod_surfaces, m))), ent) for m,
@@ -3564,14 +3583,14 @@ def stale_english_counts(sc, plugins, *, english_words=()):
                 else: add(wanted[k], "other", other, it)
     for gap in sc.gaps:
         if _in_plugin(gap) and (name := wanted.get(cfk(gap, "plugin"))) and vin(gap, "class", _QT7):
-            it = {"plugin": name, **{k: gap[k] for k in _QT6}}
+            it = {"plugin": name, **pick_k(gap, _QT6)}
             if rsn := keep_source_reason(gap["text"], english_words=english_words): add(name, "kept", kept, {**it, "reason": rsn})
             else:
                 add(name, "left", left, it)
                 rows[name]["left_chs"] += veq(gap, "class", "CHS")
     totals = {k: sum(plki(rows.values(), k)) for k in keys}
     totals["english_after"] = totals["left"] + totals["kept"] + totals["identifiers"]
-    return mkd('plugins totals kept left other', dict(sk(rows.items(), lambda kv: cfk(kv, 0))), totals, kept, left, other)
+    return mkd('plugins totals kept left other', dict(sk(rows.items(), kcf(0))), totals, kept, left, other)
 def _scan_with_prior_fill(ctx, hand_path):
     src_scan = scan_profile(ctx)
     merged, harvested = prior_dictionary(src_scan, hand := load_dictionary(hand_path))
@@ -3587,7 +3606,7 @@ def stale_report(ctx, dictionary_path=None,
                 'modops-translate-dictionary.json')).is_file() else ROOT / "config/cht-dictionary.json"))[0], stale_plugins(
                         ctx.profile_dir) if plugins is None else plugins)
 def cht_pipeline_inputs(ctx, dictionary_path=None, scan=None, *, excluded_texts=()):
-    sc = scan if scan is not None else _init_scan(ctx)[0]
+    sc = (scan if scan is not None else _init_scan(ctx)[0])
     game = ga(ctx, "game")
     mo2 = ga(ctx, "mo2")
     font_rels = (_SMF_FONT_INI, _VBT_INI, _DRP_INI, *(r for _, r, _ in _CHT_FONT_TARGETS),
@@ -3597,8 +3616,8 @@ def cht_pipeline_inputs(ctx, dictionary_path=None, scan=None, *, excluded_texts=
         r)).is_file()} | {p for r in font_rels if isf(p := Path(mo2, "overwrite", r))}) if mo2 is not None else set()
     paths = plks(sc.visible.values(), "path") | {c["path"] for ch in plugin_copies(sc).values() for c in ch} | font_paths | {
         Path(dictionary_path) if dictionary_path else ROOT / "config/cht-dictionary.json", owner_terms.DEFAULT_PATH, JAPANESE_SOURCE_PATH, TAIWAN_UNIFY_PATH, FORCED_WORDS_PATH, PEX_NOTIFICATIONS_PATH, SKSE_UI_CONFIG_PATH,
-        *(Path(__file__).with_name(f"modops_{n}.py") for n in _QT5),
-        *(ROOT / f"config/cht-{n}.json" for n in _QT4),
+        *(Path(__file__).with_name('modops_%s.py' % n) for n in _QT5),
+        *(ROOT / ('config/cht-%s.json' % n) for n in _QT4),
         *filter(isf, (Path(game, 'Data/Skyrim - Interface.bsa'), Path(game, "Skyrim.ccc")) if game else ()),}
     # Only CHT suppliers: a grass or mesh-only mod moving in modlist.txt must not invalidate the fill.
     root = Path(mo2 or "", "mods")
@@ -3645,13 +3664,13 @@ def cht_pipeline(ctx, out_dir, dictionary_path=None, *, excluded_texts=()):
             vl(fill, "rejected_entries"),
         ),
         {"skipped": before["ID"], "en_with_identifiers": before["EN"] + before["ID"], "en_without_identifiers": before["EN"]},
-        {**{k: fill[k] for k in _QT1}, "load_order": "load the whole fill mod and its plugins last"},
-        {"before": {k: before[k] for k in ck}, "after": {k: now[k] for k in ck}},
+        {**pick_k(fill, _QT1), "load_order": "load the whole fill mod and its plugins last"},
+        {"before": pick_k(before, ck), "after": pick_k(now, ck)},
         {"before": sub2(sc.report, "japanese_source", "count"), "after": sub2(after.report, "japanese_source", "count"),
                 "mods_after": sub2(after.report, "japanese_source", "mods")},
         mkd('strings unique mods rejected', todo["strings"], todo["unique"], vl(todo, "mods"), vl(todo, "rejected")),
-        mkd('rows match stale unknown', len(fits), sum(veq(r, "fit", "MATCH") for r in fits), sum(veq(r, "fit", "STALE") for r in fits),
-                sum(veq(r, "fit", "UNKNOWN") for r in fits)),
+        mkd('rows match stale unknown', len(fits), cnt_veq(fits, "fit", "MATCH"), cnt_veq(fits, "fit", "STALE"),
+                cnt_veq(fits, "fit", "UNKNOWN")),
     )
     del STALE_ERRORS[:]
     stale = stale_plugins(ctx.profile_dir)
@@ -3736,13 +3755,12 @@ def main(argv=None):
     return code
 def skypatcher_fullname_rows(sc):
     if ga(ctx := ga(sc, "ctx"), "mo2") is None or not (en := getattr(sc, "enabled", ())): return []
-    from modops_vfs_engine import SP_FULLNAME, _ce_won, sp_english
     md = m2(ctx, "mods")
     out = []
     for rel, src in _ce_won(md, en, "SKSE/Plugins/SkyPatcher/**/*.ini", overwrite_dir=m2(ctx, "overwrite")).items():
         mod = src.relative_to(md).parts[0] if src.is_relative_to(md) else "(overwrite)"
         with suppress(OSError):
-            for ln in src.read_bytes().decode("utf-8-sig", "replace").splitlines():
+            for ln in dec_sr(src.read_bytes()).splitlines():
                 if ln.lstrip().startswith(_QT1059): continue
                 for m in SP_FULLNAME.finditer(ln.split("//", 1)[0].split(";", 1)[0]):
                     if sp_english(m[1]):
@@ -3751,7 +3769,6 @@ def skypatcher_fullname_rows(sc):
                         ))
     return out
 def strip_skypatcher_english_names(mods_dir, enabled_mods, out_dir, *, dictionary=None):
-    from modops_vfs_engine import SP_FULLNAME, _ce_won, sp_english
     out_dir = Path(out_dir)
     rows = []
     written = set()

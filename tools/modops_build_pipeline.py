@@ -1,16 +1,14 @@
 from modops_stability import _swap_dir, _try
-import os, re, shutil, subprocess, tempfile, xml.etree.ElementTree as ET
-from pathlib import Path
+import xml.etree.ElementTree as ET
 from modops_shared import use_shared, hash_file as _hash, sha256_json as _digest
 use_shared(globals(), 'build_pipeline_c')
 from modops_size import _cf, _linked
-from subprocess import SubprocessError as _SubErr
 from modops_conflicts import ordered_mods
 from modops_tool_engine import load_tool_registry, manifest, modops as _modops, need as _need, require_idle
 BODY_PARTS = vt(manifest("bodyslide"), "tree_parts")
 def _plain(path): return isf(p := Path(path)) and not _linked(p)
 def _plain_dir(p): return isd(p) and not _linked(p)
-def _at(root, rel): return root.joinpath(*rel.split("/"))
+def _at(root, rel): return root.joinpath(*sp_s(rel))
 def _slider_dir(ctx, mod): return mp(ctx, mod, 'CalienteTools/BodySlide')
 def _nif_count(rels): return sum(extcf(Path(rel)) == ".nif" for rel in rels)
 def _safe_tree(root):
@@ -22,7 +20,7 @@ def _safe_tree(root):
             _need(isf(p := Path(base, n)), f"not a regular file: {p}")
             _need((folded := (rel := relp(p, root)).casefold()) not in files, f"case-colliding path: {rel}")
             files[folded] = (rel, p)
-    return {k: files[k] for k in sorted(files)}
+    return pick_k(files, sorted(files))
 def _idle(): require_idle("offline build or game-root deployment")
 def _valid_groups(groups): return is_list(groups) and bool(groups) and leq(set(groups),
         len(groups)) and nany((ntext(i) or not i or any_in("\n\r;,|", i) for i in groups))
@@ -335,7 +333,7 @@ def merge_registry_stages(stages, reg):
     _need(not (set(new) & set(stages)) and all(t and set(t) <= set(TAGS) for _, t in new.values()), "registry stage: duplicate id or missing/unknown impact tag")
     _need({b for dag in dags.values() for b in gt(dag, "before")} <= set(out := {**stages, **new}), "registry stage: unknown downstream stage")
     out = {s: (tuple(dict.fromkeys((*deps, *(t for t, dag in dags.items() if s in gt(dag, "before"))))), tags) for s, (deps, tags) in out.items()}
-    return {s: out[s] for s in topo_order(out)} if dags else stages
+    return pick_k(out, topo_order(out)) if dags else stages
 STAGES = merge_registry_stages(STAGES, load_tool_registry())
 def plan_incremental_tools(_prev_digests, mod_deltas, **_identity):
     from modops_rules import RULES

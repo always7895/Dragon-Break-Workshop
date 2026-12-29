@@ -1,8 +1,5 @@
-import zlib
-from pathlib import Path
 from modops_shared import use_shared
 use_shared(globals(), 'lstring_c')
-from struct import pack as _pk, unpack_from as _upf
 from modops_vfs_engine import (COMPRESSED, KINDS, OVERLAY_MOD, PluginError, Unrepairable, _body, _child, _iter_ids, _tes4_end, build_table, classify,
     clear_localized_flag, encode_entry, entry_text, find_defects, generator_owners, is_foreign_generator_output, iter_subrecords, ls_scan_plugin as scan_plugin,
     move_inline_to_tables, pack_subrecord as _sub_bytes, string_spans, table_entries, table_kind, unresolved_ids, verify_plugin)

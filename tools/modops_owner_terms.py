@@ -1,6 +1,4 @@
-import re
 from contextlib import contextmanager
-from pathlib import Path
 from modops_shared import use_shared
 use_shared(globals(), 'owner_terms_c')
 ROOT = REPO_ROOT
@@ -43,8 +41,8 @@ def _parse(data):
         _req(is_text(rid) and rid and rid not in seen and is_text(trig), "owner terms: rule needs a unique id and a trigger")
         _req(flags in _QT101, f"owner terms {rid}: flags must be '' or 'i'")
         seen.add(rid)
-        try: regex = re.compile(trig, re.I if flags == "i" else 0)
-        except re.error as exc: raise ValueError('owner terms {}: bad trigger ({})'.format(rid, exc)) from None
+        try: regex = re.compile(trig, _RI if flags == "i" else 0)
+        except _rerr as exc: raise ValueError('owner terms {}: bad trigger ({})'.format(rid, exc)) from None
         pairs = []
         for p in gt(row, "replace"):
             _req(is_list(p) and leq(p, 2) and all(is_text(x) and x for x in p) and vne(p, 0, p[1]), f"owner terms {rid}: replace needs [old, new] strings")

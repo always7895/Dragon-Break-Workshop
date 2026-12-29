@@ -1,14 +1,10 @@
-import atexit, contextlib, functools, re, subprocess, threading
-from pathlib import Path
+import atexit
 import modops_models as mm
 from modops_shared import use_shared
 use_shared(globals())
-from json import dumps as _jd
-from re import compile as _rc
 from modops_models import (
     HEALTH_TIMEOUT as _mod_HEALTH_TIMEOUT, _port as _mod__port, _s1_nodes as _mod__s1_nodes, _systemone_extra as _mod__systemone_extra, _unit as _mod__unit, local_url as _mod_local_url, scrub_text as _mod_scrub_text, urlsplit as _mod_urlsplit,
 )
-from os import environ as _env
 _S1C = load_consts(globals(), "systemone_c")
 DECISIONS = mm.ROOT / 'config/decisions.json'
 IDLE_S = 600
@@ -17,7 +13,12 @@ class _SpentDict(dict):
     def __setitem__(self, k, v):
         if k == 0 and v == 0: self.clear()
         super().__setitem__(k, v)
-_START_FAILED, _OFF, _TIMERS, _SPENT, _LOCK, _CUR_TOPIC = set(), set(), {}, _SpentDict({0: 0.0}), threading.RLock(), threading.local()
+_START_FAILED = set()
+_OFF = set()
+_TIMERS = {}
+_SPENT = _SpentDict({0: 0.0})
+_LOCK = threading.RLock()
+_CUR_TOPIC = threading.local()
 _listing = functools.lru_cache(1)(lambda: mm.detect())  # one look at the harnesses per run
 def _spent_of(topic): return _SPENT[0] if is_list(_SPENT) else (_SPENT.get(0, 0.0) + _SPENT.get(topic, 0.0))
 def _spent_total(): return _SPENT[0] if is_list(_SPENT) else sum(_SPENT.values())
@@ -36,7 +37,7 @@ def _memo(key, make):  # the same question about the same content is asked once,
         _spent_add(topic, mono() - start)
         if value:
             rows = [*(read_json_dict(path)).items(), (key, value)][-CACHE_ROWS:]
-            with contextlib.suppress(OSError): write_json(path, dict(rows), sort_keys=False)  # oldest first
+            with _sup(OSError): write_json(path, dict(rows), sort_keys=False)  # oldest first
         return value
 _REAL_RUN_HIDDEN = run_hidden
 def _all_s1_nodes(settings=None, env=None, launcher_roots=None):
@@ -86,7 +87,11 @@ def _votes(state, question, image, order):
     nodes = _all_s1_nodes()
     by_id = by_k(nodes, 0)
     extra = [n[0] for n in nodes if vnin(n, 0, order) and (not image or n[3] is not False)]
-    full_order, votes, dead_failures, vis_cache, tried_primary = [*order, *extra], {}, 0, {}, False
+    full_order = [*order, *extra]
+    votes = {}
+    dead_failures = 0
+    vis_cache = {}
+    tried_primary = False
     for idx, name in enumerate(full_order):  # primary may auto-start; extra nodes join only if already listening
         if name not in by_id: continue
         _, url, _, vis = by_id[name]
@@ -145,7 +150,7 @@ def ask(topic, state, *, image=None, choices=None, question=None):
     finally: _CUR_TOPIC.name = prev_topic
 def _port_pid(port):
     listing = run_hidden(["netstat", "-ano"]).stdout or ""
-    m = re.search('(?m)^\\s*TCP\\s+(?:127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\[::1\\]|\\[::\\]):%s\\s+\\S+\\s+LISTENING\\s+(\\d+)\\b' % int(port), listing)
+    m = _rsearch('(?m)^\\s*TCP\\s+(?:127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\[::1\\]|\\[::\\]):%s\\s+\\S+\\s+LISTENING\\s+(\\d+)\\b' % int(port), listing)
     pid = vi(m, 1) if m else None
     return pid if pid and pid > 4 else None
 def _is_s1_pid(pid):

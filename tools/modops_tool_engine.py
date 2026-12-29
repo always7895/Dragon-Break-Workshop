@@ -1,11 +1,9 @@
 """Shared tool helpers: manifests, declarative tool registry, lazy modops import, guards and the idle check."""
-import functools, re, subprocess
-from pathlib import Path
 from modops_shared import use_shared
 use_shared(globals())
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = REPO_ROOT
 NO_WINDOW = gaf(subprocess, "CREATE_NO_WINDOW")
-PLUGIN_SUFFIXES = (".esp", ".esm", ".esl")
+PLUGIN_SUFFIXES = _QT4071
 # Registry rules: str = full regex, list = every item, tuple = any variant, dict = closed key set ("!" = required), else exact type.
 _ID = r"[a-z0-9_]{1,32}"
 _HEX = r"[0-9a-f]{64}"
@@ -32,9 +30,9 @@ def require_idle(task):
     from modops_worldqa import mo2_running
     need(not (mo2_running() or modops().skyrim_running()), f"close MO2 and Skyrim before {task}")
 def _ok(v, rule):
-    if is_text(rule): return is_text(v) and re.fullmatch(rule, v, re.A) is not None
+    if is_text(rule): return is_text(v) and _rfull(rule, v, re.A) is not None
     if is_list(rule): return is_list(v) and all(_ok(x, rule[0]) for x in v)
-    if isinstance(rule, tuple): return any(_ok(v, r) for r in rule)
+    if is_tup(rule): return any(_ok(v, r) for r in rule)
     return is_dict(v) and set(v) <= {k.rstrip("!") for k in rule} and all(_ok(v[n], r) if (n := k.rstrip("!")) in v else n == k for k,
         r in rule.items()) if is_dict(rule) else type(v) is rule and (rule is not int or v > 0)
 def _pin(entry):  # the entry's pin record and its SHA-256 values
@@ -45,7 +43,7 @@ def validate_tool_entry(tid, entry):
     where = f"tool registry {tid!r}"
     need(_ok(tid, _ID) and is_dict(entry), f"{where}: invalid id or entry")
     need(_ok(entry, _ENTRY), f"{where}: invalid, missing or unknown key; see {[k for k in entry if not _ok(entry[k], _ENTRY.get(k, gt(_ENTRY, k + '!')))]}")
-    host = "." + vget(entry, "source", "url", "//").split("/")[2].rstrip(".")
+    host = "." + sp_s(vget(entry, "source", "url", "//"))[2].rstrip(".")
     need(new(host, vt(manifest("network-closure", ""), "nexus_cdn_suffixes")), f"{where}: Nexus CDN URL")
     need(lle({"manifest", "lock", "pin"} & set(entry), 1), f"{where}: more than one pin source")
     need("run" not in entry or "exe" in entry and "lock" not in entry, f"{where}: run needs exe and an executable pin, not an archive lock")
@@ -66,7 +64,7 @@ def tool_registry_status(ctx, reg=None):
     out = []
     ups = og(cached, "updates")  # a malformed cache means "no update known"
     newer = {k: r.get("available") for r in (ups if is_list(ups) else ()) if is_dict(r)
-             for k in (gnm(r), r.get("repo")) if isinstance(k, (str, int))}
+             for k in (gnm(r), r.get("repo")) if isinstance(k, _T_SI)}
     for tid, e in (load_tool_registry() if reg is None else reg).items():
         (row, shas), src = _pin(e), e["source"]
         ref = gor2(src, "repo", "modid")  # scans cache "nexus/<modid>"

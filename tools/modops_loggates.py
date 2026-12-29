@@ -1,15 +1,9 @@
 from modops_stability import _try
-import ntpath, re
-from collections import Counter
 from datetime import datetime
-from pathlib import Path
 from modops_autodebug import section_header
-from types import SimpleNamespace
 from modops_shared import use_shared
 use_shared(globals())
-from re import I as _RI, escape as _resc, search as _rsearch
-from re import compile as _rc
-ALLOWLIST_FILE = Path(__file__).resolve().parent.parent / 'config/log-gate-allowlists.json'
+ALLOWLIST_FILE = REPO_ROOT / 'config/log-gate-allowlists.json'
 MAX_LOG_BYTES = 16_000_000
 MAX_LISTED = 40
 load_consts(globals(), "loggates_rx")
@@ -22,7 +16,7 @@ def read_run_log(path, launched_at=None):
         info = path.stat()
         if launched_at is not None and info.st_mtime < launched_at: return _QT101
         if info.st_size > MAX_LOG_BYTES: return _QT102
-        text = path.read_bytes().decode("utf-8-sig", "replace")
+        text = dec_sr(path.read_bytes())
     except FileNotFoundError: return _QT103
     except OSError as exc: return None, "LOG_UNREADABLE:" + ename(exc)
     return (text, None) if text.strip() else _QT104
@@ -38,7 +32,7 @@ def gate_oar(text):
         "replacement_blocks": blocks, "status": "UNVERIFIED" if bad else "PASS",
         "reason": "OAR_LOG_GATE" if bad else "OAR_LOG_CLEAN", "blocking": bad,
         **({"detail": "errors" if errors else "no Creating replacement animations block"} if bad else {})}
-def bdi_baseline_pairs(allow): return {(cf(p.get("kind", "event")), cf(p["name"] if "name" in p else p["event"]),
+def bdi_baseline_pairs(allow): return {(cf(p.get("kind", "event")), cf((p["name"] if "name" in p else p["event"])),
     cf(p["graph"])): g.get("reason") for g in glist(allow, "bdi_baseline") for p in glist(g, "pairs")}
 def gate_bdi(text, allow):
     baseline = bdi_baseline_pairs(allow)
@@ -104,7 +98,7 @@ def gate_tdm(text, allow, plugins=None):
         "PASS" if not unique else "REPORTED", "TDM_API_CLEAN" if not unique else "TDM_API_ERRORS", unique[:MAX_LISTED], False,
     )
 def evaluate(skse_dir, launched_at, *, pandora_log=None, allow=None, patch_codes=(), oar=True, bdi=True, tdm=True, plugins=None, roots=()):
-    allow = allow if allow is not None else load_allowlists()
+    allow = (allow if allow is not None else load_allowlists())
     skse_dir = Path(skse_dir)
     out = {"launched_at": launched_at}
     blockers = []
@@ -112,7 +106,7 @@ def evaluate(skse_dir, launched_at, *, pandora_log=None, allow=None, patch_codes
         ("bdi", bdi, "BehaviorDataInjector.log", "BDI_LOG_GATE", lambda t: gate_bdi(t, allow)),
         ("tdm", tdm, "TrueDirectionalMovement.log", "TDM_LOG_GATE", lambda t: gate_tdm(t, allow, plugins))):
         if not on:
-            out[name] = {"status": "N/A", "reason": "not_enabled", "blocking": False}
+            out[name] = st_r("N/A", "not_enabled", blocking=False)
             continue
         text, prob = read_run_log(p := skse_dir / fnm, launched_at)
         row = {**(fn(text) if text is not None else _unverified(p, prob, greason)), "path": str(p)}
@@ -126,12 +120,12 @@ def evaluate(skse_dir, launched_at, *, pandora_log=None, allow=None, patch_codes
         ) if text is None else {**gate_pandora(text, allow, patch_codes, Path(pandora_log).parent, roots),
             "path": str(pandora_log)}
         if vget(out, "pandora", "blocking"): blockers.append(sub2(out, "pandora", "reason"))
-    else: out["pandora"] = {"status": "N/A", "reason": "no_pandora_output", "blocking": False}
+    else: out["pandora"] = st_r("N/A", "no_pandora_output", blocking=False)
     return {**out, "blockers": blockers, "status": "UNVERIFIED" if blockers else "PASS",
         "reason": blockers[0] if blockers else "LOG_GATES_CLEAN"}
 def summary_lines(gates):
     lines = [f"[world] 規則檔的每一條規則都失效：{ini}" for ini in gseq(gmap(gates, "rule_triage"), "dead_inis")]
-    lines += ['[world] log gate {}: {} {}'.format(n, r.get('status'), r.get('reason')) + (f" ({r['detail']})" if r.get("detail") else "") for n in _QT977
+    lines += ['[world] log gate {}: {} {}'.format(n, r.get('status'), r.get('reason')) + (' (%s)' % r['detail'] if r.get("detail") else "") for n in _QT977
             for r in [gmap(gates, n)] if gnin(r, "status", _QT978)]
     return lines + ['[world] log gate {}: {} {}'.format(n, r.get('status'), r.get('reason')) for n, r in sitems(gmap(gates,
         "e4")) if is_dict(r) and gnin(r, "status", _QT979)]
@@ -146,7 +140,7 @@ def evaluate_run(ctx, launched_at, *, allow=None):
         output = m2(ctx, 'mods/Pandora Output')
         rows = read_json_or(output / 'Pandora_Engine/ActiveMods.json', [])
         engine = output / "Engine.log"
-        return evaluate(Path(ctx.ini, "SKSE"), launched_at,
+        return evaluate(ini_p(ctx, "SKSE"), launched_at,
             pandora_log=engine if isd(engine.parent) else None, allow=allow,
             patch_codes=([r["code"] for r in rows if og(r, "active") and r.get("code")] if is_list(rows) else []), oar="openanimationreplacer.dll" in plugins,
             bdi="behaviordatainjector.dll" in plugins, tdm="truedirectionalmovement.dll" in plugins, plugins=plugins,
@@ -158,7 +152,7 @@ def _e4_unverified(reason, **extra): return {"status": "UNVERIFIED", "reason": r
 def _papyrus_entries(text):
     entries = []
     for line in text.splitlines():
-        if (found := _PAPYRUS_ENTRY.match(line)): ap_d(entries, 'stamp message stack frames', found.group(1), found.group(2), False, [])
+        if (found := _PAPYRUS_ENTRY.match(line)): ap_d(entries, 'stamp message stack frames', found[1], found[2], False, [])
         elif entries and _PAPYRUS_STACK_MARK.match(line): entries[-1]["stack"] = True
         elif entries and sub2(entries, -1, "stack") and line[:1] in _QT13: sub2(entries, -1, "frames").append(line.strip())
     for e in entries:
@@ -270,9 +264,9 @@ def gate_trp(text):
             "PASS", "TRP_CLEAN_ACTIVE", False, ev, nr, fg,
         ) if loaded else _e4_unverified("TRP_INIT_NOT_CONFIRMED", evidence=ev))
 def frame_generation_enabled(ctx, launched_at):
-    text, _ = read_run_log(Path(ctx.ini, 'SKSE/CommunityShaders.log'), launched_at)
+    text, _ = read_run_log(ini_p(ctx, 'SKSE/CommunityShaders.log'), launched_at)
     if text and _CS_FRAMEGEN.search(_last_session(text, "CommunityShaders v")) is not None: return True
-    trp, _ = read_run_log(Path(ctx.ini, 'SKSE/TheosRenderPipeline.log'), launched_at)
+    trp, _ = read_run_log(ini_p(ctx, 'SKSE/TheosRenderPipeline.log'), launched_at)
     return bool(trp) and _TRP_FRAMEGEN.search(_last_session(trp, "TheosRenderPipeline v")) is not None
 def _skse_plugin_map(log_text):
     lines = log_text.splitlines()
@@ -310,8 +304,8 @@ def evaluate_e4(ctx, launched_at, *, allow=None):
     names = _QT11
     out = {}
     try:
-        allow, since, ini_skse = (allow if allow is not None else load_allowlists()), (datetime.fromtimestamp(launched_at) if launched_at is not None
-                else None), Path(ctx.ini, 'SKSE')
+        allow, since, ini_skse = ((allow if allow is not None else load_allowlists())), (datetime.fromtimestamp(launched_at) if launched_at is not None
+                else None), ini_p(ctx, 'SKSE')
         specs = (("papyrus", Path(ctx.ini).joinpath(*PAPYRUS_LOG), "PAPYRUS", lambda t: gate_papyrus(t, allow, since)),
             ("engine_fixes_preload", gm(ctx, "d3dx9_42.log"), "D3DX9_42", gate_d3dx9_preload),
             ("community_shaders", ini_skse / "CommunityShaders.log", "CS", lambda t: gate_community_shaders(t, expect_fg=_cs_expect_fg(ctx))),
@@ -341,7 +335,7 @@ def merge_e4(gates, e4):
     failed = [n for n, r in sitems(e4) if geq(r, "status", "FAIL") or (n == "trp" and geq(r, "status", "UNVERIFIED") and r.get("blocking"))]
     gates["e4_unverified"] = [n for n, r in sitems(e4) if geq(r, "status", "UNVERIFIED")]
     if failed:
-        blockers = gates.setdefault("blockers", [])
+        blockers = sdl(gates, "blockers")
         blockers.extend(vget(e4, n, "reason") or n.upper() for n in failed)
         upd_k(gates, 'status reason', "UNVERIFIED", blockers[0])
     return gates
@@ -357,7 +351,7 @@ def parse_crashlogger_log(src):
                       for l in rows if nrm(_SCAN_FRAME, l)))
     exc = _EXC.search(text)
     return mk('exception module rva frames formids files assets device_removed',
-        exc and exc.group(1), exc and exc.group(2), exc and int(exc.group(3), 16), [(m[1], int(m[2], 16)) for m in _FRAME.finditer(stack)],
+        exc and exc[1], exc and exc[2], exc and i16(exc[3]), [(m[1], i16(m[2])) for m in _FRAME.finditer(stack)],
         _QR124.findall(regs), lmap(j0, _QR125.findall(regs)), _QR126.findall(regs), "DXGI_ERROR_DEVICE_REMOVED" in text,
     )
 TOP_N_FRAMES = 5
@@ -418,7 +412,7 @@ def triage_rule_logs(mo2_root, profile_dir, skse_log_dir):
             bucket = _rule_bucket(_QR129.sub("", line), active)
             row[bucket] = row[bucket] + 1
             total[bucket] = total[bucket] + 1
-            if llt(kept := row["samples"].setdefault(bucket, []), 5): kept.append(line.strip()[:300])
+            if llt(kept := sdl(row["samples"], bucket), 5): kept.append(line.strip()[:300])
     failed = Counter(_QR130.findall(read_run_log(Path(skse_log_dir, E4X_LOGS["spid"]))[0] or ""))
     dead = []
     for ini, count in sitems(failed):
@@ -430,7 +424,7 @@ def dead_rule_file(text, ids_of):
     rules = _QR132.findall(text)
     for form in rules:
         if not (m := _QR133.fullmatch(form)) or (ids := ids_of(cfk(m, 2))) is None: return False
-        if {(n := int(m[1], 16)) & 0xFFFFFF, n & 0xFFF} & ids: return False
+        if {(n := i16(m[1])) & 0xFFFFFF, n & 0xFFF} & ids: return False
     return bool(rules)
 def dead_rule_files(mo2_root, profile_dir, hidden=()):
     from modops_stability import scan_formids
@@ -443,7 +437,7 @@ def dead_rule_files(mo2_root, profile_dir, hidden=()):
             found = [_try(lambda: set(scan_formids(p)["new_ids"]), None, Exception) for p in copies]
             cache[name] = None if not found or None in found else set().union(*found)  # any copy may win
         return cache[name]
-    def dead(p): return _try(lambda: dead_rule_file(p.read_text("utf-8-sig"), ids_of), False, (OSError, ValueError))
+    def dead(p): return _try(lambda: dead_rule_file(rtext_s(p), ids_of), False, (OSError, ValueError))
     away = [(p, h) for p in map(Path, hidden) if isf(h := sfx_p(p, ".mohidden")) and nexi(p)]
     return [p for m in mods for p in sorted(m.glob("*_DISTR.ini")) if dead(p)], [p for p, h in away if not dead(h)]
 def bodyslide_uncovered_rows(mo2_root, uncovered):

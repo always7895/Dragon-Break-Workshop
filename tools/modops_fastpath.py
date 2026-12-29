@@ -1,5 +1,3 @@
-import json, os
-from pathlib import Path
 import modops_rules
 from modops_shared import use_shared
 use_shared(globals(), 'fastpath_c')
@@ -23,7 +21,7 @@ def _diff_choices(was, now):
 def install_digests(ctx):
     groups = {}
     for name, value in sorted((n, v) for n, v in modops_rules.inputs(ctx, "install").items() if nfm(LISTS, n)):
-        push(groups, "install/" + "/".join(name.split("/")[:3]), [name, value])
+        push(groups, "install/" + "/".join(sp_s(name)[:3]), [name, value])
     out = {**{k: modops_rules.digest(v) for k, v in groups.items()},
            "install/enabled mods": modops_rules.digest(enabled_mods(ctx.profile_dir)),
            "install/active plugins": modops_rules.digest(active_plugins_list(ctx.profile_dir))}
@@ -79,7 +77,7 @@ def current(ctx, entries, *, requires_install):
         why = ("install" if any(requires_install(ctx, e) for e in entries) else "overwrite" if _ov.pending(ctx, entries)
                else "tour repair" if isf(pf(ctx, "modops-tour.json")) and __import__("modops_tour").repairs_pending(ctx) else "")
         if not why: ctx._fastpath_install, ctx._fastpath_meta = now["files"], (now["metadata"], gmap(now, "choices"))
-        return not why or bool(print(f"[tool] fast path RAN ({why} pending)"))
+        return not why or bool(pfm('[tool] fast path RAN ({} pending)', why))
     except _E_OVKTA as exc:
         return bool(pfm('[tool] fast path RAN ({}: {})', ename(exc), exc))
 def untested(ctx, *, install_files=None):
@@ -112,7 +110,7 @@ def stored_pipeline_started(ctx):
     val = proof(ctx).get("pipeline_started")
     return float(val) if is_num(val) and nis(val, bool) else None
 def seal(ctx, entries, *, tested=False, pipeline_started=None):
-    st = pipeline_started if pipeline_started is not None else stored_pipeline_started(ctx)
+    st = (pipeline_started if pipeline_started is not None else stored_pipeline_started(ctx))
     data = {"schema": SCHEMA, "prelaunch_complete": True, "tested": tested, "manifest": manifest(ctx, entries),
             **({} if st is None else {"pipeline_started": float(st)})}
     atomic_replace_bytes(_receipt(ctx), json.dumps(data, separators=_QT100, sort_keys=True).encode(), suffix=".new")

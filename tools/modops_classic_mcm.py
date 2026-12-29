@@ -1,6 +1,4 @@
 """Q2 ESPFE GLOB overrides for classic Papyrus MCMs (W-M2-3)."""
-import os
-from pathlib import Path
 from modops_shared import use_shared
 use_shared(globals())
 from modops_vfs_engine import (
@@ -10,7 +8,8 @@ from modops_vfs_engine import (
 CLASSIC_MOD_NAME = "ModOps - Classic MCM Globals"
 INIT_SCRIPT = "ModOpsClassicMcmInit"
 RECEIPT = ".modops-classic-mcm.json"
-CLASSIC_ESP_NAME, ESL_FLAG = CLASSIC_MOD_NAME + ".esp", 0x00000200  # ESL only: 0x201 (ESM|ESL) would sort it above its .esp masters (X-05)
+CLASSIC_ESP_NAME = CLASSIC_MOD_NAME + ".esp"
+ESL_FLAG = 0x00000200  # ESL only: 0x201 (ESM|ESL) would sort it above its .esp masters (X-05)
 def _rec(tag, formid, data, flags=0): return _pk("<4sIIIIHH", tag, len(data), flags, formid, 0, 44, 0) + data
 def read_plugin(data):  # -> (tes4_flags, masters, {formid: (edid, fnam, value)}); a GLOB without FLTV reads 0.0
     tes4 = read_tes4(data, len(data))
@@ -22,7 +21,7 @@ def read_plugin(data):  # -> (tes4_flags, masters, {formid: (edid, fnam, value)}
         fltv = s.get(b"FLTV", b"")
         globs[fid] = (
             s.get(b"EDID", b"").rstrip(b"\0").decode("cp1252"),
-            s.get(b"FNAM", b"?").decode("latin-1"),
+            dec_l(s.get(b"FNAM", b"?")),
             f32(fltv) if leq(fltv, 4) else 0.0,
         )
     return tes4["flags"], [m.rstrip(b"\0").decode("cp1252") for m in tes4["raw_masters"]], globs
@@ -51,7 +50,7 @@ def compile_classic_glob_espfe(ctx, specs, *, read_master=None, dry_run=False): 
         local = g["formid"] & 0xFFFFFF
         value = float(g["value"])
         own = sub2(cache, key, 2).get(len(sub2(cache, key, 1)) << 24 | local)  # the master's own record, so a true override
-        if own is None or vnin(own, 1, ("s", "l", "f")) or g.get("edid", own[0]) != own[0]:
+        if own is None or vnin(own, 1, _QT4019) or (g["edid"] if "edid" in g else own[0]) != own[0]:
             raise ValueError("Q2_FORMID_NOT_OVERRIDE")  # edid pins the form across master updates
         ban(vne(own, 1, "f") and not value.is_integer(), "Q2_VALUE_TYPE")
         ap(out, (index[key] << 24) | local, own[0], own[1], value)

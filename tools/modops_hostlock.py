@@ -1,14 +1,10 @@
-import argparse, ctypes, csv, hashlib, io, json, os, secrets, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
-from contextlib import contextmanager, suppress
+import ctypes, csv, secrets, urllib.error, urllib.parse, urllib.request
+from contextlib import contextmanager
 from ctypes import wintypes
-from pathlib import Path
 from modops_hardware import memory_status, query_dxgi_vram_usage
 from modops_shared import use_shared, wapi
 use_shared(globals(), 'hostlock_c')
 from modops_win32 import apis as _apis, dll as wdll, struct_t as _st
-from ctypes import byref as _byr, get_last_error as _gle
-from io import StringIO as _StringIO
-from os import environ as _env
 RAM_MIN_BYTES = 64 * 1024 ** 3
 VRAM_MIN_MIB = 24 * 1024
 COMFY_BUSY_WAIT_S = 6 * 3600
@@ -34,7 +30,7 @@ def _record_handoff(event):
         path = vram_handoff_log_path()
         cur = read_json_or(path)
         events = list(gl(cur, "events")) if is_dict(cur) else []
-        events.append({"at": round(time.time(), 3), **event})
+        events.append({"at": r3(time.time()), **event})
         write_json(path, {"schema": "modops.vram-handoff.v1", "events": events[-100:]})
 def skyrim_live():  # an unreadable process list counts as live: never risk Skyrim's VRAM
     try: return bool(__import__("modops_stability").skyrim_pids())
@@ -78,7 +74,7 @@ def _resume_cmdline_engine(eng, timeout = 30.0):
             or (is_nt() and nfm(_QR100, resolved.drive)) or not models._no_link_chain(p)):
         return {"ok": False, "id": eng.get("id", "unknown"), "reason": "UNSAFE_ENGINE_EXE"}
     def ready():
-        return False if nis(port, int) or not models._port_open(port) else bool(models.probe_local_models(f"http://127.0.0.1:{port}/v1", "openai"))
+        return False if nis(port, int) or not models._port_open(port) else bool(models.probe_local_models('http://127.0.0.1:%s/v1' % port, "openai"))
     if is_int(port) and ready():
         return mk('ok id port started', True, eng["id"], port, False)
     live = [vi(r, 1) for r in csv.reader(_StringIO(_tasklist_csv())) if lge(r, 2) and cfeq(r[0], ncf(resolved)) and r[1].isdigit()]
@@ -152,7 +148,7 @@ def resume_llm_servers(*, force=False, starter=None, env=None, max_age_s=6 * 360
             why = next((r.get("reason") for r in results if ng(r, "ok")), "OK")
             out = {"ok": all(r.get("ok") for r in results), "engines": results, "reason": why}
         _record_handoff(mk('event ok elapsed_s vram_before_mib vram_after_mib results', "RESUME_AFTER_GAME", gb(out, "ok"),
-                round(mono() - t0, 3), vram_0, _dxgi_free_mib(), results))
+                g_sec(mono, t0), vram_0, _dxgi_free_mib(), results))
         return out
 def _try_create(path, purpose, token):
     mkdirp(path)
@@ -188,7 +184,7 @@ def _guard(path):
         return
     k32 = wdll("kernel32")
     wait_fn, rel_fn, close_fn = _apis(k32, "WaitForSingleObject:D H D,ReleaseMutex:B H,CloseHandle:B H")
-    h = _create_mutex(k32, "Global\\DBW-HostLock-" + hashlib.sha256(cf(path.absolute()).encode()).hexdigest()[:32])
+    h = _create_mutex(k32, "Global\\DBW-HostLock-" + _h256(cf(path.absolute()).encode()).hexdigest()[:32])
     try:
         if wait_fn(h, 30_000) not in _QT3004: raise HostLockError("host lock guard busy")
         try: yield
@@ -197,7 +193,7 @@ def _guard(path):
 @contextmanager
 def held(purpose, timeout = 600, poll = 2.0):
     path = lock_path()
-    inherited = os.environ.get(TOKEN_ENV)
+    inherited = _env.get(TOKEN_ENV)
     if inherited and geq(read_json_or(path) or {}, "token", inherited):
         yield inherited
         return
@@ -218,7 +214,7 @@ def held(purpose, timeout = 600, poll = 2.0):
         record = read_json_or(path)
         if not told: print(f"[hostlock] 等待另一個工作結束：{(record or {}).get('purpose', '不明')}（最多 {timeout / 60:.0f} 分鐘）", file=sys.stderr, flush=True)
         told = True
-        if time.monotonic() >= deadline: raise HostLockBusy(f"host lock busy: held by {record} ; {purpose!r} refused")
+        if time.monotonic() >= deadline: raise HostLockBusy('host lock busy: held by {} ; {!r} refused'.format(record, purpose))
         time.sleep(poll)
     try: yield token
     finally:
@@ -321,7 +317,7 @@ def hold(processes, disk, growing=False):
     import modops_hardware as hw, modops_stability as st
     if (pids := lambda exe: [pid for pid, (_, name) in processes.items() if cfeq(name, exe)])("skyrimse.exe"): return _QT102
     if pids("modorganizer.exe"): return _QT103
-    if (cur_s := hw.session_of(os.getpid())) is not None and any(hw.session_of(p) == cur_s for p in pids("logonui.exe")): return _QT104
+    if (cur_s := hw.session_of(_getpid())) is not None and any(hw.session_of(p) == cur_s for p in pids("logonui.exe")): return _QT104
     if hw.on_battery(): return _QT105
     if (last := st._last_input_tick()) is not None and (st._tick_ms() - last) % (1 << 32) < IDLE_S * 1000 or hw.gamepad_used(): return _QT106
     if hw.screen_taken(): return _QT107
@@ -368,9 +364,8 @@ def guard_game_launch():
     if stopped or comfy:
         rec = (read_json_or(basalt_resume_path()) or {}) if stopped else {}
         v0 = og(rec, "vram_before_mib")
-        engs = plk_g(gseq(rec, "engines"), "id") if is_dict(rec) else []
         _record_handoff(mk('event stopped_pids engines vram_before_mib vram_after_mib reclaimed_vram_mib free_ram_gb comfy', "YIELD_TO_GAME", stopped,
-                engs, v0, vram, (vram - v0) if is_int(v0) else None, round(ram / 1024 ** 3, 2), comfy))
+                (plk_g(gseq(rec, "engines"), "id") if is_dict(rec) else []), v0, vram, (vram - v0) if is_int(v0) else None, r2(ram / 1024 ** 3), comfy))
 def comfy_online():
     try: return bool(_loopback_json("http://127.0.0.1:8188/system_stats"))
     except (OSError, ValueError, ModelGuardError): return False
@@ -443,6 +438,6 @@ def _main(argv):
         if args.beside and isinstance(exc, HostLockBusy):  # a go holds the lock for hours, its game only for minutes
             while skyrim_live(): time.sleep(15)
             return subprocess.run(cmd, creationflags=gaf(subprocess, "CREATE_NO_WINDOW")).returncode  # at low priority the LOD tools starve it
-        print(f"[hostlock] {exc}", file=sys.stderr)
+        pfm('[hostlock] {}', exc, file=sys.stderr)
         return 3
 if __name__ == "__main__": raise SystemExit(_main(sys.argv[1:]))

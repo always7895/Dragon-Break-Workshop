@@ -1,22 +1,11 @@
-from os.path import splitdrive as _ospath_splitdrive
-import ctypes, hashlib, json, os, re, shutil, sys, time, uuid
-from collections import Counter
+import ctypes
 from ctypes import wintypes as w
-from pathlib import Path
-from types import SimpleNamespace
 from modops_shared import use_shared
 use_shared(globals())
-from ctypes import byref as _byref, c_int as _cint, sizeof as _csz
-from itertools import count as _icnt
-from re import fullmatch as _rfull, search as _rsearch
 from modops_win32 import (
     GUID, LUID, _com, _com_release as _release, api as _api, apis as _apis,
     enum_display_settings as _enum_disp, guid_from_str as _guid, struct_t as _st,
 )
-from ctypes import POINTER as _cptr, c_void_p as _cvp
-from ctypes import c_long as _clong, c_uint64 as _cu64
-from datetime import date as _date_cls
-from os.path import abspath as _op_abs, join as _op_join
 _HW = load_consts(globals(), "hardware")
 VENDORS = {int(k): v for k, v in vit(_HW, "vendors")}
 UPSCALE = {k: tuple(v) for k, v in vit(_HW, "upscale")}
@@ -60,11 +49,11 @@ def vram_class_gib(size):
     return round(gb)
 def usable_tex_vram_gb(size):
     gb = (size or 0) / GIB
-    return round(max(0.0, gb - max(0.75, min(2.0, 0.12 * gb))), 2) if gb > 0 else 0.0
+    return r2(max(0.0, gb - max(0.75, min(2.0, 0.12 * gb)))) if gb > 0 else 0.0
 def clamp_edid_luminance(peak_nits, sdr_white_nits=None):
     p = float(peak_nits) if is_int(peak_nits) or isinstance(peak_nits, float) else 0.0
     s = float(sdr_white_nits) if is_int(sdr_white_nits) or isinstance(sdr_white_nits, float) else 0.0
-    return (800.0 if p <= 0 or p >= 1499 else round(p, 1)), (200.0 if s <= 0 or s >= 1499 else round(s, 1))
+    return (800.0 if p <= 0 or p >= 1499 else r1(p)), (200.0 if s <= 0 or s >= 1499 else r1(s))
 def memory_status():
     ms = MEMORY_STATUS(length=_csz(MEMORY_STATUS))
     return ms if _api("kernel32", "GlobalMemoryStatusEx", w.BOOL, _cptr(MEMORY_STATUS))(_byref(ms)) else None
@@ -112,7 +101,8 @@ def nvapi_vrr(*, backend=None):
         query = ctypes.CDLL("nvapi64.dll").nvapi_QueryInterface
         query.restype = ctypes.c_void_p
         query.argtypes = [w.UINT]
-        display, info = w.UINT(), (w.UINT * 6)(24 | 1 << 16)  # NV_GET_VRR_INFO_VER1
+        display = w.UINT()
+        info = (w.UINT * 6)(24 | 1 << 16)  # NV_GET_VRR_INFO_VER1
         # Initialize, DISP_GetGDIPrimaryDisplayId, Disp_GetVRRInfo
         if not (call(0x0150E828) or call(0x1E9D8A31, ctypes.pointer(display)) or call(0xDF8FDA57, display, ctypes.pointer(info))):
             return info[1] & 6 == 6
@@ -160,7 +150,7 @@ class DxgiDisplayBackend:
         luid, d = pick_output(outs, None)  # the Windows primary, like tune()
         row = ccd_row(_ccd(), luid, d.name)
         pw, ph = row[2:4] if lge(row, 4) else _QT101
-        adv_en, wide_enf = row[4:6] if lge(row, 6) else (None, None)
+        adv_en, wide_enf = row[4:6] if lge(row, 6) else _QT4043
         hz = row[0]
         if not (pw and ph and hz):
             eds = _enum_disp(d.name) or {}
@@ -168,7 +158,7 @@ class DxgiDisplayBackend:
             ph = ph or g0(eds, "height")
             hz = hz or g0(eds, "refresh_hz")
         res = mk('width height refresh_hz color_space max_luminance sdr_white_raw device',
-            pw or (d.rect.right - d.rect.left), ph or (d.rect.bottom - d.rect.top), hz, d.color_space, round(d.max_lum, 1), row[1], d.name,
+            pw or (d.rect.right - d.rect.left), ph or (d.rect.bottom - d.rect.top), hz, d.color_space, r1(d.max_lum), row[1], d.name,
         )
         if adv_en is not None: res.update(advanced_color_enabled=bool(adv_en), wide_color_enforced=bool(wide_enf))
         return res
@@ -247,11 +237,10 @@ def _ccd(*, sizes=None, query=None, info=None):
         adv = DEVICE_INFO(type=9, size=32, luid=p.tgt_luid, id=p.tgt_id)
         if info(_byref(src)) == 0:
             white = int.from_bytes(bytes(sdr.payload[:4]), "little") if info(_byref(sdr)) == 0 else 0
-            adv_en = None
-            wide_enf = None
+            adv_en = wide_enf = None
             if info(_byref(adv2)) == 0 and (int.from_bytes(bytes(adv2.payload[8:12]), "little") > 0 or (live_info and is_nt())):
                 mode = int.from_bytes(bytes(adv2.payload[12:16]), "little")
-                adv_en = mode in (1, 2)
+                adv_en = mode in _QT4042
                 wide_enf = mode == 1
             elif info(_byref(adv)) == 0:
                 flags = int.from_bytes(bytes(adv.payload[:4]), "little")
@@ -272,7 +261,8 @@ def query_dxgi_vram_usage(*, backend=None):
     best = None
     try:
         for _, ad in (backend or DxgiDisplayBackend())._adapters():
-            d, info = ADAPTER_DESC3(), (_cu64 * 4)()  # Budget, CurrentUsage, 2 reservation fields
+            d = ADAPTER_DESC3()
+            info = (_cu64 * 4)()  # Budget, CurrentUsage, 2 reservation fields
             if _com(ad, 18, _cptr(ADAPTER_DESC3))(ad, _byref(d)) < 0 or d.vendor == SOFTWARE_VENDOR or d.flags & FLAG3_SOFTWARE: continue
             key = (d.vram, d.vendor, d.device, (d.luid.high, d.luid.low))
             if _com(ad, 14, w.UINT, _cint, _cptr(_cu64 * 4))(ad, 0, 0, _byref(info)) >= 0 and (best is None or key > best[0]):
@@ -310,23 +300,22 @@ def probe_hdr_display(adapter_luid=None, *, backend=None):
     return {"width": width, "height": height, "refresh_hz": gi0(raw, "refresh_hz"), **classify_aspect_ratio(width, height),
             "hdr_supported": hdr or (gnum(raw, "max_luminance")) >= 400, "hdr_active": hdr, "hdr10_active": hdr,
             "advanced_color_enabled": adv_en, "wide_color_enforced": wide_enf,
-            "sdr_white_nits": round(white / 1000.0 * 80.0, 1) if white else (203.0 if hdr else 80.0),
+            "sdr_white_nits": r1(white / 1000.0 * 80.0) if white else (203.0 if hdr else 80.0),
             "peak_nits": (gor(raw, "max_luminance", 1000.0)) if hdr else 80.0}
 def gpu_arch(a):
     desc = gs(a, "description")
     dev = g0(a, "device_id")
-    vendor = a.get("vendor") or VENDORS.get(a.get("vendor_id"), "generic")
-    if vendor == "nvidia":
-        return (("blackwell", 5) if dev >= 0x2B00 or _rsearch(r"(?i)\bRTX\s*50[5-9]\d\b|\bBlackwell\b", desc)
-                else ("ada", 4) if (dev >= ADA_MIN_DEVICE and has_rt_cores(a)) or _rsearch(r"(?i)\bRTX\s*40[5-9]\d\b|\bAda\b", desc)
-                else ("ampere", 3) if ((0x2200 <= dev < ADA_MIN_DEVICE and has_rt_cores(a)) or _rsearch(r"(?i)\bRTX\s*(?:30[5-9]\d|A\d{4})\b|\bAmpere\b", desc))
-                else ("turing", 2) if ((dev and has_rt_cores(a)) or _rsearch(r"(?i)\bRTX\s*20[5-8]\d\b|\bQuadro\s+RTX\b|\bTuring\b", desc)) else ("gtx", 1))
+    if (vendor := a.get("vendor") or VENDORS.get(a.get("vendor_id"), "generic")) == "nvidia":
+        return (_QT4041 if dev >= 0x2B00 or _rsearch(r"(?i)\bRTX\s*50[5-9]\d\b|\bBlackwell\b", desc)
+                else _QT4040 if (dev >= ADA_MIN_DEVICE and has_rt_cores(a)) or _rsearch(r"(?i)\bRTX\s*40[5-9]\d\b|\bAda\b", desc)
+                else _QT4039 if ((0x2200 <= dev < ADA_MIN_DEVICE and has_rt_cores(a)) or _rsearch(r"(?i)\bRTX\s*(?:30[5-9]\d|A\d{4})\b|\bAmpere\b", desc))
+                else _QT4038 if ((dev and has_rt_cores(a)) or _rsearch(r"(?i)\bRTX\s*20[5-8]\d\b|\bQuadro\s+RTX\b|\bTuring\b", desc)) else _QT4037)
     if vendor == "amd":
-        return (("rdna4", 4) if _rsearch(r"(?i)\bRX\s*90\d0\b", desc) else ("rdna3", 3) if _rsearch(r"(?i)\bRX\s*7\d{3}\b", desc)
-                else ("rdna2", 2) if _rsearch(r"(?i)\bRX\s*6\d{3}\b", desc) else ("rdna1", 1))
+        return (_QT4036 if _rsearch(r"(?i)\bRX\s*90\d0\b", desc) else _QT4035 if _rsearch(r"(?i)\bRX\s*7\d{3}\b", desc)
+                else _QT4034 if _rsearch(r"(?i)\bRX\s*6\d{3}\b", desc) else _QT4033)
     if vendor == "intel":
-        return ("arc", 3) if (_rsearch(r"(?i)\bArc\b", desc) or vram_class_gib(g0(a, "vram_bytes")) >= INTEL_FG_MIN_GIB) else ("igpu", 1)
-    return ("generic", 0)
+        return _QT4032 if (_rsearch(r"(?i)\bArc\b", desc) or vram_class_gib(g0(a, "vram_bytes")) >= INTEL_FG_MIN_GIB) else _QT4031
+    return _QT4030
 def hardware_policy(report, *, free_gib=None, scale_cfg=None):
     rep = as_dict(report)
     proxy_rep = gmap(rep, "proxy_report") or gmap(rep, "proxy")
@@ -350,13 +339,13 @@ def hardware_policy(report, *, free_gib=None, scale_cfg=None):
     adv_en = disp.get("advanced_color_enabled")
     wide_enf = gb(disp, "wide_color_enforced")
     hdr10 = bool(adv_en and not wide_enf) if adv_en is not None else bool(
-        (disp["hdr10_active"] if "hdr10_active" in disp else disp.get("hdr_active")) and not wide_enf
+        ((disp["hdr10_active"] if "hdr10_active" in disp else disp.get("hdr_active"))) and not wide_enf
     )
-    peak_nits, sdr_nits = clamp_edid_luminance(disp.get("peak_nits"), disp.get("sdr_white_nits")) if hdr10 else (80.0, 80.0)
+    peak_nits, sdr_nits = clamp_edid_luminance(disp.get("peak_nits"), disp.get("sdr_white_nits")) if hdr10 else _QT4029
     trp_ok = bool(vendor == "nvidia" and arch_rank >= 4 and vram_gb >= 12 and not proxy_bad)
     if vendor == "nvidia" and arch_rank >= 4: up_id, up_name, fg_fam = _QT2000
     elif vendor == "nvidia" and arch_rank >= 2: up_id, up_name, fg_fam = _QT2001
-    elif vendor in ("nvidia", "amd"): up_id, up_name, fg_fam = 2, "fsr", ("fsr_fg" if vram_gb >= 6 else "none")
+    elif vendor in _QT4028: up_id, up_name, fg_fam = 2, "fsr", ("fsr_fg" if vram_gb >= 6 else "none")
     elif vendor == "intel" and arch == "arc" and vram_gb >= 6: up_id, up_name, fg_fam = _QT2002
     elif vendor == "intel": up_id, up_name, fg_fam = _QT2003
     else: up_id, up_name, fg_fam = _QT2004
@@ -378,7 +367,7 @@ def hardware_policy(report, *, free_gib=None, scale_cfg=None):
              'upscaler_owner texture_tier pbr_tier cs_preset dyndolod_preset grass_lod_mode grass_lod_density '
              'pg_high_mem mod_cap default_size needs_low_vram_pass hdr10_active wide_color_enforced peak_nits '
              'sdr_white_nits vrr_active frame_cap refresh_hz width height',
-             "modops.hardware-policy.v1", vendor, arch, arch_rank, vram_gb, usable_gb, round(ram_gb, 1),
+             "modops.hardware-policy.v1", vendor, arch, arch_rank, vram_gb, usable_gb, r1(ram_gb),
              up_id, up_name, fg_fam, fg_on, trp_ok, trp_ok, not trp_ok, bool(trp_ok and hz >= 120),
              bool(not trp_ok and up_id > 0), "trp" if trp_ok else ("cs" if up_id > 0 else "none"),
              tex, pbr, cs, dyn, g_mode, g_den, pg_hi, mcap, dsz, bool(tex == "1K" and vram_gb <= LOW_VRAM_GIB),
@@ -459,10 +448,9 @@ def build_hardware_report(ctx, *, backend=None, write=True):
     hdd = backend.storage_is_hdd(disk) if hasattr(backend, "storage_is_hdd") else None
     exe = ga(ctx, "game_exe") or (ga(ctx, "game") and gm(ctx, "SkyrimSE.exe"))
     hdr_row = _auto_hdr_row(ctx, exe, lambda *_: None, display=display, read=getattr(backend, "autohdr_enabled", lambda _: None))
-    keep = _QT6
-    gpu = {k: gpu.get(k) for k in keep}
+    gpu = pick_g(gpu, _QT6)
     report = mk('schema fingerprint gpu display system recommendations auto_hdr',
-        HARDWARE_SCHEMA, hashlib.sha256(json.dumps([gpu, display], sort_keys=True).encode()).hexdigest(), gpu, display,
+        HARDWARE_SCHEMA, _h256(json.dumps([gpu, display], sort_keys=True).encode()).hexdigest(), gpu, display,
         mk('ram_bytes nvme_free_bytes storage_hdd hardware_gpus', ram, free, hdd, sum(vin(a, "vendor_id", VENDORS) for a in adapters)),
         {**recommend_tiers(gpu, display, ram, scale_cfg=read_json(ctx.catalogue)["scale"], storage_hdd=hdd),
                                   "graphics_preset": graphics_preset(vram_gib(gpu["vram_bytes"] or 0), display)},
@@ -510,13 +498,12 @@ def _reg_write(hive, key, name, value):
 def _out(run, cmd):
     try: r = run(cmd)
     except _E_OSUB as exc: return None, str(exc)
-    return r.returncode, j0((v.decode("mbcs" if is_nt() else "utf-8", "replace") if isinstance(v, bytes) else (v or "") for v in (r.stdout, r.stderr)))
+    return r.returncode, j0((v.decode("mbcs" if is_nt() else "utf-8", "replace") if is_by(v) else (v or "") for v in (r.stdout, r.stderr)))
 def _num(rx, text): return vi(m, 1) if (m := _rsearch(rx, text)) else None
 def _mo2_drive(ctx): return _ospath_splitdrive(text_of(ga(ctx, "mo2")))[0] or None
 def _row(current, recommended, ok, **extra): return {"current": current, "recommended": recommended, "status": "UNKNOWN" if current is None else "OPTIMAL" if ok else "CHANGE", **extra}
 def _dir_bytes(paths, cap=200_000):
-    total = 0
-    seen = 0
+    total = seen = 0
     for root in paths:
         for cur, _dirs, files in os.walk(root):
             for f in files:
@@ -547,7 +534,7 @@ def _audio_row(reg):
     for sub in reg("HKLM", MMDEV, None) or ():
         if reg("HKLM", f"{MMDEV}\\{sub}", "DeviceState") != 1: continue
         blob = reg("HKLM", '{}\\{}\\Properties'.format(MMDEV, sub), PKEY_FORMAT)
-        rate = int.from_bytes(blob[12:16], "little") if isinstance(blob, bytes) and lge(blob, 16) else None  # VT_BLOB header, then WAVEFORMATEX
+        rate = int.from_bytes(blob[12:16], "little") if is_by(blob) and lge(blob, 16) else None  # VT_BLOB header, then WAVEFORMATEX
         ap_d(devices, 'name sample_rate_hz', reg("HKLM", '{}\\{}\\Properties'.format(MMDEV, sub), PKEY_NAME), rate)
     rates = [d["sample_rate_hz"] for d in devices if d["sample_rate_hz"]]
     return mk('status current recommended devices', "UNKNOWN" if not rates else "OPTIMAL" if max(rates) <= AUDIO_MAX_HZ else "CHANGE",
@@ -645,7 +632,7 @@ def apply_os_optimization(ctx, *, dry_run=True, include_mpo=False, fix_autohdr=F
     write_json(path, snap)
     return mk('schema dry_run backup steps audit', "modops.os-optimize-apply.v1", False, str(path), steps, audit)
 def _os_backup_path(ctx, backup_dir): return Path(backup_dir or ga(ctx, "profile_dir") or ".",
-    'os-optimize-backup-{}-{:06d}-{}-{}.json'.format(time.strftime('%Y%m%d-%H%M%S'), time.time_ns() // 1000 % 10**6, os.getpid(), uuid.uuid4().hex[:8]))
+    'os-optimize-backup-{}-{:06d}-{}-{}.json'.format(time.strftime('%Y%m%d-%H%M%S'), time.time_ns() // 1000 % 10**6, _getpid(), uuid.uuid4().hex[:8]))
 def disable_skyrim_autohdr(ctx, game_exe=None, *, reg_reader=None, reg_writer=None, backup_dir=None):  # per-app only; restore_os_optimization reverts it
     exe = str(game_exe or ga(ctx, "game_exe") or (gm(ctx, "SkyrimSE.exe") if ga(ctx, "game") else ""))
     reg = reg_reader or _reg_read

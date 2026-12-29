@@ -1,5 +1,5 @@
-import ctypes, uuid
-from ctypes import wintypes as w, c_int as _cint, c_void_p as _cvp, POINTER as _cptr, byref as _byr
+import ctypes
+from ctypes import wintypes as w
 from modops_shared import use_shared
 use_shared(globals(), "audio_c")
 from modops_win32 import _com as _vt, apis as _apis, dll as wdll

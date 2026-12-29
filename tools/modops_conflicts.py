@@ -1,7 +1,5 @@
 """Offline MO2 conflicts and the shared TES4/GRUP/subrecord walkers."""
-import heapq, os
-from collections import defaultdict
-from pathlib import Path
+import heapq
 from modops_shared import use_shared
 use_shared(globals())
 from modops_vfs_engine import (BASE_PLUGINS, COMPRESSED, GENERATOR_PLUGIN_NAMES, GENERATOR_RECEIPTS, MAX_GROUP_DEPTH, PluginError, _plugin_masters, decompress_record,
@@ -17,7 +15,7 @@ def priority_order(names, rules):
     pos = {n: i for i, n in enumerate(names)}
     for row in rules:
         if (target := identities.get(gcf(row, "name"))) is None: continue
-        for key in ("after", "before"):
+        for key in _QT4023:
             ban(is_text(declared := glist(row, key)), "after/before must be a list")
             for nb in declared:
                 if (ref := identities.get(cf(nb))) is None: ap_d(skipped, 'name reference rule', target, nb, key)
@@ -50,7 +48,7 @@ def scan_files(mods, ordered, expected_winners=None):
             for e in items:
                 if e.is_symlink(): continue
                 if e.is_dir(): ap(stack, e.path, f"{prefix}{e.name}/")
-                elif e.is_file() and (rel := f"{prefix}{e.name}") not in (".modops-install.json", ".modops-generate.json", "meta.ini"): vapp(seen,
+                elif e.is_file() and (rel := f"{prefix}{e.name}") not in _QT4022: vapp(seen,
                         rel.casefold(), (name, rel))
     conflicts = []
     for key, owners in sitems(seen):

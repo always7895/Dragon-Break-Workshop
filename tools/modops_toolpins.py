@@ -1,10 +1,6 @@
-import base64, contextlib, datetime, hashlib, os, re, subprocess, tempfile
-from pathlib import Path
+import base64
 from modops_shared import use_shared
 use_shared(globals(), 'toolpins_c')
-from copy import deepcopy as _deepcopy
-from os.path import normcase as _op_nc
-from os import environ as _env
 from modops_tool_engine import load_tool_registry, manifest
 class ToolPinError(ValueError): """A tool executable or its runtime does not match the pin table."""
 TOOL_PINS = {k: manifest(k)["pin"] for k in _QT100} | {"xedit": manifest("xedit_check")["pin"]}
@@ -64,7 +60,7 @@ def _subdirs(path):
     except OSError: return []
 def installed_frameworks(roots):
     found = {}
-    for folder in (p for root in roots for p in _subdirs(Path(root, "shared"))): found.setdefault(folder.name, []).extend(map(ag('name'), _subdirs(folder)))
+    for folder in (p for root in roots for p in _subdirs(Path(root, "shared"))): sdl(found, folder.name).extend(map(ag('name'), _subdirs(folder)))
     return found
 def _download_step(framework, version):
     major = _version_key(version)[0]
@@ -119,10 +115,10 @@ SOURCES = {t: e["source"] for t, e in REGISTRY.items() if e["enabled"] and "asse
 _SHIPPED = _deepcopy((SOURCES, TOOL_PINS))
 _raised = False
 def _state(tools): return {"raised": {}, "refused": {}, **(d if is_dict(d := read_json_or(Path(tools, STATE), {})) else {})}
-def _save(ctx, state): write_json(Path(ctx.tools, STATE), state), apply(ctx.tools)
+def _save(ctx, state): write_json(tl_p(ctx, STATE), state), apply(ctx.tools)
 def pin_id(tid): return tid if tid in TOOL_PINS else sub2(REGISTRY, tid, "manifest") if tid in REGISTRY else "loot"
 def _name(tid): return sub2(REGISTRY, tid, "label") if tid in REGISTRY else f"LOOT {tid}"
-def _tag(src): return src.get("tag") or src["commit"][:12]
+def _tag(src): return (src.get("tag") or src["commit"][:12])
 def apply(tools):
     global _raised
     if not ((rows := _state(tools)["raised"]) or _raised): return
@@ -145,14 +141,14 @@ def _newest_list(src):
     import modops, modops_bashtags
     api = '{}/repos/{}/'.format(modops.GITHUB_API, src['repo'])
     name = src["path"].rpartition("/")[2]
-    heads = {b["name"]: sub2(b, "commit", "sha") for b in modops.request_json(api + "branches?per_page=100") if re.fullmatch(r"v[\d.]+",
+    heads = {b["name"]: sub2(b, "commit", "sha") for b in modops.request_json(api + "branches?per_page=100") if _rfull(r"v[\d.]+",
             b["name"]) and not modops.version_newer(b["name"], sub2(SOURCES, "loot", "tag"))}
     if (commit := heads[branch := max(heads, key=modops.version_key)]) == src["commit"]: return
     stated = next(f["sha"] for f in modops.request_json(f"{api}contents?ref={commit}") if veq(f, "name", name))
     data = base64.b64decode(modops.request_json(f"{api}git/blobs/{stated}")["content"])
     ban(hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != stated, f"{name}: hash mismatch")
-    modops_bashtags.parse_yaml(data.decode("utf-8-sig"))
-    return mku(src, 'branch commit pinned sha256 url', branch, commit, str(datetime.date.today()), hashlib.sha256(data).hexdigest(),
+    modops_bashtags.parse_yaml(dec_s(data))
+    return mku(src, 'branch commit pinned sha256 url', branch, commit, str(datetime.date.today()), _h256(data).hexdigest(),
             'https://raw.githubusercontent.com/{}/{}/{}'.format(src['repo'], commit, name))
 def _try_out(ctx, tid, folder, version, page):
     import modops, modops_selfupdate
@@ -166,7 +162,7 @@ def _try_out(ctx, tid, folder, version, page):
         for step in gt(manifest(pid), "trial"):
             said = dec_r(run_hidden([str(_c0), *(a.replace("{exe}", str(_c0)) for a in step["argv"])], cwd=tmp, timeout=120,
                     text=False).stdout).replace("\r", "")
-            if not re.search(step["says"].replace("{tag}", re.escape(version)),
+            if not _rsearch(step["says"].replace("{tag}", _resc(version)),
                     said): raise ToolPinError('unexpected answer to {}: {}'.format(j1(step['argv']), said[-200:]))
     return mku(TOOL_PINS[pid], 'version source sha256', version, page, {hash_file(_c0): f"{_c0.name} {version}"})
 def _rule(tid): return nx((n for n, rule in __import__("modops_rules").RULES.items() if pin_id(tid) in gt(rule, "pins")))
@@ -179,16 +175,16 @@ def renew(ctx):
             row = {"source": new, "before": vget(state, "raised", tid), "on_trial": bool(_rule(tid))}
             if tid not in LISTS: row["pin"] = _try_out(ctx, tid, modops.fetch_tool(ctx, pin_id(tid), new), new["tag"],
                     'https://github.com/{}/releases/tag/{}'.format(new['repo'], new['tag']))
-            else: unlink_ok(path := Path(ctx.tools, "loot-data", new["path"])), modops.download_verified(new["url"], path, new["sha256"])
+            else: unlink_ok(path := tl_p(ctx, "loot-data", new["path"])), modops.download_verified(new["url"], path, new["sha256"])
         except (ToolPinError, subprocess.SubprocessError) as exc:
-            push(state["refused"], tid, _tag(new)), rm_tree(Path(ctx.tools, pin_id(tid), new["sha256"][:12]))
+            push(state["refused"], tid, _tag(new)), rm_tree(tl_p(ctx, pin_id(tid), new["sha256"][:12]))
             print('[tools] {} {} 試跑沒有通過，繼續用 {}：{}'.format(_name(tid), _tag(new), _tag(src), exc))
         except (modops.ModopsError, OSError, ValueError, KeyError,
                 StopIteration) as exc: print('[tools] {}：這次查不到或拿不到新版，下週再試（{}: {}）'.format(_name(tid), ename(exc), exc))
         else: state["raised"][tid] = print('[tools] {}：{} -> {}'.format(_name(tid), _tag(src), _tag(new))) or row
         _save(ctx, state)
 def adopt(ctx, entry):
-    folder = mp(ctx, entry["name"])
+    folder = ent_dir(ctx, entry)
     for tid in (t for t, e in REGISTRY.items() if gmid(entry) and geq(e["source"], "modid", entry["modid"]) and "manifest" in e and t not in SOURCES):
         if any(matches(pin_id(tid), p) for p in folder.rglob(sub2(REGISTRY, tid, "exe"))): continue
         pin = _try_out(ctx, tid, folder, entry["version"], f"https://www.nexusmods.com/skyrimspecialedition/mods/{entry['modid']}")
@@ -200,12 +196,12 @@ def settle(ctx):
     ran = {k: sub2(v, -1, "reason") for k, v in (gmap(ga(ctx, "_go_report") or {}, "tools")).items() if veq(v[-1], "decision", "RAN")}
     state = _state(ctx.tools)
     trial = {t: r for t, row in vit(state, "raised") if row.get("on_trial") and vin(RULES[r := _rule(t)], "label", ran)}
-    with contextlib.suppress(OSError, ValueError, KeyError, RuntimeError):  # unknown: it stays on trial
+    with _sup(OSError, ValueError, KeyError, RuntimeError):  # unknown: it stays on trial
         due = pending(ctx) if trial else {}
         for tid, rule in trial.items():
             row = state["raised"].pop(tid)
-            folder = Path(ctx.tools, pin_id(tid))
-            if good := "no PASS" not in ran["LOOT"] if rule == "loot" else rule not in due: state["raised"][tid] = {k: row[k] for k in _QT104 if k in row}
+            folder = tl_p(ctx, pin_id(tid))
+            if good := "no PASS" not in ran["LOOT"] if rule == "loot" else rule not in due: state["raised"][tid] = pick_in(row, _QT104)
             else:
                 push(state["refused"], tid, _tag(row["source"])), rm_tree(folder / sub2(row, "source", "sha256")[:12])
                 if row["before"]: state["raised"][tid] = row["before"]

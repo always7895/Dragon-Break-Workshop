@@ -1,5 +1,3 @@
-import contextlib, math, subprocess, threading, time
-from pathlib import Path
 from modops_shared import use_shared
 use_shared(globals())
 from modops_worldqa import _qa_step_guard, _try_or
@@ -16,7 +14,7 @@ def _F(s, k): return gfl(s, k)
 def _N(s, k): return gnum(s, k)
 def _must_rt(ok, code):
     chk(ok, code, RuntimeError)
-def _pick(d, ks): return {k: d.get(k) for k in ks}
+def _pick(d, ks): return pick_g(d, ks)
 def run_combat(sender, native, capture, *, health_check, window_state, clock=time.monotonic,
                sleep=time.sleep, budget_s=COMBAT_BUDGET_S, perf_pause=None):
     from modops_worldqa import qa_at_spot, qa_input_ready
@@ -174,7 +172,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         _must_rt(_num(h0) and h0 > 1.0, "DUMMY_HEALTH_UNVERIFIED")
         return (before, h0, *engage(tries, act, lambda s: _T(s, "dummy_dead") or hurt(s, h0), timeout, DUMMY_MELEE_REACH))
     def shot_angle(label, *, extra=False):
-        n = 1 + sum(veq(f, "label", label) for f in result["frames"])
+        n = 1 + cnt_veq(result["frames"], "label", label)
         if extra and n < 2: return
         with pause():
             if extra: ask0("yaw_step")
@@ -261,7 +259,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         return verdict(
             accepted and anim, "TK_DODGE_EVENT_ACCEPTED_AND_ANIMATION",
             "TK_DODGE_EVENT_REFUSED" if not accepted else "TK_DODGE_ANIMATION_NOT_OBSERVED",
-            event_accepted=accepted, animation_observed=anim, moved_units=round(seen["moved"], 1),
+            event_accepted=accepted, animation_observed=anim, moved_units=r1(seen["moved"]),
             graph_events=_N(r, "tk_dodge_events") - ev0, stamina_before=st0, stamina_min=seen["min_stamina"],
             stamina_dropped=drop, last_graph_event=r.get("last_graph_event"),
         )
@@ -290,7 +288,10 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             ensure_drawn()
             r = equip(cmd, pred)
             ensure_drawn()
-        samples, after, ev0, ev, swung = [], r, 0, False, False
+        samples = []
+        after = r
+        ev0 = 0
+        ev = swung = False
         for attempt in range(3):
             if attempt:
                 sleep(0.35)
@@ -467,7 +468,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                     _c0(_unverified(f"{ename(exc)}:{str(exc)[:90]}"))
                     fatal = str(exc) in FATAL_REASONS
                     break
-            row["elapsed_s"] = round(clock() - t0, 3)
+            row["elapsed_s"] = g_sec(clock, t0)
             if stuck := result.pop("draw_stuck", None): _c0(draw_stuck=stuck, draw_recovered=veq(row, "status", "PASS"))
             if fatal: raise _CombatStop
             if name in REPORT_ONLY_ROWS: row["report_only"] = True
@@ -487,7 +488,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         try:
             with pause(): do_cleanup()
         except Exception: do_cleanup()
-        upd_k(result, 'cleanup elapsed_s', cleanup, round(clock() - started, 3))
+        upd_k(result, 'cleanup elapsed_s', cleanup, g_sec(clock, started))
         add_up(result)
     return result
 def _frame_verdict(path, question, choices, expected, judge, profile_dir):

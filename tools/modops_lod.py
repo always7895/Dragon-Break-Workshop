@@ -1,5 +1,3 @@
-import contextlib
-from pathlib import Path
 from modops_shared import use_shared, read_json_dict as _read_json
 use_shared(globals())
 from modops_tool_engine import PLUGIN_SUFFIXES
@@ -19,7 +17,7 @@ def prune_orphan_underside_nifs(output_dir, ctx=None, *, extra_roots=(), dry_run
         mods_dir = mp(ctx)
         prof = ga(ctx, "profile_dir")
         if prof and isf(ml := Path(prof, "modlist.txt")):
-            for ln in ml.read_text("utf-8-sig").splitlines():
+            for ln in rtext_s(ml).splitlines():
                 if ln.startswith("+") and ln[1:].strip(): roots.append(mods_dir / ln[1:].strip())
         elif isd(mods_dir):
             roots.extend(d for d in mods_dir.iterdir() if isd(d) and not cf_end(d.name, "_separator"))
@@ -47,7 +45,7 @@ def prune_orphan_underside_nifs(output_dir, ctx=None, *, extra_roots=(), dry_run
         return rel_cf in have_dds
     pruned = []
     for nif in nifs:
-        with contextlib.suppress(OSError):
+        with _sup(OSError):
             refs = {slcf(m[0].decode("ascii", "ignore")) for m in _UNDERSIDE_TEX_RE.finditer(nif.read_bytes())}
             if refs and any(not _exists(ref) for ref in refs):
                 if not dry_run: nif.unlink()
@@ -169,7 +167,7 @@ def _follow_order(kept, slots, names, placed, keep_unlisted=None):
     rebuilt = []
     for n in placed:
         if (k := n.casefold()) in rows: last_key = k
-        else: (first if last_key is None else after.setdefault(last_key, [])).append(n)
+        else: (first if last_key is None else sdl(after, last_key)).append(n)
     for idx, ln in enumerate(kept):
         if idx in drop: continue
         key = scf(ln) if idx in at else None
@@ -204,8 +202,8 @@ def post_lod_report(ctx, capacity_result, *, implicit, is_master, is_light, fing
     extra = cf_excl(implicit, cfs(active))
     counts = gmap(capacity, "counts")
     lights = sum(bool(is_light(n)) for n in extra)
-    if capacity.get("implicit_included"): full, light = int(g0(counts, "full")), int(g0(counts, "light"))
-    else: full, light = int(g0(counts, "full")) + len(extra) - lights, int(g0(counts, "light")) + lights
+    if capacity.get("implicit_included"): full, light = gi(counts, "full"), gi(counts, "light")
+    else: full, light = gi(counts, "full") + len(extra) - lights, gi(counts, "light") + lights
     if capacity.get("issues"): problems.append(('PLUGIN_BUDGET_UNVERIFIED: %s active plugin(s) missing or unreadable' % vl(capacity, 'issues')))
     if full > FULL_LIMIT or light > LIGHT_LIMIT: problems.append('PLUGIN_BUDGET: full {}/{}, light {}/{}'.format(full, FULL_LIMIT, light, LIGHT_LIMIT))
     refs = count_refs(ctx.mo2, profile, (Path(game, "Data")) if (game := ga(ctx, "game")) else None, implicit=extra)

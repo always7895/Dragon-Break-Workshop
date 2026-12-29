@@ -1,13 +1,7 @@
-import argparse, ast, datetime as dt, os, re, time
-from collections import Counter
-from pathlib import Path
-from urllib.parse import urlsplit
+import ast, datetime as dt
 import modops, modops_vfs_engine as v
 from modops_shared import use_shared, read_json_or as _read_json
 use_shared(globals(), 'audit_c')
-from json import dumps as _jdumps
-from re import compile as _rcomp, search as _rsearch
-from contextlib import suppress as _sup
 from modops import active_plugins_list as _mod_active_plugins_list, ordered_mods as _mod_ordered_mods
 from modops_vfs_engine import (
     PEX_MAGIC as _vfs_PEX_MAGIC, _folded as _vfs__folded, _plugin as _vfs__plugin, bsa_paths as _vfs_bsa_paths,
@@ -26,17 +20,17 @@ _SKIN_PARTS, _FALSY = gv(_A, 'skin_parts falsy')
 URL_RE = _rcomp(sub2(_A, "regex", "url"))
 HEX64 = _rcomp(sub2(_A, "regex", "hex64"))
 SHELL_RE = _rcomp(sub2(_A, "regex", "shell"))
-def _rx(pat, s): return _rsearch(pat, s, re.I)
+def _rx(pat, s): return _rsearch(pat, s, _RI)
 def _is_str(n): return isinstance(n, ast.Constant) and is_text(n.value)
 def _child(folder, relative):
     cur = Path(folder)
-    for part in sl(relative).split("/"):
+    for part in sp_s(sl(relative)):
         if nisd(cur) or cur.is_symlink() or (cur := v._child(cur, part)) is None: return
     return cur if isf(cur) and nsym(cur) else None
 def mod_order(ctx, rows):
     if isf(pf(ctx, "modlist.txt")):
         if ordered := cf_keep(_mod_ordered_mods(ctx.profile_dir), {cfn(r): r["name"] for r in rows}): return ordered
-    return plk(sorted(rows, key=lambda r: g0(r, "priority")), "name")
+    return plk(sk(rows, lambda r: g0(r, "priority")), "name")
 def winning_file(ctx, order, relative, *, include_overwrite=True):
     found = None
     for name in order:
@@ -88,7 +82,7 @@ def guarded(scope, consts, closure, arg, mods=frozenset()):
 def net_imports(rel, tree):
     rows = []
     for node in ast.walk(tree):
-        hit = sorted(set(([a.name for a in node.names] if isinstance(node, ast.Import) else (
+        hit = sorted(set((names(node.names) if isinstance(node, ast.Import) else (
             [f"{node.module}.{a.name}" for a in node.names] + [node.module or ""] if isinstance(node, ast.ImportFrom) and not node.level else []
         ))) & set(NET_MODULES))
         status = "NET_IMPORT_OUTSIDE_GATEWAY"
@@ -157,7 +151,7 @@ def verify(tools_dir, config_dir, closure=None):
     pins = []
     imports = []
     for py in pys:
-        s, l, i = scan_source(relp(py, tools_dir.parent), py.read_text("utf-8-sig"), closure)
+        s, l, i = scan_source(relp(py, tools_dir.parent), rtext_s(py), closure)
         sites.extend(s)
         literals.extend(l)
         imports.extend(i)
@@ -184,7 +178,7 @@ def _last_clean_run(ctx):
     prof = Path(ctx.profile_dir)
     out = []
     for name, key, ok in (("verify", "result", CLEAN_RESULTS), _QN101):
-        doc = _read_json(f := prof / f"modops-{name}.json") or {}
+        doc = _read_json(f := prof / ('modops-%s.json' % name)) or {}
         if t := _past(doc.get("last_clean_verify")): out.append(t)
         if gin(doc, key, ok):
             with _sup(OSError): out.append(fmtime(f))
@@ -251,7 +245,7 @@ def receipt_state_hash(mo2_root, profile):
     try:
         (prof / "plugins.txt").stat()
         (prof / "modlist.txt").stat()
-        game = _QR103.search(ini.read_text("utf-8-sig") if isf(ini) else "")
+        game = _QR103.search(rtext_s(ini) if isf(ini) else "")
         base = _vfs__folded(modops.implicit_game_plugins(argparse.Namespace(game=game and vp(game, 1))))
         return sha256_bytes(_jdumps([cf_excl(_mod_active_plugins_list(prof), base), enabled_mods(prof)]).encode())
     except _E_OV: return ""
@@ -262,13 +256,17 @@ def run_doctor(ctx):
     done = _read_json(pf(ctx, "modops-done.json")) or {}
     blockers = play["blockers"] + keep(HOLISTIC_BLOCKERS, {w for d in (gmap(qa, "dimensions")).values() for w in gseq(d, "warnings")})
     return mk('schema profile ready_to_play done holistic_qa live_counterexamples',
-        "modops.doctor.v2", ctx.profile, {**play, "ready": not blockers, "blockers": blockers}, {k: done.get(k) for k in _QT104}, qa,
+        "modops.doctor.v2", ctx.profile, {**play, "ready": not blockers, "blockers": blockers}, pick_g(done, _QT104), qa,
         _safe(lambda: v.live_counterexamples(ctx)),
     )
 def quest_script_audit(ctx):
     from modops_autodebug import vmad_script_names
     from modops_sort import script_conflicts
-    loose, bsa, where, win, bad = {}, set(), {}, {}, (*v._READ_Z, KeyError)
+    loose = {}
+    bsa = set()
+    where = {}
+    win = {}
+    bad = (*v._READ_Z, KeyError)
     for q in (q for _, r in _vfs_roots(ctx) for q in r.iterdir()):
         if (low := ncf(q)) == "scripts" and isd(q):
             loose.update({stemcf(p): p for p in q.iterdir() if extcf(p) == ".pex"})
@@ -279,7 +277,11 @@ def quest_script_audit(ctx):
         with _sup(*bad), _vfs__plugin(where[name.casefold()]) as (f, size, h):
             for pos, _k, flags, fid, end, _d in v.iter_records(f, size, h["start"], top={b"QUST"}):
                 win[v.resolve_formid(fid, h["masters"], name)] = (name, fid, flags, v._record_body(f, pos, end, flags))
-    deleted, scripts, known, missing, corrupt = ['{}:{:08X}'.format(n, i) for n, i, fl, _ in win.values() if fl & 0x20], {}, [], [], []
+    deleted = ['{}:{:08X}'.format(n, i) for n, i, fl, _ in win.values() if fl & 0x20]
+    scripts = {}
+    known = []
+    missing = []
+    corrupt = []
     for (origin, _o), (_n, _i, _fl, body) in win.items():
         if body is None: continue
         with _sup(*bad):
@@ -315,7 +317,7 @@ def holistic_qa(ctx):
     def st(bad, warn=False, known=True, info=False, **kw):
         return {"status": "FAIL" if bad else "WARN" if warn else "INFO" if info else "PASS" if known else "UNKNOWN", **kw}
     win = lambda rel: winning_file(ctx, order, rel)
-    rj = lambda name: _read_json(prof / f"modops-{name}.json") or {}
+    rj = lambda name: _read_json(prof / ('modops-%s.json' % name)) or {}
     off = _safe(lambda: so.vfs_ui_map_guard(ctx.mo2, order[::-1])[1], {})
     def hit(*codes): return sorted(m for m, c in off.items() if c in codes)
     def mod(pat): return nx((mods_dir / m for m in order if _rx(pat, m)))

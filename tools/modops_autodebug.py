@@ -1,10 +1,6 @@
-from contextlib import suppress
-import bisect, collections, datetime as dt, json, mmap, os, struct, subprocess
-from pathlib import Path
+import bisect, datetime as dt, mmap
 from modops_shared import use_shared
 use_shared(globals(), 'autodebug_rx')
-from struct import error as _serr
-from struct import unpack_from as _upf
 from modops_tool_engine import NO_WINDOW
 SYSTEM_DLLS = {"skyrimse.exe", "enginefixes.dll", "gameoverlayrenderer64.dll", "gameoverlayrenderer.dll", "steamclient64.dll", "steamclient.dll", "ucrtbase.dll", "kernel32.dll", "kernelbase.dll", "ntdll.dll", "user32.dll", "win32u.dll", "msvcp140.dll", "vcruntime140.dll"}
 MAX_DUMP_BYTES = 1 << 33
@@ -13,7 +9,7 @@ class DumpError(ValueError): pass
 def read_minidump(path, *, max_hits=40):
     with Path(path).open("rb") as f:
         if os.fstat(f.fileno()).st_size == 0: raise DumpError("invalid minidump header")
-        blob = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        blob = rd_mmap(f)
     try: return _parse_minidump(blob, max_hits=max_hits)
     finally: blob.close()
 def _parse_minidump(blob, *, max_hits=40):
@@ -109,7 +105,7 @@ def _safe_lines(path, n):
     try: return lmap(repr, rbytes(path).splitlines()[-n:])
     except OSError: return []
 def _skse_logs(ctx, since):
-    try: files = [p for p in (Path(ctx.ini, "SKSE")).glob("*.log") if isf(p) and fmtime(p) >= since]
+    try: files = [p for p in (ini_p(ctx, "SKSE")).glob("*.log") if isf(p) and fmtime(p) >= since]
     except OSError: return []
     return [{"file": p.name, "last_line": (t[-1] if (t := _safe_lines(p, 1)) else None)} for p in sk(files, lambda x: fmtime(x), rev=True)[:5]]
 def _providers(ctx):
@@ -132,16 +128,16 @@ def vmad_script_names(p):  # scripts a VMAD attaches (quest scripts missing from
         _fmt = num("<h")
         count = num("<H")
         for _ in range(count if ver >= 4 else 0):  # VMAD v4+ (every SE plugin) adds a status byte after each name
-            names.append(num("", num("<H")).decode("latin-1"))
+            names.append(dec_l(num("", num("<H"))))
             for _ in range(num("<xH")):
                 num("", num("<H"))
                 if (kind := num("<Bx")) in _QT100: [num("", num("<H")) for _ in range(num("<I") if kind == 12 else 1)]
-                elif kind in fix or kind in arr: num("", fix[kind] if kind in fix else arr[kind] * num("<I"))
+                elif kind in fix or kind in arr: num("", (fix[kind] if kind in fix else arr[kind] * num("<I")))
                 else: return names
     return names
 def _cs_incompat_dlls(ctx, since):
     if not ga(ctx, "ini"): return []
-    path = Path(ctx.ini, 'SKSE/CommunityShaders.log')
+    path = ini_p(ctx, 'SKSE/CommunityShaders.log')
     with suppress(OSError):
         if isf(path) and fmtime(path) >= since:
             return uniq((map(cf, _CS_INCOMPAT.findall(rtext(path)))))
@@ -149,7 +145,7 @@ def _cs_incompat_dlls(ctx, since):
 def _crashlog_probable_dlls(ctx, since):
     if not ga(ctx, "ini"): return []
     with suppress(OSError):
-        if not (logs := [p for p in (Path(ctx.ini, "SKSE")).glob("crash-*.log") if isf(p) and fmtime(p) >= since]): return []
+        if not (logs := [p for p in (ini_p(ctx, "SKSE")).glob("crash-*.log") if isf(p) and fmtime(p) >= since]): return []
         text = rtext(max(logs, key=lambda p: fmtime(p)))
         in_stack = False
         out = []
@@ -169,7 +165,7 @@ def _match_provider(token, providers, by_stem, by_mod):
     return
 def _skyline_busy_dll(ctx, since):
     if not ga(ctx, "ini"): return
-    path = Path(ctx.ini, 'SKSE/SkyLine.log')
+    path = ini_p(ctx, 'SKSE/SkyLine.log')
     with suppress(OSError):
         if isf(path) and fmtime(path) >= since:
             if (hits := _SKYLINE_BUSY.findall(rtext(path))): return cfk(hits, -1)
@@ -218,7 +214,7 @@ def select_evidence_culprit(ctx, triage, *, gate_report=None, crash_mapping=None
     if veq(triage, "probable_mod", "unknown") and fault in _QT1 and (gnum(triage, "audio_sample_rate_hz")) > 48000:
         triage["audio_hint"] = "Audio sample rate >48 kHz may crash XAudio2 at startup; set Windows default format to 48 kHz."
     if lgt(names, 1):  # below the threshold the culprit stays unknown
-        state = {k: triage.get(k) for k in _QT946} | {"reasons": json.dumps(triage["probable_reasons"]), "papyrus": " | ".join(map(str,
+        state = pick_g(triage, _QT946) | {"reasons": json.dumps(triage["probable_reasons"]), "papyrus": " | ".join(map(str,
             (glist(triage, "papyrus_tail"))[:2]))}
         got = __import__("modops_systemone").ask("crash_culprit", state, choices=[*sorted(names)[:8], "Ambiguous or core engine fault"])
         if got and vin(got, "choice", names): triage["probable_mod"], triage["decision_arbitrated"] = got["choice"], {"mod": got["choice"],
@@ -232,7 +228,7 @@ def collect(ctx, launched_at, *, dump_root=None, runner=subprocess.run, gate_rep
         try: out.update((dump_reader or read_minidump)(dump), dump=str(dump))
         except (ValueError, OSError, _serr, MemoryError) as exc: out["dump_error"] = _err(exc)
     out["event"] = (event_reader or event_evidence)(launched_at, runner=runner)
-    out["papyrus_tail"] = (papyrus_reader or _safe_lines)(Path(ctx.ini, 'Logs/Script/Papyrus.0.log'), 5)
+    out["papyrus_tail"] = (papyrus_reader or _safe_lines)(ini_p(ctx, 'Logs/Script/Papyrus.0.log'), 5)
     out["skse_logs"] = (skse_reader or _skse_logs)(ctx, launched_at)
     select_evidence_culprit(ctx, out, gate_report=gate_report, crash_mapping=crash_mapping, dialog_dlls=dialog_dlls, dialog_text=dialog_text)
     pfm('[triage] dump: {} fault {}', out.get('exception_code', 'unavailable'), gor(out, 'faulting_module', 'unknown'))
@@ -253,7 +249,7 @@ def _active_plugin_masters(ctx, rows):
     from modops_conflicts import read_tes4
     from modops_vfs_engine import profile_winners
     own = {cf(n) for e in rows for n in gseq(e, "plugins")}
-    for folder in (mp(ctx, e["name"]) for e in rows):
+    for folder in (ent_dir(ctx, e) for e in rows):
         if isd(folder): own.update(ncf(f) for f in folder.glob("*") if extcf(f) in _QT0)
     if not own: return _QT103
     active, visible = profile_winners(ctx)
@@ -275,7 +271,7 @@ def add_ons(culprit, entries):
     found = []
     while more := [e for e in entries if gt1(e, "enabled") and gcf(e, "name") not in names and names & {cf(x) for k in _QT947 for x in gseq(e, k)}]:
         found = found + more
-        names = names | {cfn(e) for e in more}
+        names = names | smap(cfn, more)
         if lgt(found, 5) or any(protected_framework(e["name"]) or gis(e, "framework") or geq(e, "kind", "generated") for e in more): return
     return found
 def can_quarantine(ctx, culprit, entries):
@@ -334,7 +330,7 @@ def auto_quarantine_crash_dll(ctx, dx, entries=()):
     if count < 2: return
     update_quarantine_file(profile / "modops-quarantine.json", lambda held: held.update({culprit: digest}, **{e["name"]: quarantine_digest(Path(ctx.mo2,
         "mods", e["name"])) for e in extra}))
-    print(f"[crash-self-heal] auto-quarantined repeated crash DLL mod: {culprit}")
+    pfm('[crash-self-heal] auto-quarantined repeated crash DLL mod: {}', culprit)
     return culprit
 def section_header(line):
     return m[1] if (m := SECTION_RE.match(line)) and nfm(REGISTER_LABEL, m[1]) else None

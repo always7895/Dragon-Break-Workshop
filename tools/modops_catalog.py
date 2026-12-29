@@ -1,11 +1,8 @@
 """The mod list in two files: config/modlist-catalog.json ships with the program, modlist-changes.json beside MO2's list holds what this PC changed.
 Run it to write the shipped list from the list this PC plays; --check fails when both differ."""
-import argparse, collections, sys
-from pathlib import Path
 import modops
 from modops_shared import use_shared
 use_shared(globals(), 'catalog_c')
-from os.path import abspath as _pabs, normcase as _pnc
 from modops_size import size_policy, smoke_names
 REPO = modops.ROOT / 'config/modlist-catalog.json'
 SYNC = modops.ROOT / 'config/catalog-sync.json'
@@ -65,7 +62,7 @@ _FILE_SIG = _QT2000
 _FILE_ALL = tuple(dict.fromkeys((*FILE, "fomod_inputs")))
 def _fsig(row): return m_tup(row.get, _FILE_SIG)
 def _seq_enabled(entries, other):
-    return [key(e) for e in in_order(entries) if e.get("enabled") is not False and g2(other, key(e), "enabled") is not False and key(e) in other]
+    return [key(e) for e in in_order(entries) if gnf(e, "enabled") and g2(other, key(e), "enabled") is not False and key(e) in other]
 def changes_of(mine, shipped):
     base = {key(e): e for e in shipped["entries"]}
     mine_by = {key(e): e for e in mine["entries"]}
@@ -226,7 +223,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     made, left = export(read_json(args.live), read_json(REPO), read_json(SYNC), args.mods if args.live.resolve() != REPO else None)
     changed = made != read_json(args.out) if args.check else modops.write_catalogue(args.out, made)
-    count = collections.Counter(e["kind"] for e in made["entries"] if e.get("enabled") is not False)
+    count = collections.Counter(e["kind"] for e in made["entries"] if gnf(e, "enabled"))
     print(jdump({"mods": count.total(), **count, "only_here": left, "differs": bool(changed)}, indent=1))
     return int(bool(changed))
 if __name__ == "__main__": sys.exit(main())

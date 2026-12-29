@@ -1,4 +1,3 @@
-from functools import lru_cache
 from modops_shared import use_shared
 use_shared(globals())
 _DATA = REPO_ROOT / 'config/opencc'
@@ -10,18 +9,18 @@ def _str(text):
 def _read_dictionary(name):
     entries = {}
     path = _DATA / name
-    for num, raw in enumerate(path.read_text("utf-8").splitlines(), 1):
+    for num, raw in enumerate(rlines(path), 1):
         if not raw or raw.startswith("#"): continue
         source, sep, rest = raw.partition("\t")
         values = tuple(rest.split()) if sep else ()
-        if not source or not values or source in entries: raise ValueError('{}:{}: invalid or duplicate OpenCC row'.format(path, num))
+        ban(not source or not values or source in entries, '{}:{}: invalid or duplicate OpenCC row'.format(path, num))
         entries[source] = values
     return entries
 def _trie(entries):
     root = {}
     for source, values in entries.items():
         node = root
-        for ch in source: node = node.setdefault(ch, {})
+        for ch in source: node = sdd(node, ch)
         node[_VALUE] = values[0]
     return root
 def _longest_match(text, start, trie):

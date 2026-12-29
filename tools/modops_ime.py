@@ -2,7 +2,6 @@
 import ctypes
 from modops_shared import use_shared
 use_shared(globals())
-from ctypes import byref as _byref
 from modops_win32 import apis as _apis, dll as wdll
 class WinImeApi:
     def __init__(self):
@@ -62,7 +61,7 @@ class GameImeGuard:
         history = gl(prior, "attempts") if prior else []
         if prior is None or (retry and vne(prior, "status", "IME_CLOSED") and llt(history, self.MAX_ATTEMPTS)):
             attempt = close_window_ime(self.pid, observed, backend=self.backend, main_hwnd=main)
-            rec = {k: attempt.get(k) for k in ("hwnd", "pid", "before", "after", "method", "status", "error", "changed")}
+            rec = pick_g(attempt, _QT4044)
             rec.update(number=len(history) + 1, phase=phase or "first_seen")
             attempt["attempts"] = [*history, rec]
             attempt["attempt_count"] = vl(attempt, "attempts")

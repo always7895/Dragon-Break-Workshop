@@ -1,25 +1,24 @@
 """Open Animation Replacer plays the first submod whose conditions pass, highest priority first; equal priorities have no defined order (OAR source, SortByPriority).
 So an unconditional submod silences every other mod's conditional submod below it for the same file. A managed user.json moves it just under them."""
-import re
-from collections import Counter
 from modops_shared import use_shared
 use_shared(globals())
-from json import dumps as _jdumps
-MOD_NAME, STATE, FALLBACK = "ModOps - MCM Presets", ".modops-animation-order.json", 10  # below 10 the author wants every other mod to win
-_IN = re.compile(r"(meshes/actors/.+/animations/)openanimationreplacer/([^/]+/[^/]+)/(.+)")
+MOD_NAME = "ModOps - MCM Presets"
+STATE = ".modops-animation-order.json"
+FALLBACK = 10  # below 10 the author wants every other mod to win
+_IN = _QR4001
 def submods(trees):
     clips = {}
     out = []
     won = {r[0]: (owner, r[1]) for owner, rows in trees if owner != MOD_NAME for r in rows if "/openanimationreplacer/" in r[0]}
     for name in won:
         if new(name, ".hkx") or not (m := _IN.fullmatch(name)): continue
-        add_s(clips, (m[1], m[2]), m[1] + re.sub(r"(?:^|(?<=/))_variants_([^/]+)/.*", r"\1.hkx", m[3]))
+        add_s(clips, (m[1], m[2]), m[1] + _rsub(r"(?:^|(?<=/))_variants_([^/]+)/.*", r"\1.hkx", m[3]))
     for name, (owner, path) in won.items():
         if not (m := _IN.fullmatch(name)) or vne(m, 3, "config.json"): continue
         source, path = won.get(name[:-11] + "user.json", ("", path))
         if ndict(data := read_json_or(path, None)) or nint(data.get("priority")) or data.get("disabled"): continue
-        folder = f"{m[2].split('/')[0]}/{other.casefold()}" if (other := data.get("overrideAnimationsFolder")) else m[2]
-        off = [slcf(gs_s(d, "path")) for k in ("replacementAnimDatas", "disabledAnimations")
+        folder = f"{sp_s(m[2])[0]}/{other.casefold()}" if (other := data.get("overrideAnimationsFolder")) else m[2]
+        off = [slcf(gs_s(d, "path")) for k in _QT4050
                for d in gseq(data, k) if is_dict(d) and (d.get("disabled") or veq(k, 0, "d"))]
         out.append(mk('folder owner player data priority files open',
             name[:-12], owner, source == "<overwrite>", data, data["priority"],
@@ -93,7 +92,7 @@ def equal_priority_ties(rows, *, moved=None):
         return True
     for _ in range(n * n + 1):
         pair = nx(((lo, hi) for hi in range(n - 1, -1, -1)
-                     for lo in sorted((j for j in ov_c[hi] if j < hi and veq(prio, j, prio[hi])), reverse=True)))
+                     for lo in srev((j for j in ov_c[hi] if j < hi and veq(prio, j, prio[hi])))))
         if pair is None: break
         lo, hi = pair
         if not (_shift(lo, -1) or _shift(hi, 1, sub2(rows, lo, "player") and sub2(rows, hi, "player")) or _shift(hi, 1, True) or _shift(lo, -1, True)): break

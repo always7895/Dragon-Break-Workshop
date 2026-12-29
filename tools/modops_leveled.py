@@ -1,5 +1,3 @@
-from collections import Counter
-from pathlib import Path
 from modops_decision_engine import read_record
 from modops_shared import use_shared
 use_shared(globals(), 'leveled_c')
@@ -34,7 +32,7 @@ def read_lists(path):
                         pending = None
                         vapp(rec, "problems", "COED is not remapped")
                     else:
-                        if tag not in KNOWN: vapp(rec, "problems", f"unsupported subrecord {tag.decode('latin-1')}")
+                        if tag not in KNOWN: vapp(rec, "problems", f"unsupported subrecord {dec_l(tag)}")
                         if tag == b"LVLG": rec["lvlg"] = res(_u32(payload))
                         if tag != b"LLCT": vapp(rec, "subs", (tag, payload))
                         pending = None

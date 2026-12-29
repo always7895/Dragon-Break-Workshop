@@ -1,5 +1,5 @@
 """Shared file, process, lease, and MO2 helpers for ModOps tools."""
-import copy, ctypes, functools, hashlib, json, marshal, math, os, re
+import copy, ctypes, functools, hashlib, importlib, json, marshal, math, os, re
 import secrets, shutil, stat, struct, subprocess, sys, tempfile, threading, time, weakref, zlib
 from ctypes import wintypes
 from contextlib import contextmanager
@@ -8,13 +8,13 @@ for _s in (sys.stdout, sys.stderr):
     if hasattr(_s, "reconfigure") and getattr(_s, "encoding", "").casefold().replace("_", "-") != "utf-8":
         _s.reconfigure(encoding="utf-8", errors="replace")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-_LEASE_ENV_KEYS = ("DBW_LEASE_STATE_PATH", "DBW_LEASE_RUN_ID", "DBW_LEASE_ATTEMPT_ID", "DBW_LEASE_SESSION_ID", "DBW_LEASE_FENCE_PATH", "DBW_LEASE_HOLDER_PID", "DBW_LEASE_START_FILETIME")
-_LEASE_FIELDS = frozenset(("run_id", "attempt_id", "user", "session_id", "pid", "start_filetime", "issued_at", "expires_at", "ttl_seconds", "port", "key"))
+_LEASE_ENV_KEYS = tuple("DBW_LEASE_STATE_PATH DBW_LEASE_RUN_ID DBW_LEASE_ATTEMPT_ID DBW_LEASE_SESSION_ID DBW_LEASE_FENCE_PATH DBW_LEASE_HOLDER_PID DBW_LEASE_START_FILETIME".split())
+_LEASE_FIELDS = frozenset("run_id attempt_id user session_id pid start_filetime issued_at expires_at ttl_seconds port key".split())
 _HEX64_RE = re.compile(r"[0-9a-f]{64}\Z")
 _PRIVATE_DESKTOP_RE = re.compile(r"DBWPrivate-[0-9a-f]{32}\Z")
 _LEASE_MAX_TTL = 86400
 _LEASE_IO_TIMEOUT = 0.75
-_PRUNE_BARRIER_KEYS = ("DBW_PRUNE_BARRIER_REQUIRED", "DBW_PRUNE_BARRIER_SCRIPT", "DBW_PRUNE_BARRIER_SHA256")
+_PRUNE_BARRIER_KEYS = tuple("DBW_PRUNE_BARRIER_REQUIRED DBW_PRUNE_BARRIER_SCRIPT DBW_PRUNE_BARRIER_SHA256".split())
 OWNER_SUFFIX = ".modops-owner.json"
 class DesktopLeaseError(RuntimeError): pass
 @contextmanager
@@ -71,7 +71,7 @@ def _lz4_block_into(src, out, limit, floor=0):
         nonlocal pos
         if v == 15:
             while True:
-                if pos >= n: raise ValueError("truncated LZ4 length")
+                ban(pos >= n, "truncated LZ4 length")
                 extra = mv[pos]
                 pos += 1
                 v += extra
@@ -81,15 +81,15 @@ def _lz4_block_into(src, out, limit, floor=0):
         tok = mv[pos]
         pos += 1
         cnt = _len(tok >> 4)
-        if pos + cnt > n or len(out) + cnt > limit: raise ValueError("LZ4 literal exceeds bounds")
+        ban(pos + cnt > n or len(out) + cnt > limit, "LZ4 literal exceeds bounds")
         out.extend(mv[pos : pos + cnt])
         pos += cnt
         if pos == n: break
-        if pos + 2 > n: raise ValueError("truncated LZ4 match")
+        ban(pos + 2 > n, "truncated LZ4 match")
         off = mv[pos] | (mv[pos + 1] << 8)
         pos += 2
         cnt = _len(tok & 15) + 4
-        if not off or off > len(out) - floor or len(out) + cnt > limit: raise ValueError("LZ4 match exceeds bounds")
+        ban(not off or off > len(out) - floor or len(out) + cnt > limit, "LZ4 match exceeds bounds")
         start = len(out) - off
         while cnt:
             take = min(len(out) - start, cnt)
@@ -97,7 +97,12 @@ def _lz4_block_into(src, out, limit, floor=0):
             cnt -= take
 
 
-_XXP1, _XXP2, _XXP3, _XXP4, _XXP5, _U32 = 2654435761, 2246822519, 3266489917, 668265263, 374761393, 0xFFFFFFFF
+_XXP1 = 2654435761
+_XXP2 = 2246822519
+_XXP3 = 3266489917
+_XXP4 = 668265263
+_XXP5 = 374761393
+_U32 = 0xFFFFFFFF
 _LZ4_BLK_MAX = {4: 65536, 5: 262144, 6: 1048576, 7: 4194304}
 
 
@@ -108,51 +113,51 @@ def _xxh32(data, seed=0):
     mv = memoryview(data)
     n = len(data)
     pos = 0
-    u4 = struct.unpack_from
     if n >= 16:
-        v1 = (seed + _XXP1 + _XXP2) & _U32
-        v2 = (seed + _XXP2) & _U32
-        v3 = seed & _U32
-        v4 = (seed - _XXP1) & _U32
+        v = [(seed + _XXP1 + _XXP2) & _U32, (seed + _XXP2) & _U32, seed & _U32, (seed - _XXP1) & _U32]
         while pos <= n - 16:
-            x1, x2, x3, x4 = u4("<4I", mv, pos)
-            v1 = (_rotl32((v1 + x1 * _XXP2) & _U32, 13) * _XXP1) & _U32
-            v2 = (_rotl32((v2 + x2 * _XXP2) & _U32, 13) * _XXP1) & _U32
-            v3 = (_rotl32((v3 + x3 * _XXP2) & _U32, 13) * _XXP1) & _U32
-            v4 = (_rotl32((v4 + x4 * _XXP2) & _U32, 13) * _XXP1) & _U32
+            for j, x in enumerate(_upf_s("<4I", mv, pos)): v[j] = (_rotl32((v[j] + x * _XXP2) & _U32, 13) * _XXP1) & _U32
             pos += 16
-        h = (_rotl32(v1, 1) + _rotl32(v2, 7) + _rotl32(v3, 12) + _rotl32(v4, 18)) & _U32
+        h = sum(_rotl32(x, r) for x, r in zip(v, (1, 7, 12, 18))) & _U32
     else: h = (seed + _XXP5) & _U32
     h = (h + n) & _U32
-    while pos + 4 <= n: h, pos = (_rotl32((h + u4("<I", mv, pos)[0] * _XXP3) & _U32, 17) * _XXP4) & _U32, pos + 4
-    while pos < n: h, pos = (_rotl32((h + mv[pos] * _XXP5) & _U32, 11) * _XXP1) & _U32, pos + 1
+    while pos + 4 <= n:
+        h = (_rotl32((h + u32(mv, pos) * _XXP3) & _U32, 17) * _XXP4) & _U32
+        pos += 4
+    while pos < n:
+        h = (_rotl32((h + mv[pos] * _XXP5) & _U32, 11) * _XXP1) & _U32
+        pos += 1
     for sh, pm in ((15, _XXP2), (13, _XXP3)): h = ((h ^ (h >> sh)) * pm) & _U32
     return (h ^ (h >> 16)) & _U32
 
 
 def lz4_decompress_block(src, uncompressed_size, *, exact=False):
-    if uncompressed_size < 0: raise ValueError("negative LZ4 uncompressed_size")
+    ban(uncompressed_size < 0, "negative LZ4 uncompressed_size")
     out = bytearray()
     _lz4_block_into(src, out, uncompressed_size)
-    if exact and len(out) != uncompressed_size: raise ValueError("LZ4 block expanded size mismatch")
+    ban(exact and lne(out, uncompressed_size), "LZ4 block expanded size mismatch")
     return bytes(out)
 
 
 def lz4_decompress_frame(data, *, max_size=128 << 20):
-    mv, n, pos, out = memoryview(data), len(data), 0, bytearray()
+    mv = memoryview(data)
+    n = len(data)
+    pos = 0
+    out = bytearray()
     chk(n >= 7, "invalid LZ4 frame")
     while pos < n:
         chk(pos + 4 <= n, "truncated LZ4 frame magic")
         if 0x184D2A50 <= (magic := u32(mv, pos)) <= 0x184D2A5F:
-            chk(pos + 8 <= n, "truncated LZ4 skippable frame")
-            chk(pos + 8 + (skip_sz := u32(mv, pos + 4)) <= n, "truncated LZ4 skippable payload")
+            chk(pos + 8 <= n and pos + 8 + (skip_sz := u32(mv, pos + 4)) <= n, "truncated LZ4 skippable frame")
             pos += 8 + skip_sz
             continue
         chk(magic == 0x184D2204 and pos + 7 <= n, "invalid LZ4 frame magic")
         hdr_start = pos + 4
-        flg, bd = mv[hdr_start], mv[hdr_start + 1]
+        flg = mv[hdr_start]
+        bd = mv[hdr_start + 1]
         chk(flg >> 6 == 1 and not (flg & 0x03) and not (bd & 0x8F) and (bcode := (bd >> 4) & 7) in _LZ4_BLK_MAX, "unsupported LZ4 frame header")
-        pos, declared = hdr_start + 2, None
+        pos = hdr_start + 2
+        declared = None
         if flg & 0x08:
             chk(pos + 9 <= n, "truncated LZ4 content size")
             declared = u64(mv, pos)
@@ -233,10 +238,9 @@ class StatMemo:
             mft_ns = __import__("modops_win32").mft_change_time_ns(path)
             now_ns = time.time_ns()
             chg_ns = mft_ns if mft_ns is not None else (st.st_ctime_ns if os.name != "nt" and st.st_ino else None)
-            racy = abs(now_ns - st.st_mtime_ns) < self._racy_window_ns or (mft_ns is not None and abs(now_ns - mft_ns) < self._racy_window_ns)
-            if st.st_size <= self._small_sha_bytes or not st.st_ino or chg_ns is None or racy:
+            if st.st_size <= self._small_sha_bytes or not st.st_ino or chg_ns is None or abs(now_ns - st.st_mtime_ns) < self._racy_window_ns or (mft_ns is not None and abs(now_ns - mft_ns) < self._racy_window_ns):
                 if st.st_size > max(self._small_sha_bytes, 4 << 20): return
-                with open(path, "rb") as fh: sha = hashlib.file_digest(fh, "sha256").hexdigest()
+                sha = hash_file(path)
             else: sha = None
             return (os.path.normcase(os.path.abspath(path)), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, chg_ns, sha)
         except OSError: return
@@ -325,41 +329,45 @@ def iter_tes4_headers(paths, *, strict=False, max_header_bytes=16 << 20, require
         p = Path(raw_path)
         try:
             with p.open("rb") as fh:
-                chk(len(head := fh.read(24)) >= 24 and head[:4] == b"TES4", "not a TES4 plugin")
+                chk(lge(head := fh.read(24), 24) and head[:4] == b"TES4", "not a TES4 plugin")
                 size, flags, _fid, _vc1, form_ver, _vc2 = _upf_s("<IIIIHH", head, 4)
-                chk(size <= max_header_bytes and len(body := fh.read(size)) == size, "bad TES4 header size")
+                chk(size <= max_header_bytes and leq(body := fh.read(size), size), "bad TES4 header size")
             if flags & 0x00040000:
-                chk(len(body) >= 4 and (usz := u32(body)) <= max_header_bytes, "bad compressed TES4 header")
+                chk(lge(body, 4) and (usz := u32(body)) <= max_header_bytes, "bad compressed TES4 header")
                 zd = zlib.decompressobj()
-                chk(len(body := zd.decompress(body[4:], usz + 1)) == usz and not zd.unconsumed_tail, "TES4 zlib size mismatch")
-            pos, masters, ver, num_recs, next_id, ext_sz = 0, [], None, None, None, None
-            while pos + 6 <= len(body):
-                tag, sz = body[pos : pos + 4], u16(body, pos + 4)
+                chk(leq(body := zd.decompress(body[4:], usz + 1), usz) and not zd.unconsumed_tail, "TES4 zlib size mismatch")
+            pos = 0
+            masters = []
+            ver = num_recs = next_id = ext_sz = None
+            bn = len(body)
+            while pos + 6 <= bn:
+                tag = body[pos : pos + 4]
+                sz = u16(body, pos + 4)
                 pos += 6
                 if tag == b"XXXX":
-                    chk(sz == 4 and pos + 4 <= len(body) and ext_sz is None, "invalid TES4 XXXX")
+                    chk(sz == 4 and pos + 4 <= bn and ext_sz is None, "invalid TES4 XXXX")
                     ext_sz = u32(body, pos)
                     pos += 4
                     continue
                 if ext_sz is not None: sz, ext_sz = ext_sz, None
-                chk(pos + sz <= len(body), "truncated TES4 subrecord")
+                chk(pos + sz <= bn, "truncated TES4 subrecord")
                 data = body[pos : pos + sz]
                 pos += sz
                 if tag == b"HEDR":
-                    chk(len(data) >= 12, "truncated TES4 HEDR")
+                    chk(lge(data, 12), "truncated TES4 HEDR")
                     ver, num_recs, next_id = _upf_s("<fII", data, 0)
                 elif tag == b"MAST":
                     raw_m = data.split(b"\x00", 1)[0]
-                    try: m_name = raw_m.decode("utf-8")
+                    try: m_name = dec_u(raw_m)
                     except UnicodeDecodeError: m_name = raw_m.decode("cp1252")
                     chk(m_name, "empty TES4 MAST")
                     masters.append(m_name)
-            chk(pos == len(body) and ext_sz is None and (ver is None or math.isfinite(ver))
+            chk(pos == bn and ext_sz is None and (ver is None or math.isfinite(ver))
                 and (not require_hedr or ver is not None) and (ver is not None or form_ver in (0, 44)),
                 "incomplete or invalid TES4 header")
             yield p, mk("flags form_version version num_records next_object_id masters esm localized esl header_bytes",
                         flags, form_ver, ver, num_recs, next_id, masters, bool(flags & 0x1), bool(flags & 0x80), bool(flags & 0x200), 24 + size)
-        except (OSError, ValueError, struct.error, zlib.error):
+        except _E_OVSZ:
             if strict: raise
             yield p, None
 def is_link(path):
@@ -407,13 +415,33 @@ def fmtime(p): return p.stat().st_mtime
 def fmns(p): return p.stat().st_mtime_ns
 def rbytes(p): return Path(p).read_bytes()
 def strip_s(x): return str(x).strip()
-def cf_end(x, s): return x.casefold().endswith(s)
+def cf_end(x, s): return (x.lower() if is_by(x) else x.casefold()).endswith(s)
 def cf_start(x, s): return x.casefold().startswith(s)
 def scf(x): return x.strip().casefold()
 def uniq(xs): return list(dict.fromkeys(xs))
 def suniq(xs): return sorted(set(xs))
 def pf(ctx, *p): return Path(ctx.profile_dir, *p)
 def m2(ctx, *p): return Path(ctx.mo2, *p)
+def ini_p(ctx, *p): return Path(ctx.ini, *p)
+def tl_p(ctx, *p): return Path(ctx.tools, *p)
+def dl_p(ctx, *p): return Path(ctx.downloads, *p)
+def bk_p(ctx, *p): return Path(ctx.backup, *p)
+def gnis(d, k): return d.get(k) is not True
+def gnf(d, k): return d.get(k) is not False
+def pick_k(d, ks): return {k: d[k] for k in ks}
+def pick_g(d, ks): return {k: d.get(k) for k in ks}
+def pick_in(d, ks): return {k: d[k] for k in ks if k in d}
+def by_cfn(xs): return {cfn(e): e for e in xs}
+def cnt_veq(xs, k, v): return sum(veq(r, k, v) for r in xs)
+def names(ps): return [p.name for p in ps]
+def dec_l(b): return b.decode("latin-1")
+def dec_a(b): return b.decode("ascii", "replace")
+def dec_s(b): return b.decode("utf-8-sig")
+def dec_sr(b): return b.decode("utf-8-sig", "replace")
+def rd_mmap(f): return __import__("mmap").mmap(f.fileno(), 0, access=__import__("mmap").ACCESS_READ)
+def g_sec(clock, started): return round(clock() - started, 3)
+def gm_data(ctx): return gm(ctx, "Data") if ga(ctx, "game") else None
+def ent_dir(ctx, e): return mp(ctx, e["name"])
 def mp(ctx, *p): return Path(ctx.mo2, "mods", *p)
 def isf(p): return p.is_file() if hasattr(p, "is_file") else os.path.isfile(p)
 def isd(p): return p.is_dir() if hasattr(p, "is_dir") else os.path.isdir(p)
@@ -492,27 +520,26 @@ def _hash_algs(path, algs):
 def hash_file(path, algorithm = "sha256"): return _hash_algs(path, (algorithm,))[0]
 def md5_and_sha256(path): return _hash_algs(path, ("md5", "sha256"))
 def hash_files_many(paths, algorithm = "sha256", *, exists_only = False, fn=None):
-    one = fn or ((lambda p: hash_file(p, algorithm) if Path(p).is_file() else None) if exists_only else (lambda p: hash_file(p, algorithm)))
-    return pmap(one, paths)
+    return pmap((fn or ((lambda p: hash_file(p, algorithm) if Path(p).is_file() else None) if exists_only else (lambda p: hash_file(p, algorithm)))), paths)
 def folder_digest(folder, hash_suffixes=None):
-    if not Path(folder).is_dir(): return sha256_bytes(b"[]")
+    if nisd(folder): return sha256_bytes(b"[]")
     rows = []
     to_hash = []
     for rel, e in scan_tree(folder, lower=False):
         if e.name == "meta.ini" or e.name.startswith(".modops-"): continue
         if hash_suffixes is None or os.path.splitext(e.name)[1].casefold() in hash_suffixes:
-            to_hash.append((len(rows), e.path))
+            ap(to_hash, len(rows), e.path)
             rows.append([rel, None])
         else: rows.append([rel, e.stat(follow_symlinks=False).st_size])
     for (idx, _), dig in zip(to_hash, hash_files_many(p for _, p in to_hash)) if to_hash else (): rows[idx][1] = dig
-    rows.sort(key=lambda r: tuple(map(cf, r[0].split("/"))))
-    return sha256_bytes(json.dumps(rows, ensure_ascii=False).encode("utf-8"))
+    rows.sort(key=lambda r: m_tup(cf, sp_s(r[0])))
+    return sha256_bytes(enc_u(jdump(rows)))
 def generator_modlist_sha256(path, output_mod):
-    if not (path := Path(path)).is_file(): return
-    if not is_text(output_mod) or not output_mod: raise ValueError("generator output mod must be named")
-    wanted = output_mod.casefold()
+    if nisf(path := Path(path)): return
+    ban(ntext(output_mod) or not output_mod, "generator output mod must be named")
+    wanted = cf(output_mod)
     lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines(keepends=True)
-    return sha256_bytes("".join(ln for ln in lines if not (ln[:1] in ("+", "-") and ln[1:].strip().casefold() == wanted)).encode("utf-8"))
+    return sha256_bytes(enc_u(j0(ln for ln in lines if not (ln[:1] in "+-" and scf(ln[1:]) == wanted))))
 def _unverified(reason, **extra): return {"status": "UNVERIFIED", "reason": reason, **extra}
 def _err(exc): return f"{type(exc).__name__}: {exc}"
 def read_json(path, *, encoding="utf-8-sig"):
@@ -529,9 +556,9 @@ def file_mtime(path):
     try: return Path(path).stat().st_mtime
     except OSError: return None
 @functools.lru_cache(1)
-def _qa_tables(): return read_json(Path(__file__).resolve().parents[1] / "config" / "qa-tables.json")
+def _qa_tables(): return read_json(REPO_ROOT / "config/qa-tables.json")
 def qa_table(section): return copy.deepcopy(_qa_tables()[section])
-def _deep_tuple(v): return tuple(_deep_tuple(x) for x in v) if isinstance(v, list) else v
+def _deep_tuple(v): return tuple(map(_deep_tuple, v)) if is_list(v) else v
 _SHARED_EXPORT = None
 def use_shared(ns, section=None):
     global _SHARED_EXPORT
@@ -540,8 +567,12 @@ def use_shared(ns, section=None):
         _SHARED_EXPORT = {
             k: v for k, v in globals().items()
             if not k.startswith("__") and not isinstance(v, _types.ModuleType)
-            and (getattr(v, "__module__", None) == __name__ or k.startswith("_E_") or k in ("REPO_ROOT", "ANSI", "ag", "ig", "NO_WINDOW", "TRIAL"))
+            and (getattr(v, "__module__", None) == __name__ or k.startswith(("_E_", "_T_")) or k in ("REPO_ROOT", "ANSI", "ag", "ig", "NO_WINDOW", "TRIAL"))
         }
+        for _mn, _its in gmap(_qa_tables().get("core", {}), "stdlib_aliases").items():
+            _mo = importlib.import_module(_mn)
+            for _ak, _at in _its.items(): _SHARED_EXPORT.setdefault(_ak, _mo if _at == "*" else getattr(_mo, _at))
+        if is_dict(_sq := _qa_tables().get("shared_qt")): load_consts(_SHARED_EXPORT, _sq)
     for k, v in _SHARED_EXPORT.items(): ns.setdefault(k, v)
     return load_consts(ns, section) if section is not None else None
 def load_consts(ns, section):
@@ -555,10 +586,10 @@ def load_consts(ns, section):
     ns.update({n: re.compile(v.encode("latin-1")) for n, v in (gmap(t, "brx")).items()})
     return t
 @functools.lru_cache(1)
-def owner_texts(): return read_json(Path(__file__).resolve().parents[1] / "config" / "ready-messages.json")
+def owner_texts(): return read_json(REPO_ROOT / "config/ready-messages.json")
 def say(part, key, *args):
-    settings = env("MODOPS_LOCAL_SETTINGS") or Path(__file__).resolve().parents[1].joinpath("config", "local-settings.json")
-    lang = env("MODOPS_LANG") or (read_json_or(settings, {}) or {}).get("language")
+    settings = env("MODOPS_LOCAL_SETTINGS") or REPO_ROOT / "config/local-settings.json"
+    lang = env("MODOPS_LANG") or read_json_dict(settings).get("language")
     return (owner_texts()["en"] if lang == "en" else owner_texts())[part][key].format(*args)
 def _replace(temp, path):
     for wait in (.05, .1, .2, .4, 0):
@@ -588,7 +619,7 @@ def atomic_replace_bytes(path, data, *, make_parents=False, durable=False, suffi
         _replace(temp, path)
     finally: unlink_ok(temp)
 def write_json(path, obj, *, indent=2, sort_keys=True, durable=False):
-    atomic_replace_bytes(path, (json.dumps(obj, ensure_ascii=False, indent=indent, sort_keys=sort_keys) + "\n").encode("utf-8"), make_parents=True, durable=durable)
+    atomic_replace_bytes(path, enc_u(jdump(obj, indent=indent, sort_keys=sort_keys) + "\n"), make_parents=True, durable=durable)
 def run_hidden(argv, *, cwd=None, env=None, timeout=None, check=False, text=True, input=None, capture_output=True, stdin=None):
     return subprocess.run(argv, cwd=cwd, env=env, timeout=timeout, check=check, text=text, input=input, capture_output=capture_output, stdin=stdin, creationflags=_NO_WINDOW)
 def terminate_tree(pid, *, runner=None, text=False, timeout=None):
@@ -626,21 +657,21 @@ def read_modlist_lines(profile_dir): return _profile_lines(profile_dir, "modlist
 def enabled_mods(profile_dir): return [ln[1:] for ln in read_modlist_lines(profile_dir) if ln.startswith("+")]
 def active_plugins_list(profile_dir): return [ln[1:].strip() for ln in _profile_lines(profile_dir, "plugins.txt", ("*",))]
 def enable_plugin_lines(profile_dir, names, drop=()):
-    key = lambda ln: ln.lstrip("*").strip().casefold()
-    gone = {d.casefold() for d in drop}
+    key = lambda ln: scf(ln.lstrip("*"))
+    gone = cfs(drop)
     fresh = []
     want = {}
-    for n in names: want.setdefault(n.casefold(), n)
+    for n in names: want.setdefault(cf(n), n)
     for fn, pfx in (("plugins.txt", "*"), ("loadorder.txt", "")):
         path = Path(profile_dir, fn)
-        rows = [ln for ln in (profile_text(path).splitlines() if path.is_file() else []) if key(ln) not in gone]
+        rows = [ln for ln in (profile_text(path).splitlines() if isf(path) else []) if key(ln) not in gone]
         on = {key(ln) for ln in rows if ln.startswith(pfx) and ln.strip()}
         keep = {}
         live = on | want.keys()
         new = [n for k, n in want.items() if k not in on]
-        for i, ln in enumerate([pfx + ln if key(ln) in live and not ln.startswith(pfx) else ln for ln in rows] + [pfx + n for n in new]):
+        for i, ln in enumerate([pfx + ln if key(ln) in live and nsw(ln, pfx) else ln for ln in rows] + [pfx + n for n in new]):
             keep.setdefault(key(ln) if key(ln)[:1] not in ("", "#") else i, ln)
-        write_profile_text(path, "\n".join(keep.values()) + "\n")
+        write_profile_text(path, jn(keep.values()) + "\n")
         if pfx: fresh = new
     return fresh
 def win_err(): return ctypes.WinError(ctypes.get_last_error())
@@ -669,10 +700,7 @@ def _lease_process_info(pid):
         token = _HD()
         _checked_win32(open_tok(handle, 8, _BY(token)))
         try:
-            n = _DW()
-            nn = _DW()
-            dn = _DW()
-            use = _DW()
+            n, nn, dn, use = (_DW() for _ in range(4))
             if get_tok(token, 1, None, 0, _BY(n)) or ctypes.get_last_error() != 122 or not n.value:
                 raise DesktopLeaseError("Cannot size holder TokenUser")
             raw = ctypes.create_string_buffer(n.value)
@@ -695,14 +723,14 @@ def _lease_challenge(state):
     nonce = secrets.token_hex(32)
     encoded = json.dumps([nonce, {k: v for k, v in state.items() if k != "key"}], sort_keys=True, separators=(",", ":")).encode("ascii")
     expected = hmac.new(bytes.fromhex(state["key"]), encoded, hashlib.sha256).hexdigest().encode("ascii")
-    deadline = time.monotonic() + _LEASE_IO_TIMEOUT
+    deadline = mono() + _LEASE_IO_TIMEOUT
     with socket.create_connection(("127.0.0.1", state["port"]), timeout=_LEASE_IO_TIMEOUT) as sock:
         sock.sendall(nonce.encode("ascii"))
         reply = bytearray()
-        while len(reply) < 64:
-            if (remaining := deadline - time.monotonic()) <= 0: raise DesktopLeaseError("Lease handshake timed out")
+        while llt(reply, 64):
+            _req((remaining := deadline - mono()) > 0, "Lease handshake timed out")
             sock.settimeout(remaining)
-            if not (part := sock.recv(64 - len(reply))): raise DesktopLeaseError("Lease socket disconnected")
+            _req(part := sock.recv(64 - len(reply)), "Lease socket disconnected")
             reply.extend(part)
     _req(hmac.compare_digest(bytes(reply), expected), "Invalid live lease challenge response")
 def _no_reparse_file(path):
@@ -718,10 +746,10 @@ def _validate_lease_state(state, now):
     _req(all(type(state[k]) is str and vstrip(state, k) and lle(state[k], 256) for k in ("run_id", "attempt_id", "user"))
          and state["user"].count("\\") == 1, "Malformed lease identity")
     for f, mx in (("pid", 0xffffffff), ("session_id", 0xffffffff), ("start_filetime", 0xffffffffffffffff), ("port", 65535)):
-        _req(is_int(state[f]) and 0 < state[f] <= mx, f"Invalid lease {f}")
+        _req(is_int(state[f]) and 0 < state[f] <= mx, "Invalid lease " + f)
     _req(type(state["key"]) is str and _HEX64_RE.fullmatch(state["key"]), "Malformed lease key")
     issued, expires, ttl = gv(state, "issued_at expires_at ttl_seconds")
-    _req(all(type(n) in (int, float) and math.isfinite(n) for n in (issued, expires, ttl))
+    _req(all(type(n) in _T_IF and math.isfinite(n) for n in (issued, expires, ttl))
          and 0 < ttl <= _LEASE_MAX_TTL and expires == issued + ttl and issued <= now < expires, "Lease is stale, future-dated or expired")
     return state
 def _desktop_fence_path(session_id):
@@ -755,48 +783,44 @@ def _lease_session_active(session_id):
         _req(data.value and count.value == ctypes.sizeof(ctypes.c_int), "Invalid Windows session state")
         return ctypes.cast(data, _PT(ctypes.c_int)).contents.value == 0
     finally: free(data)
-def require_desktop_lease(context = ""):
-    if not any(k in os.environ for k in _LEASE_ENV_KEYS): return
-    env = {k: gs(os.environ, k).strip() for k in _LEASE_ENV_KEYS}
-    _req(all(env.values()), f"DESKTOP_LEASE_LOST:{context}: incomplete DBW_LEASE_* environment")
+def require_desktop_lease(context=""):
+    if not any_in(_LEASE_ENV_KEYS, os.environ): return
+    env_d = {k: gs(os.environ, k).strip() for k in _LEASE_ENV_KEYS}
+    _req(all(env_d.values()), "DESKTOP_LEASE_LOST:%s: incomplete DBW_LEASE_* environment" % context)
     try:
-        sid_raw = env["DBW_LEASE_SESSION_ID"]
-        _req(sid_raw.isdigit() and int(sid_raw) > 0 and str(int(sid_raw)) == sid_raw, "Invalid DBW_LEASE_SESSION_ID")
-        sid = int(sid_raw)
-        state_path = _no_reparse_file(Path(env["DBW_LEASE_STATE_PATH"]))
-        state = _validate_lease_state(json.loads(state_path.read_text(encoding="utf-8")), time.time())
-        _req((state["run_id"], state["attempt_id"], state["session_id"], str(state["pid"]),
-              str(state["start_filetime"])) == (env["DBW_LEASE_RUN_ID"], env["DBW_LEASE_ATTEMPT_ID"],
-              sid, env["DBW_LEASE_HOLDER_PID"], env["DBW_LEASE_START_FILETIME"]), "Lease env identity mismatch")
+        sid_raw = env_d["DBW_LEASE_SESSION_ID"]
+        _req(sid_raw.isdigit() and (sid := int(sid_raw)) > 0 and str(sid) == sid_raw, "Invalid DBW_LEASE_SESSION_ID")
+        state_path = _no_reparse_file(Path(env_d["DBW_LEASE_STATE_PATH"]))
+        state = _validate_lease_state(json.loads(rtext(state_path)), time.time())
+        _req((state["run_id"], state["attempt_id"], state["session_id"], vs(state, "pid"),
+              vs(state, "start_filetime")) == (env_d["DBW_LEASE_RUN_ID"], env_d["DBW_LEASE_ATTEMPT_ID"],
+              sid, env_d["DBW_LEASE_HOLDER_PID"], env_d["DBW_LEASE_START_FILETIME"]), "Lease env identity mismatch")
         recv_sid, _, recv_user, recv_alive = _lease_process_info(os.getpid())
         hold_sid, hold_ft, hold_user, hold_alive = _lease_process_info(state["pid"])
         _req(recv_alive and hold_alive and recv_sid == sid and hold_sid == sid
-             and recv_user.casefold() == state["user"].casefold()
-             and hold_user.casefold() == state["user"].casefold() and hold_ft == state["start_filetime"],
+             and cfeq(recv_user, state["user"]) and cfeq(hold_user, state["user"]) and hold_ft == state["start_filetime"],
              "Live receiver/holder process identity mismatch")
         fence_path = _no_reparse_file(_desktop_fence_path(recv_sid))
-        _req(Path(os.path.abspath(env["DBW_LEASE_FENCE_PATH"])) == fence_path and not state_path.samefile(fence_path),
+        _req(Path(os.path.abspath(env_d["DBW_LEASE_FENCE_PATH"])) == fence_path and not state_path.samefile(fence_path),
              "Lease does not use the authoritative session fence")
-        _req(read_json(fence_path, encoding="utf-8") == state, "Session fence does not match lease state")
+        _req(read_json(fence_path) == state, "Session fence does not match lease state")
         _req(_lease_listener_pid(state["port"]) == state["pid"], "Lease listener PID mismatch")
         _lease_challenge(state)
         _validate_lease_state(state, time.time())
         _, hold_ft2, _, hold_alive2 = _lease_process_info(state["pid"])
         _req(hold_alive2 and hold_ft2 == state["start_filetime"] and _lease_listener_pid(state["port"]) == state["pid"],
              "Lease holder exited or disconnected during handshake")
-        _req(read_json(fence_path, encoding="utf-8") == state, "Session fence changed during handshake")
+        _req(read_json(fence_path) == state, "Session fence changed during handshake")
         if (expected := state.get("input_desktop")) is not None:
             station, own, active = _lease_desktop_names()
-            _req(all(x.casefold() == y.casefold() for x, y in ((station, "winsta0"), (own, expected), (active, expected))),
-                 "Isolated input desktop is no longer active")
+            _req(cfeq(station, "winsta0") and cfeq(own, expected) and cfeq(active, expected), "Isolated input desktop is no longer active")
             _req(_lease_session_active(recv_sid), "Isolated Windows session is disconnected")
         return dict(state)
     except Exception as exc: raise DesktopLeaseError('DESKTOP_LEASE_LOST:{}: {}'.format(context, exc)) from exc
 def direct_backup_manifests(backup_dir):
-    return {} if not backup_dir.is_dir() else {
-        e.name: hash_file(e / "manifest.json") if (e / "manifest.json").is_file() else ""
-        for e in sorted(backup_dir.iterdir(), key=lambda p: p.name)
-        if e.is_dir() and e.name.startswith(("snapshot-", "saves-"))
+    return {} if nisd(backup_dir) else {
+        e.name: hash_file(mf) if isf(mf := e / "manifest.json") else ""
+        for e in sk(backup_dir.iterdir(), ag("name")) if isd(e) and e.name.startswith(("snapshot-", "saves-"))
     }
 def backup_directory_identity(backup):
     info = backup.lstat()
@@ -936,6 +960,18 @@ def rm_tree(p): shutil.rmtree(p, ignore_errors=True)
 def arb_p(p, b): return atomic_replace_bytes(p, b, make_parents=True)
 def isd_ns(e): return e.is_dir(follow_symlinks=False)
 def wtext(p, s): return Path(p).write_text(s, encoding="utf-8", newline="\n")
+def rtext_s(p): return Path(p).read_text("utf-8-sig")
+def rlines(p): return rtext(p).splitlines()
+def srev(xs): return sorted(xs, reverse=True)
+def sp_s(s): return s.split("/")
+def r1(x): return round(x, 1)
+def r2(x): return round(x, 2)
+def r3(x): return round(x, 3)
+def sdd(d, k): return d.setdefault(k, {})
+def sdl(d, k): return d.setdefault(k, [])
+def i16(x): return int(x, 16)
+def is_tup(x): return isinstance(x, tuple)
+def is_by(x): return isinstance(x, bytes)
 mkd = mk
 def is_bool(x): return type(x) is bool
 def nint(x): return type(x) is not int
@@ -996,8 +1032,16 @@ _E_OSUBV = (OSError, subprocess.SubprocessError, ValueError)
 _E_OSUBR = (OSError, RuntimeError, subprocess.SubprocessError)
 _E_OSUBT = (OSError, subprocess.TimeoutExpired, ValueError)
 _E_OU = (OSError, UnicodeError)
+_E_OUV = (OSError, UnicodeError, ValueError)
+_E_ORV = (OSError, RuntimeError, ValueError)
 _E_VS = (ValueError, struct.error)
 _E_TV = (TypeError, ValueError)
+_T_BA = (bytes, bytearray)
+_T_BAM = (bytes, bytearray, memoryview)
+_T_DL = (dict, list)
+_T_SF = (set, frozenset)
+_T_SI = (str, int)
+_T_IF = (int, float)
 def ap(xs, *a): xs.append(a[0] if len(a) == 1 else a)
 def ap_d(xs, keys, *vals): xs.append(dict(zip(keys.split(), vals)))
 def nx(it, d=None): return next(it, d)
@@ -1111,7 +1155,7 @@ def _ess_wstr(buf, pos, end, enc="utf-8", err="replace", strict=False):
     try: return raw.decode(enc, err), pos + 2 + ln
     except UnicodeDecodeError as exc: raise ValueError("invalid save wstring encoding") from exc
 def parse_ess_header(src):
-    if isinstance(src, (bytes, bytearray, memoryview)):
+    if isinstance(src, _T_BAM):
         head = bytes(src[:17])
         hsz = u32(head, 13) if leq(head, 17) else 0
         hdr = bytes(src[17:17 + hsz])
@@ -1126,7 +1170,7 @@ def parse_ess_header(src):
     chk(pos + 4 <= hsz, "truncated save level")
     return mk("header_size version save_number player level location", hsz, ver, num, player, u32(hdr, pos), _ess_wstr(hdr, pos + 4, hsz)[0])
 def parse_ess_masters(src, *, strict_v12=False):
-    data = bytes(src) if isinstance(src, (bytes, bytearray, memoryview)) else rbytes(src)
+    data = bytes(src) if isinstance(src, _T_BAM) else rbytes(src)
     chk(lge(data, 25) and data[:13] == b"TESV_SAVEGAME", "invalid TESV_SAVEGAME magic")
     hsz = u32(data, 13)
     hend = 17 + hsz
@@ -1145,7 +1189,7 @@ def parse_ess_masters(src, *, strict_v12=False):
         chk(comp in (1, 2) and 0 < sw * sh <= 8_388_608, "unrecognized save compression or dimensions")
     else:
         chk(ver < 12 or hsz >= 14, "invalid v12 headerSize")
-        sw, sh, comp = (*_upf_s("<IIH", data, hend - 10),) if ver >= 12 else (*_upf_s("<II", data, hend - 8), 0)
+        sw, sh, comp = _upf_s("<IIH", data, hend - 10) if ver >= 12 else (*_upf_s("<II", data, hend - 8), 0)
         chk(sw <= 16384 and sh <= 16384, "screenshot dimensions exceed bounds")
     pos = hend + (4 if ver >= 12 else 3) * sw * sh
     chk(pos <= len(data), "screenshot dimensions exceed file length")
@@ -1168,7 +1212,7 @@ def parse_ess_masters(src, *, strict_v12=False):
             probe = zd.decompress(packed, min(ulen, 65536)) if zd else lz4_decompress_block(packed, min(ulen, 65536), exact=False)
             chk(lge(probe, 5) and (need := 5 + u32(probe, 1)) <= ulen and need <= (16 << 20), "pluginInfoSize exceeds bounds")
             body = probe if lge(probe, need) else (probe + zd.decompress(zd.unconsumed_tail, need - len(probe))) if zd else lz4_decompress_block(packed, need, exact=False)
-    else: raise ValueError(f"unsupported compression type {comp}")
+    else: raise ValueError("unsupported compression type %s" % comp)
     chk(lge(body, 6), "truncated plugin info header")
     fver = body[0]
     psiz = u32(body, 1)

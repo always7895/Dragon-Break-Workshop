@@ -1,13 +1,10 @@
-import collections, fnmatch, http.client, os, re, shutil, urllib.error
-from pathlib import Path
+import http.client, urllib.error
 import modops, modops_add as add
 from modops_shared import use_shared
 use_shared(globals(), 'requirements_c')
 from modops_size import SMOKE, selected_entry, selected_size
 from modops_tool_engine import load_tool_registry, registry_supersedes
 from modops_sources import BatchItemError, NexusGithubAdapter, RequirementsSchemaError, requirement_modid
-from copy import deepcopy as _deepcopy
-from datetime import datetime as _dt_cls, timedelta as _tdelta, timezone as _tz_cls
 from modops import ModopsError as _mod_ModopsError
 from modops_add import screen_one as _add_screen_one
 CACHE_TTL = _tdelta(days=7)
@@ -54,7 +51,7 @@ def _budgets(ctx):
         out.append(val)
     return tuple(out)
 def _backup_catalogue(ctx, catalogue):
-    folder = Path(ctx.backup, "requirements")
+    folder = bk_p(ctx, "requirements")
     mkdirs(folder)
     if folder.is_symlink() or getattr(folder, "is_junction", lambda: False)(): raise _mod_ModopsError("requirements backup folder is linked")
     dest = folder / 'modlist-catalog-{}-{}.json'.format(modops.now(), os.urandom(4).hex())
@@ -70,14 +67,14 @@ def _backup_catalogue(ctx, catalogue):
 def curated_only(ctx, entries):
     chosen = [e for e in entries if getattr(ctx, "lang", "zh") != "en" or __import__("modops_sort").entry_category(e) != "Translation"]  # en: no CHT rows
     while True:
-        active = {cfn(e) for e in chosen}
+        active = smap(cfn, chosen)
         keep = [e for e in chosen if all(cf(d) in active for f in _QT6 for v in (gseq(e, f),) for d in ((v,) if is_text(v) else v))]
         if leq(keep, len(chosen)): return keep
         chosen = keep
 def _eligible(entry, selected, ctx, *, _memo=None):  # _memo: one audit's quarantine inventory, install-receipt hashes and keep_disabled globs
     if entry.get("keep_disabled"): return "keep_disabled"
     if "q" not in (m := nn(_memo, {})):
-        try: m["q"] = modops.load_json(qp) if isf(qp := Path(ctx.profile_dir, "modops-quarantine.json")) else {}
+        try: m["q"] = modops.load_json(qp) if isf(qp := pf(ctx, "modops-quarantine.json")) else {}
         except _E_OVT: m["q"] = None
         upd_k(m, 'hashes globs', {}, tuple(gcf(r, "mod_glob") for r in gt(ctx.rules, "keep_disabled") if og(r, "mod_glob")))
     if ndict(q := m["q"]): return "quarantine inventory unverified"
@@ -101,8 +98,8 @@ def _dlc_master(ctx, requirement):
     text = j1((gs_o(requirement, k) for k in _QT9)).casefold()
     return nx((m for m in modops.BASE_MASTERS if cfin(m, text) or cfin(m[:-4], text)))
 def _find_header(ctx, entry, plugin, *, _memo=None):
-    folder = mp(ctx, entry["name"])
-    dirs = {} if _memo is None else _memo.setdefault("dirs", {})
+    folder = ent_dir(ctx, entry)
+    dirs = {} if _memo is None else sdd(_memo, "dirs")
     if (key := cf(folder)) not in dirs:
         try: dirs[key] = {ncf(f): f for f in reversed(list(folder.iterdir())) if f.is_file() and nsym(f)} if folder.is_dir() and nsym(folder) else None
         except OSError: dirs[key] = None
@@ -184,7 +181,11 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
     cache_cursor = full_cursor if full else go_cursor
     next_cursor = cache_cursor
     cache = dict(previous)
-    metadata_cache, report_rows, memo, stack, qm = {}, {}, {}, [], {}
+    metadata_cache = {}
+    report_rows = {}
+    memo = {}
+    stack = []
+    qm = {}
     auto_added = []
     reenables = []
     blocked_names = set()
@@ -313,7 +314,8 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
             next_cursor = cache_cursor + processed
     prefetch()
     installed_masters = _installed_master_index(ctx, working["entries"], chosen, _memo=qm)
-    by_name, by_mid = {}, {}  # first matching entry wins, as the linear scans did
+    by_name = {}
+    by_mid = {}  # first matching entry wins, as the linear scans did
     def index_name(rows):
         for e in filter(is_dict, rows):
             by_name.setdefault(gcf(e, "name"), e)
@@ -333,7 +335,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
         for aid, names in _NEXUS_ALIASES.items():
             if any(_alias_name_matches(gnm(e), a) for a in names): soft_alias_ids.setdefault(aid, e)
         declared = gseq(e, "aliases")
-        for alias in ([declared] if isinstance(declared, (str, int)) else declared):
+        for alias in ([declared] if isinstance(declared, _T_SI) else declared):
             if (k := requirement_modid({"modId": alias})) is not None: soft_alias_ids.setdefault(k, e)
             elif is_text(alias): soft_names.setdefault(alias.casefold().strip(), e)
         for alias in gt(e, "nexus_alias_modids") or ():
@@ -351,8 +353,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
     def metadata(item):
         nonlocal fetched, cache_hits, failed_calls
         kind = item.get("kind")
-        key = None
-        data = None
+        key = data = None
         if kind == "nexus":
             if nint(mid := gmid(item)) or mid < 1: raise _mod_ModopsError("Nexus requirement lacks exact modid")
             if (key := _meta_cache_key(mid, gfid(item))) in metadata_cache: return metadata_cache[key]
@@ -404,7 +405,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
                     or not gt1(e, "enabled") or not selected_entry(e, working, chosen)): continue
             nm = gs_o(e, "name")
             if _is_real_dir(mods_root / nm) or e.get("patch_for") or "patch hub" in nm.casefold() or "patch page" in nm.casefold(): continue
-            info = parent_requirements.get(entry_key(e)) or cached_value(e)[0]
+            info = (parent_requirements.get(entry_key(e)) or cached_value(e)[0])
             if ndict(info) or info.get("requirements_unverified") or nlist(reqs := info.get("requirements")): continue
             if sum(is_dict(r) and not (r.get("externalRequirement") and _dlc_master(ctx, r)) for r in reqs) > 5: continue
             for req in reqs:
@@ -444,7 +445,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
     def block(entry, reason):
         rec = report(entry)
         rec["state"], rec["action"] = _QT106
-        if reason not in rec.setdefault("blocking", []): vapp(rec, "blocking", reason)
+        if reason not in sdl(rec, "blocking"): vapp(rec, "blocking", reason)
         blocked_names.add(cf(entry["name"]))
         return False
     def hold(entry, reason):
@@ -464,7 +465,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
             if present or add.exclusive_conflicts(ctx.rules, [*(r for r in working["entries"] if r is not entry), {**entry, "enabled": True}]): return False
         entry["enabled"] = True
         index_soft(entry)
-        for plugin, providers in _installed_master_index(ctx, [entry], chosen, _memo=qm).items(): installed_masters.setdefault(plugin, []).extend(providers)
+        for plugin, providers in _installed_master_index(ctx, [entry], chosen, _memo=qm).items(): sdl(installed_masters, plugin).extend(providers)
         ap_d(reenables, 'name required_by', entry["name"], parent)
         pfm('[requirements] re-enabled owner-disabled prerequisite {} for {}', entry['name'], parent)
         return True
@@ -492,7 +493,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
             stub = {"name": name, "kind": _k1, "requires": [], "plugins": [], "tier": chosen, "enabled": True, "version": version,
                     **({"modid": parsed["modid"], "fileid": identity["fileid"]} if veq(parsed, "kind", "nexus") else {"repo": parsed["repo"],
                             "tag": parsed.get("tag")})}
-            if not walk(stub, depth, supplied_info=info): return None, f"nested requirement of {name} is not accepted"
+            if not walk(stub, depth, supplied_info=info): return None, 'nested requirement of %s is not accepted' % name
             url = f"https://www.nexusmods.com/skyrimspecialedition/mods/{parsed['modid']}" if veq(parsed, "kind",
                     "nexus") else 'https://github.com/{}/releases/tag/{}'.format(parsed['repo'], parsed['tag'])
             row = _add_screen_one(url, working, ctx=ctx, rules=ctx.rules, file_id=identity["fileid"], nexus=lambda _id: info) if veq(parsed, "kind",
@@ -541,7 +542,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
                 if (blocked := _eligible(existing, chosen, ctx, _memo=qm)) == "disabled" and reenable(existing, name): blocked = None
                 if blocked is None:
                     if cfne(existing["name"], name.casefold()) and walk(existing, depth):
-                        if source != "TES4_HEADER" and vnin(existing, "name", entry.setdefault("requires", [])): vapp(entry, "requires", existing["name"])
+                        if source != "TES4_HEADER" and vnin(existing, "name", sdl(entry, "requires")): vapp(entry, "requires", existing["name"])
                         if gt_l(existing, "auto_requirement_of") and name not in existing["auto_requirement_of"]: vapp(existing,
                                 "auto_requirement_of", name)
                         return sat(source, "CATALOGUE", existing["name"], req_id)
@@ -551,8 +552,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
             if provider is None: return fail_req("UNRESOLVABLE", source, "BLOCK", description, req_id, "no approved source adapter or catalogue provider")
             resolved, failure = candidate(provider, name, depth + 1)
             if resolved is None: return fail_req("METADATA_FAILURE" if str(failure).startswith("METADATA_FAILURE") else "UNRESOLVABLE", source, "SKIP_THIS_RUN", description, req_id, failure)
-            _c0 = resolved["name"]
-            if _c0 not in entry.setdefault("requires", []): vapp(entry, "requires", _c0)
+            if (_c0 := resolved["name"]) not in sdl(entry, "requires"): vapp(entry, "requires", _c0)
             _reason(detail["requirements"], "RESOLVABLE", evidence=source, action="AUTO_ADDED", name=_c0, modid=req_id)
             return True
         def soft_need(req, label):
@@ -577,7 +577,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
             if parsed is None: return warn(entry, label, req_id, "no approved source adapter or catalogue provider")
             result, failure = candidate(parsed, name, depth + 1)
             if result is None: return warn(entry, label, req_id, failure)
-            if not parent_inst and vnin(result, "name", entry.setdefault("requires", [])): vapp(entry, "requires", result["name"])
+            if not parent_inst and vnin(result, "name", sdl(entry, "requires")): vapp(entry, "requires", result["name"])
             _reason(detail["requirements"], "RESOLVABLE", evidence="NEXUS_API", action="AUTO_ADDED", name=result["name"], modid=req_id)
             return True
         try:
@@ -586,7 +586,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
                 if lookup_name(_c0) is None: fail_req("UNRESOLVABLE", "CURATED", "BLOCK", _c0, None, "named catalogue requirement missing")
                 else: need(None, source="CURATED", description=_c0)
             if geq(entry, "kind", "nexus") and gt_i(entry, "modid"):
-                try: info = supplied_info if supplied_info is not None else parent_requirements.get(entry_key(entry)) or cached_value(entry)[0]
+                try: info = (supplied_info if supplied_info is not None else gor(parent_requirements, entry_key(entry), cached_value(entry)[0]))
                 except Exception as exc: info, fetch_failures[entry["modid"]] = None, ename(exc)
                 if ndict(info) or info.get("requirements_unverified") or nlist(info.get("requirements")):
                     vapp(detail, "evidence", "METADATA_FAILURE")
@@ -670,9 +670,9 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
             'budget_exhausted legacy_restored pending_master_evidence cached fetched offline full_audit',
         SCHEMA, instant.isoformat(), chosen, [report_rows[k] for k in sorted(report_rows)],
         mk('satisfied auto_added waiting_for_download blocked unverified_this_run warned keep_last_good reenabled',
-        total_satisfied, len(auto_added), sum(nisd(mp(ctx, i["name"])) for i in auto_added),
-        sum(veq(r, "state", "BLOCKED") for r in vals), sum(veq(r, "state", "REQUIREMENTS_UNVERIFIED_THIS_RUN") for r in vals),
-        sum(veq(r, "state", "REVIEW") for r in vals), sum(geq(r, "action", "KEEP_LAST_GOOD") for r in vals), len(reenables),
+        total_satisfied, len(auto_added), sum(nisd(ent_dir(ctx, i)) for i in auto_added),
+        cnt_veq(vals, "state", "BLOCKED"), cnt_veq(vals, "state", "REQUIREMENTS_UNVERIFIED_THIS_RUN"),
+        cnt_veq(vals, "state", "REVIEW"), sum(geq(r, "action", "KEEP_LAST_GOOD") for r in vals), len(reenables),
     ),
         auto_added, reenables, _warning_reasons(report_rows), failed_calls, call_budget, time_budget, exhausted, migration, evidence_pending,
         cache_hits, fetched, offline, full,
@@ -693,7 +693,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True, cache_onl
 def audit_installed_masters(ctx, entries, report):
     chosen = selected_size(ctx, _deepcopy(modops.load_json(ctx.catalogue)))
     qm = {}
-    rows = {cfn(r): r for r in report["parents"]}
+    rows = by_cfn(report["parents"])
     disabled = set()
     master_groups = {}
     gen_masters = {}
@@ -743,23 +743,23 @@ def audit_installed_masters(ctx, entries, report):
                     disabled.add(_k0)
                     _reason(item["requirements"], "UNRESOLVABLE", evidence="INSTALLED_TES4", action="BLOCK", name=master, reason="required master has no verified enabled provider" if cands else "missing master with no enabled provider")
     while True:
-        active = {cfn(e) for e in entries} - disabled
+        active = smap(cfn, entries) - disabled
         cascade = {cfn(e) for e in entries if any(cf(d) not in active for f in _QT1000 for d in gt(e,
                 f)) or any(not (o & active) for o in gt(master_groups, cfn(e)))} - disabled
         if not cascade: break
         for nm in cascade: _reason(sub2(rows, nm, "requirements"), "UNRESOLVABLE", evidence="CATALOGUE", action="BLOCK", name=sub2(rows, nm, "name"),
                 reason="dependency was blocked after archive inspection")
         disabled.update(cascade)
-    final_active = {cfn(e) for e in entries} - disabled
+    final_active = smap(cfn, entries) - disabled
     for nm, pairs in gen_masters.items():
         if nm in disabled: continue
         for master, provs in pairs:
-            if not (provs & final_active): _set_review(rows[nm], master, f"regenerate: generated-output master blocked ({master})")
+            if not (provs & final_active): _set_review(rows[nm], master, 'regenerate: generated-output master blocked (%s)' % master)
     for nm in disabled: rows[nm]["state"], rows[nm]["action"] = _QT106
-    report["summary"]["blocked"] = sum(veq(r, "state", "BLOCKED") for r in rows.values())
-    report["summary"]["warned"] = sum(veq(r, "state", "REVIEW") for r in rows.values())
+    report["summary"]["blocked"] = cnt_veq(rows.values(), "state", "BLOCKED")
+    report["summary"]["warned"] = cnt_veq(rows.values(), "state", "REVIEW")
     upd_k(report, 'warning_reasons parents installed_master_checked', _warning_reasons(rows), [rows[k] for k in sorted(rows)], True)
-    modops.write_json(Path(ctx.profile_dir, "modops-requirements.json"), report)
+    modops.write_json(pf(ctx, "modops-requirements.json"), report)
     return curated_only(ctx, [r for r in entries if cfnin(r["name"], disabled)])
 def _version_identity(name): return _QR119.sub("", cf(name).strip())
 def _installed_requirement_evidence(ctx, entries, pending=frozenset()):
@@ -772,11 +772,10 @@ def _installed_requirement_evidence(ctx, entries, pending=frozenset()):
             name = ncf(folder)
             folders[name] = folder
             if isf(rec := folder / ".modops-install.json") and nsym(rec):
-                if is_dict(ev := read_json_or(rec, None)) and gt_i(ev, "modid") and vgt(ev, "modid", 0): ap(receipt_by_modid.setdefault(ev["modid"],
-                    []), name, gfid(ev))
-    modlist = Path(ctx.profile_dir, "modlist.txt")
-    active = {scf(l[1:]) for l in modlist.read_text(encoding="utf-8-sig").splitlines() if l.startswith("+") and l[1:].strip()} if isf(modlist) else set()
-    by_name = {cfn(e): e for e in entries}
+                if is_dict(ev := read_json_or(rec, None)) and gt_i(ev, "modid") and vgt(ev, "modid", 0): ap(sdl(receipt_by_modid, ev["modid"]), name, gfid(ev))
+    modlist = pf(ctx, "modlist.txt")
+    active = {scf(l[1:]) for l in rtext_s(modlist).splitlines() if l.startswith("+") and l[1:].strip()} if isf(modlist) else set()
+    by_name = by_cfn(entries)
     full = [i for i in gl(read_json_or(ctx.catalogue, {}), "entries") if is_dict(i) and gt_s(i, "name")]
     full.extend(e for e in entries if e not in full)
     def available(req):
@@ -809,7 +808,7 @@ def deactivate_waiting_parents(ctx, entries, *, dry_run=False, pending_providers
                 if (file := _find_header(ctx, entry, str(plugin))) is None: continue
                 try: masters = _verified_masters(file)
                 except _E_OV as exc:
-                    print(f"[requirements] BLOCKED unsafe deactivation: TES4 master inventory unverified for {entry['name']}")
+                    pfm('[requirements] BLOCKED unsafe deactivation: TES4 master inventory unverified for {}', entry['name'])
                     raise _mod_ModopsError(f"waiting-parent safety: TES4 master inventory unverified: {exc}") from exc
                 for master in masters:
                     if (other := plugin_owners.get(cf(master), set()) - {name}): push(master_groups, name, other)
@@ -832,8 +831,8 @@ def deactivate_waiting_parents(ctx, entries, *, dry_run=False, pending_providers
     original = {}
     modified = {}
     for fname in _QT5:
-        if nisf(path := Path(ctx.profile_dir, fname)): continue
-        original[fname] = content = path.read_text("utf-8-sig")
+        if nisf(path := pf(ctx, fname)): continue
+        original[fname] = content = rtext_s(path)
         lines = slines(content)
         for i, line in enumerate(lines):
             cl = line.lstrip("\ufeff")
@@ -846,18 +845,18 @@ def deactivate_waiting_parents(ctx, entries, *, dry_run=False, pending_providers
     applied = []
     try:
         for n in changed:
-            modops.write_text(Path(ctx.profile_dir, n), modified[n])
+            modops.write_text(pf(ctx, n), modified[n])
             applied.append(n)
     except Exception:
-        for n in reversed(applied): modops.write_text(Path(ctx.profile_dir, n), original[n])
+        for n in reversed(applied): modops.write_text(pf(ctx, n), original[n])
         raise
     if changed: print("[requirements] deactivated absent-provider chain: " + jc((sub2(by_name, k, "name") for k in sorted(affected))))
     return [sub2(by_name, k, "name") for k in sorted(affected)]
 def print_summary(report): return "[requirements] satisfied {satisfied}, auto-added {auto_added} (waiting for download {waiting_for_download}), blocked {blocked}".format(**report["summary"])
 def _file_names(values): return sorted({cfk(sl(str(v)).rsplit("/", 1), -1) for v in values or ()})
 def _repo_key(url):
-    return (m := re.fullmatch(r"(?:(?:https?://)?(?:www\.)?github\.com/)?([\w-]+/[\w.-]+?)(?:\.git)?(?:[/?#].*)?", text_of(url).strip(),
-        re.I)) and cfk(m, 1)
+    return (m := _rfull(r"(?:(?:https?://)?(?:www\.)?github\.com/)?([\w-]+/[\w.-]+?)(?:\.git)?(?:[/?#].*)?", text_of(url).strip(),
+        _RI)) and cfk(m, 1)
 def match_installed_mod(registry, *, modid=None, fileid=None, repo=None, plugins=(), dlls=(), sha256=None, name=None, **_other_fields):
     key = lambda v: cfo(v)
     want = {"plugins": set(_file_names(plugins)), "dlls": set(_file_names(dlls))}

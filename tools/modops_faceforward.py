@@ -1,7 +1,4 @@
 """Face Forward: a small generated override that repairs NPC faces whose head parts no longer exist."""
-import os, shutil
-from pathlib import Path
-from types import SimpleNamespace
 import modops_conflict_patch as cp, modops_vfs_engine as chk
 from modops_decision_engine import compact_masters, read_record
 from modops_shared import use_shared
@@ -11,13 +8,10 @@ from modops_vfs_engine import (
     iter_records, iter_subrecords, pack_grup, pack_record, pack_subrecord as _sub, read_tes4,
 )
 from modops_conflict_patch import MAX_MASTERS as _con_MAX_MASTERS, Skip as _con_Skip
-MOD, PLUGIN, SCHEMA, RECEIPT, STATE = (
-    "ModOps - Face Forward", "ModOps - Face Forward.esp",
-    "modops.face-forward-receipt.v1", ".modops-generate.json", "modops-face-forward.json",
-)
+MOD, PLUGIN, SCHEMA, RECEIPT, STATE = _QT4026
 _FF = qa_table("faceforward")
 FACE_TAGS = frozenset(chk.FACE_SUBS)
-HEAD_GROUP = (b"PNAM", b"HCLF")
+HEAD_GROUP = _QT4025
 SKIN_GROUP = tuple(k.encode() for k in _FF["skin_group"])
 SKIN_ANCHORS = frozenset(k.encode() for k in _FF["skin_anchors"])
 EXTRA_LAYOUT = {k: (v[0], vt(v, 1)) for k, v in vit(_FF, "extra_layout")}
@@ -52,7 +46,7 @@ def _decode(model, names, subs, strings=None):
     def owner(k): return "NPC_" if k and any((k[0], f"{k[1]:08x}") in rows for rows in model.records.values()) else None
     out = []
     for raw_tag, payload in subs:
-        tag = raw_tag.decode("latin-1")
+        tag = dec_l(raw_tag)
         if (extra := EXTRA_LAYOUT.get(tag)) is None:
             parts = cp.decode_sub("ACTI" if tag in _DEST_TAGS else "NPC_", tag, payload, names[:-1], names[-1], owner, strings)
         elif vnin(extra, 0, (None, len(payload))): raise _con_Skip(f"LAYOUT_SIZE NPC_.{tag}")
@@ -68,7 +62,7 @@ def _in_mesh(model, key, parts, geom, plugin):
 def detect(model):
     flagged = []
     for key in sorted({k for rows in model.records.values() for k in rows}):
-        if key == ("skyrim.esm", "00000007") or (win := model.winner(key)) is None or (row := sub2(model.records, win, key))["templated"]: continue
+        if key == _QT4024 or (win := model.winner(key)) is None or (row := sub2(model.records, win, key))["templated"]: continue
         parts = [dec_u(p) for t, p in row["face"] if t == b"PNAM"]
         status, _, _, plugin, src, geom, _ = model.assess(key)
         usable = bool(src and plugin and geom and all(model.tables.exists(dec_u(p)) for t, p in src["face"] if t == b"PNAM"))
@@ -87,8 +81,7 @@ def build(model, flagged):
         (header, subs, names), (_, s_subs, s_names), opaque = sub2(raw, win, key), sub2(src_raw, source, key), None
         folded = cfl(names)
         try:
-            _c0 = strings[win]
-            if _c0 is False: raise _con_Skip("LOCALIZED_WINNER")
+            if (_c0 := strings[win]) is False: raise _con_Skip("LOCALIZED_WINNER")
             face = _decode(model, s_names, _split_face(s_subs, True))
             try: body = _decode(model, names, _split_face(subs, False), _c0)
             except _con_Skip as exc:
@@ -125,7 +118,7 @@ def build(model, flagged):
         anchors = [i for i, (tag, _) in enumerate(out) if tag in SKIN_ANCHORS and i >= spot]
         place = (anchors[-1] + 1) if anchors else spot + len(head_part)
         out[place:place] = skin
-        records.append(pack_record(header, b"".join(_sub(t, cp.encode_parts(p, fid)) for t, p in out), fid((key[0], int(key[1], 16)))))
+        records.append(pack_record(header, b"".join(_sub(t, cp.encode_parts(p, fid)) for t, p in out), fid((key[0], i16(key[1])))))
         ap(kept, key, win, source)
     head = _sub(b"HEDR", _pk("<fII", 1.7, len(kept), 0x800)) + _sub(b"CNAM", b"ModOps\0") + b"".join(
         _sub(b"MAST", cp.encode_master(display[m])) + _sub(b"DATA", b"\0" * 8) for m in masters

@@ -1,7 +1,11 @@
-import hashlib, ipaddress, json, os, re, ssl, urllib.parse, urllib.request
+import ipaddress, ssl, urllib.parse, urllib.request
 from modops_shared import use_shared
 use_shared(globals(), 'net_c')
-MAX_REDIRECTS, TIMEOUT, MAX_BYTES, MAX_JSON, CHUNK = 5, 60, 4 << 30, 25 << 20, 1 << 20
+MAX_REDIRECTS = 5
+TIMEOUT = 60
+MAX_BYTES = 4 << 30
+MAX_JSON = 25 << 20
+CHUNK = 1 << 20
 class NetRefused(RuntimeError):
     @property
     def code(self): return self.args[0]
@@ -55,7 +59,7 @@ def fetch_to_file(url, dest, *, hosts, sha256=None, md5=None, host_suffixes=(), 
     size = 0
     req = urllib.request.Request(url, headers=dict(headers or {}))
     op = opener or build_opener(hosts, redirects=redirects, host_suffixes=host_suffixes)
-    part = '{}.{}.part'.format(dest, os.getpid())
+    part = '{}.{}.part'.format(dest, _getpid())
     try:
         with op.open(req, timeout=timeout) as resp, open(part, "wb") as out:
             while chunk := resp.read(CHUNK):
@@ -75,4 +79,4 @@ def fetch_json(url, *, hosts, headers=None, data=None, opener=None, timeout=TIME
 def fetch_text(url, *, hosts, headers=None, opener=None, timeout=TIMEOUT, max_bytes=65536, redirects=0):
     check_url(url, hosts)
     req = urllib.request.Request(url, headers=dict(headers or {}))
-    return _read(opener or build_opener(hosts, redirects=redirects), req, timeout, max_bytes).decode("utf-8", "replace")
+    return dec_u(_read(opener or build_opener(hosts, redirects=redirects), req, timeout, max_bytes))

@@ -2519,46 +2519,46 @@
   "ef_checks": {
    "v6": [
     [
-     "patches",
-     "maxstdio",
+     "Patches",
+     "MaxStdIO",
      8192,
      1
     ],
     [
-     "patches",
-     "savegamemaxsize",
+     "Patches",
+     "SaveGameMaxSize",
      "true",
      0
     ],
     [
-     "patches",
-     "memorymanager",
+     "Patches",
+     "MemoryManager",
      "true",
      0
     ]
    ],
    "v7": [
     [
-     "patches",
-     "bmaxstdio",
+     "Patches",
+     "bMaxStdIO",
      "true",
      0
     ],
     [
-     "patches",
-     "isavegamemaxsize",
+     "Patches",
+     "iSaveGameMaxSize",
      128,
      1
     ],
     [
-     "memorymanager",
-     "boverridememorymanager",
+     "MemoryManager",
+     "bOverrideMemoryManager",
      "true",
      0
     ],
     [
-     "fixes",
-     "beslcellloadbug",
+     "Fixes",
+     "bESLCellLoadBug",
      "true",
      0
     ]
@@ -3267,7 +3267,239 @@
    "builds.dotnet.microsoft.com",
    "assets.gitlab-static.net",
    "cdn.codeberg.org"
-  ]
+  ],
+  "stdlib_aliases": {
+   "argparse": {
+    "argparse": "*"
+   },
+   "collections": {
+    "_Cnt": "Counter",
+    "_OD": "OrderedDict",
+    "_dd": "defaultdict",
+    "collections": "*",
+    "defaultdict": "defaultdict",
+    "Counter": "Counter",
+    "deque": "deque"
+   },
+   "concurrent.futures": {
+    "_wait_futures": "wait"
+   },
+   "configparser": {
+    "_CfgErr": "Error",
+    "_CfgParser": "ConfigParser",
+    "configparser": "*"
+   },
+   "contextlib": {
+    "_ctxmgr": "contextmanager",
+    "_sup": "suppress",
+    "contextlib": "*",
+    "suppress": "suppress"
+   },
+   "copy": {
+    "_deepcopy": "deepcopy",
+    "copy": "*"
+   },
+   "ctypes": {
+    "_CStruct": "Structure",
+    "_byr": "byref",
+    "_byref": "byref",
+    "_cint": "c_int",
+    "_clong": "c_long",
+    "_cptr": "POINTER",
+    "_csb": "create_string_buffer",
+    "_csz": "sizeof",
+    "_cu64": "c_uint64",
+    "_cub": "create_unicode_buffer",
+    "_culong": "c_ulong",
+    "_cvp": "c_void_p",
+    "_gle": "get_last_error"
+   },
+   "datetime": {
+    "_date_cls": "date",
+    "_dt_cls": "datetime",
+    "_tdelta": "timedelta",
+    "_tz_cls": "timezone",
+    "datetime": "*"
+   },
+   "errno": {
+    "errno": "*"
+   },
+   "fnmatch": {
+    "_fnmatch": "fnmatch",
+    "fnmatch": "*"
+   },
+   "functools": {
+    "_lru": "lru_cache",
+    "_part": "partial",
+    "functools": "*",
+    "lru_cache": "lru_cache"
+   },
+   "hashlib": {
+    "hashlib": "*",
+    "_h256": "sha256"
+   },
+   "io": {
+    "_StringIO": "StringIO",
+    "io": "*"
+   },
+   "itertools": {
+    "_icnt": "count",
+    "itertools": "*"
+   },
+   "json": {
+    "_jd": "dumps",
+    "_jdumps": "dumps",
+    "_jl": "loads",
+    "_jloads": "loads",
+    "_json_dumps": "dumps",
+    "json": "*"
+   },
+   "marshal": {
+    "_mdumps": "dumps",
+    "_mloads": "loads"
+   },
+   "math": {
+    "_ceil": "ceil",
+    "_isfinite": "isfinite",
+    "math": "*"
+   },
+   "ntpath": {
+    "ntpath": "*"
+   },
+   "os": {
+    "_chmod": "chmod",
+    "_env": "environ",
+    "_getpid": "getpid",
+    "_osep": "sep",
+    "os": "*"
+   },
+   "os.path": {
+    "_op_abs": "abspath",
+    "_op_abspath": "abspath",
+    "_op_base": "basename",
+    "_op_basename": "basename",
+    "_op_dir": "dirname",
+    "_op_ext": "splitext",
+    "_op_isabs": "isabs",
+    "_op_isd": "isdir",
+    "_op_isf": "isfile",
+    "_op_join": "join",
+    "_op_nc": "normcase",
+    "_op_normcase": "normcase",
+    "_op_np": "normpath",
+    "_op_rel": "relpath",
+    "_op_splitdrive": "splitdrive",
+    "_ospath_splitdrive": "splitdrive",
+    "_pabs": "abspath",
+    "_pexi": "exists",
+    "_pext": "splitext",
+    "_pisd": "isdir",
+    "_pjoin": "join",
+    "_pnc": "normcase"
+   },
+   "pathlib": {
+    "Path": "Path"
+   },
+   "re": {
+    "_RI": "I",
+    "_RM": "M",
+    "_rc": "compile",
+    "_rcomp": "compile",
+    "_re_compile": "compile",
+    "_rerr": "error",
+    "_resc": "escape",
+    "_rfind": "findall",
+    "_rfm": "fullmatch",
+    "_rfull": "fullmatch",
+    "_rm": "match",
+    "_rmatch": "match",
+    "_rs": "search",
+    "_rsearch": "search",
+    "_rsplit": "split",
+    "_rsub": "sub",
+    "re": "*"
+   },
+   "shutil": {
+    "_copyfile": "copyfile",
+    "shutil": "*"
+   },
+   "stat": {
+    "_S_IREAD": "S_IREAD",
+    "_S_ISDIR": "S_ISDIR",
+    "_S_ISLNK": "S_ISLNK",
+    "_S_ISREG": "S_ISREG",
+    "_S_IWRITE": "S_IWRITE",
+    "stat": "*"
+   },
+   "struct": {
+    "_SE": "error",
+    "_pk": "pack",
+    "_pki": "pack_into",
+    "_spk": "pack",
+    "_up": "unpack_from",
+    "_upf": "unpack_from",
+    "_upk": "unpack",
+    "struct": "*",
+    "_serr": "error"
+   },
+   "subprocess": {
+    "_DEVNULL": "DEVNULL",
+    "_PIPE": "PIPE",
+    "_SubErr": "SubprocessError",
+    "_SubTimeout": "TimeoutExpired",
+    "_l2c": "list2cmdline",
+    "subprocess": "*"
+   },
+   "sys": {
+    "_smods": "modules",
+    "sys": "*"
+   },
+   "tempfile": {
+    "_TempDir": "TemporaryDirectory",
+    "tempfile": "*"
+   },
+   "threading": {
+    "_Event": "Event",
+    "_Lock": "Lock",
+    "threading": "*"
+   },
+   "time": {
+    "time": "*"
+   },
+   "unicodedata": {
+    "unicodedata": "*"
+   },
+   "urllib.parse": {
+    "_unq": "unquote",
+    "_uquote": "quote",
+    "_urlp": "urlparse",
+    "urlsplit": "urlsplit",
+    "urlunsplit": "urlunsplit",
+    "unquote": "unquote",
+    "quote": "quote",
+    "urlencode": "urlencode"
+   },
+   "uuid": {
+    "uuid": "*"
+   },
+   "zipfile": {
+    "_ZipFile": "ZipFile"
+   },
+   "zlib": {
+    "_zcmp": "compress",
+    "_zdec": "decompress",
+    "_zerr": "error",
+    "_zobj": "decompressobj",
+    "zlib": "*"
+   },
+   "types": {
+    "SimpleNamespace": "SimpleNamespace"
+   },
+   "urllib.error": {
+    "HTTPError": "HTTPError",
+    "URLError": "URLError"
+   }
+  }
  },
  "sources": {
   "fw_rules": [
@@ -4002,6 +4234,36 @@
     "solstheim",
     "sovngarde",
     "tamriel"
+   ],
+   "_WIN_DEV": [
+    "con",
+    "prn",
+    "aux",
+    "nul",
+    "com1",
+    "com2",
+    "com3",
+    "com4",
+    "com5",
+    "com6",
+    "com7",
+    "com8",
+    "com9",
+    "com¹",
+    "com²",
+    "com³",
+    "lpt1",
+    "lpt2",
+    "lpt3",
+    "lpt4",
+    "lpt5",
+    "lpt6",
+    "lpt7",
+    "lpt8",
+    "lpt9",
+    "lpt¹",
+    "lpt²",
+    "lpt³"
    ]
   },
   "sets": {
@@ -10574,7 +10836,8 @@
     "Multivolume",
     "Volumes",
     "Encrypted",
-    "Tail Size"
+    "Tail Size",
+    "Offset"
    ],
    "_QT92": [
     5,
@@ -14877,7 +15140,25 @@
    "_PACK_MOD": "ModOps - Asset Pack",
    "_REC_KEYS": "schema layer action plugin mod backup_rel orig_sha256 new_sha256 hedr_upgraded formid_map created_plugins invalidated_generators created_at",
    "_TX_KEYS": "tx_id layer action status receipts created_plugins invalidated_generators profile_backup created_at",
-   "_RES_KEYS": "schema status floor_layer unwound_txs restored_plugins removed_artifacts"
+   "_RES_KEYS": "schema status floor_layer unwound_txs restored_plugins removed_artifacts",
+   "_BSA_FILE_FLAGS": {
+    ".nif": 1,
+    ".btr": 1,
+    ".bto": 1,
+    ".dds": 2,
+    ".xml": 4,
+    ".swf": 4,
+    ".wav": 8,
+    ".xwm": 8,
+    ".fuz": 8,
+    ".fxp": 32,
+    ".spt": 64,
+    ".fnt": 128,
+    ".pex": 256,
+    ".seq": 256,
+    ".hkx": 256,
+    ".tri": 256
+   }
   },
   "tuples": {
    "PACK_EXTS": [
@@ -15016,6 +15297,466 @@
     "REFR",
     "ACHR"
    ]
+  }
+ },
+ "shared_qt": {
+  "tuples": {
+   "_QT4001": [
+    "HEADER_BAD",
+    "LEGACY_QUERY"
+   ],
+   "_QT4004": [
+    "-",
+    "d"
+   ],
+   "_QT4005": [
+    "PASS",
+    "NATIVE_UNAVAILABLE"
+   ],
+   "_QT4006": [
+    11,
+    12,
+    13,
+    14
+   ],
+   "_QT4007": [
+    "bow_right",
+    "arrow_current"
+   ],
+   "_QT4008": [
+    "SkyrimCustom.ini",
+    "Skyrim.ini"
+   ],
+   "_QT4009": [
+    "#",
+    ";"
+   ],
+   "_QT4010": [
+    "AutomaticArchiveInvalidation",
+    "true"
+   ],
+   "_QT4011": [
+    "local_settings",
+    "true"
+   ],
+   "_QT4012": [
+    "\n",
+    "\r"
+   ],
+   "_QT4013": [
+    ".ess",
+    ".skse"
+   ],
+   "_QT4014": [
+    "PERF_P1_LOW_FPS_BELOW",
+    "PERF_MEDIAN_FPS_BELOW"
+   ],
+   "_QT4015": [
+    "PASS",
+    "PASS"
+   ],
+   "_QT4016": [
+    "p1_low_fps",
+    "median_fps"
+   ],
+   "_QT4017": [
+    "UNVERIFIED",
+    "C1_VISTAS_MISSING"
+   ],
+   "_QT4018": [
+    "PASS",
+    "C1_GATES_MET"
+   ],
+   "_QT4019": [
+    "s",
+    "l",
+    "f"
+   ],
+   "_QT4020": [
+    "ACCEPT",
+    "REVIEW"
+   ],
+   "_QT4022": [
+    ".modops-install.json",
+    ".modops-generate.json",
+    "meta.ini"
+   ],
+   "_QT4023": [
+    "after",
+    "before"
+   ],
+   "_QT4024": [
+    "skyrim.esm",
+    "00000007"
+   ],
+   "_QT4026": [
+    "ModOps - Face Forward",
+    "ModOps - Face Forward.esp",
+    "modops.face-forward-receipt.v1",
+    ".modops-generate.json",
+    "modops-face-forward.json"
+   ],
+   "_QT4028": [
+    "nvidia",
+    "amd"
+   ],
+   "_QT4029": [
+    80.0,
+    80.0
+   ],
+   "_QT4030": [
+    "generic",
+    0
+   ],
+   "_QT4031": [
+    "igpu",
+    1
+   ],
+   "_QT4032": [
+    "arc",
+    3
+   ],
+   "_QT4033": [
+    "rdna1",
+    1
+   ],
+   "_QT4034": [
+    "rdna2",
+    2
+   ],
+   "_QT4035": [
+    "rdna3",
+    3
+   ],
+   "_QT4036": [
+    "rdna4",
+    4
+   ],
+   "_QT4037": [
+    "gtx",
+    1
+   ],
+   "_QT4038": [
+    "turing",
+    2
+   ],
+   "_QT4039": [
+    "ampere",
+    3
+   ],
+   "_QT4040": [
+    "ada",
+    4
+   ],
+   "_QT4041": [
+    "blackwell",
+    5
+   ],
+   "_QT4042": [
+    1,
+    2
+   ],
+   "_QT4043": [
+    null,
+    null
+   ],
+   "_QT4044": [
+    "hwnd",
+    "pid",
+    "before",
+    "after",
+    "method",
+    "status",
+    "error",
+    "changed"
+   ],
+   "_QT4045": [
+    "ok",
+    "ready"
+   ],
+   "_QT4047": [
+    "modlist.txt",
+    "plugins.txt"
+   ],
+   "_QT4048": [
+    "grassconfig",
+    "profiler-report"
+   ],
+   "_QT4049": [
+    "raycastconfig",
+    "ray-cast-error-message"
+   ],
+   "_QT4050": [
+    "replacementAnimDatas",
+    "disabledAnimations"
+   ],
+   "_QT4051": [
+    "plugins.txt",
+    "loadorder.txt"
+   ],
+   "_QT4052": [
+    0,
+    "MISSING_SEQ_FOR_START_ENABLED_QUEST"
+   ],
+   "_QT4054": [
+    false,
+    "SCAN_FAILED"
+   ],
+   "_QT4055": [
+    ".json",
+    ".orig"
+   ],
+   "_QT4056": [
+    "mod",
+    "plugin",
+    "backup_rel"
+   ],
+   "_QT4057": [
+    ".esm",
+    ".esl"
+   ],
+   "_QT4058": [
+    ".esp",
+    ".esl",
+    ".esm"
+   ],
+   "_QT4060": [
+    ".git",
+    ".update/swapping"
+   ],
+   "_QT4061": [
+    "UNKNOWN",
+    0
+   ],
+   "_QT4063": [
+    ".",
+    ".."
+   ],
+   "_QT4064": [
+    null,
+    "AMBIGUOUS_RELEASE_ASSETS"
+   ],
+   "_QT4066": [
+    "fixes",
+    "beslcellloadbug"
+   ],
+   "_QT4067": [
+    "Fixes",
+    "bESLCellLoadBug",
+    "true"
+   ],
+   "_QT4068": [
+    "animationloadsignedcrash",
+    "regularquicksaves",
+    "treelodreferencecaching",
+    "globaltime"
+   ],
+   "_QT4069": [
+    "b",
+    "i",
+    "f",
+    "s"
+   ],
+   "_QT4070": [
+    "\"",
+    "'"
+   ],
+   "_QT4071": [
+    ".esp",
+    ".esm",
+    ".esl"
+   ],
+   "_QT4072": [
+    0,
+    "missing"
+   ],
+   "_QT4073": [
+    "go",
+    "do"
+   ],
+   "_QT4082": [
+    0,
+    44
+   ],
+   "_QT4088": [
+    -1,
+    0,
+    1
+   ],
+   "_QT4090": [
+    6,
+    8,
+    9
+   ],
+   "_QT4092": [
+    "total_s",
+    "max_s"
+   ],
+   "_QT4093": [
+    0,
+    1
+   ],
+   "_QT4094": [
+    false,
+    true
+   ],
+   "_QT4095": [
+    "power_attack",
+    "block",
+    "flames"
+   ],
+   "_QT4096": [
+    "block",
+    "flames"
+   ],
+   "_QT4097": [
+    "ok",
+    "ready",
+    "control_map_present",
+    "movement_controls_enabled"
+   ],
+   "_QT4098": [
+    "ok",
+    "ready",
+    "protected"
+   ],
+   "_QT4099": [
+    "FOREGROUND_NOT_RESTORED",
+    "GAME_HEALTH_FAILED",
+    "HEALTH_OR_FOREGROUND_UNVERIFIED"
+   ],
+   "_QT4100": [
+    "FOREGROUND_NOT_RESTORED",
+    "GAME_HEALTH_FAILED"
+   ]
+  },
+  "btuples": {
+   "_QT4002": [
+    "ÿþ",
+    "þÿ"
+   ],
+   "_QT4003": [
+    "PK\u0003\u0004",
+    "PK\u0005\u0006"
+   ],
+   "_QT4021": [
+    "KWDA",
+    "XCLR"
+   ],
+   "_QT4025": [
+    "PNAM",
+    "HCLF"
+   ],
+   "_QT4027": [
+    ";",
+    "#"
+   ],
+   "_QT4046": [
+    "NAVM",
+    "NAVI"
+   ],
+   "_QT4059": [
+    "MHDT",
+    "OFST"
+   ],
+   "_QT4062": [
+    "FULL",
+    "DESC"
+   ],
+   "_QT4074": [
+    "CELL",
+    "WRLD"
+   ],
+   "_QT4075": [
+    "SNAM",
+    "PRKR"
+   ],
+   "_QT4076": [
+    "s",
+    "S"
+   ],
+   "_QT4077": [
+    "LL",
+    "RE",
+    "VE"
+   ],
+   "_QT4078": [
+    "D",
+    "S"
+   ],
+   "_QT4079": [
+    "d",
+    "s"
+   ],
+   "_QT4080": [
+    "getformex",
+    "getmodname",
+    "leftshift"
+   ],
+   "_QT4081": [
+    "FWS",
+    "CWS"
+   ],
+   "_QT4083": [
+    "GRAS",
+    "LTEX"
+   ],
+   "_QT4084": [
+    "NAM9",
+    "QNAM"
+   ],
+   "_QT4085": [
+    "TIAS",
+    "PNAM"
+   ],
+   "_QT4086": [
+    "MNAM",
+    "FNAM"
+   ],
+   "_QT4087": [
+    "HDPT",
+    "RACE"
+   ],
+   "_QT4089": [
+    "LAND",
+    "NAVM"
+   ],
+   "_QT4091": [
+    "STAT",
+    "TREE",
+    "FLOR",
+    "CONT",
+    "FURN"
+   ]
+  },
+  "rx": {
+   "_QR4001": "(meshes/actors/.+/animations/)openanimationreplacer/([^/]+/[^/]+)/(.+)",
+   "_QR4003": "(?i)\\.es[pml]$"
+  },
+  "ntuples": {
+   "_QT4053": [
+    [
+     "plugins.txt",
+     true
+    ],
+    [
+     "loadorder.txt",
+     false
+    ]
+   ],
+   "_QT4065": [
+    [
+     "patches",
+     "isavegamemaxsize"
+    ],
+    [
+     "patches",
+     "maxstdio"
+    ]
+   ]
+  },
+  "brx": {
+   "_QR4002": "(?i)~(?:dyndolod|occlusion)\\.es[mp]"
   }
  }
 }

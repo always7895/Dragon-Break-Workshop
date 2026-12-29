@@ -1,11 +1,7 @@
-import base64, inspect, json, subprocess, tempfile, threading, time
-from pathlib import Path
+import base64, inspect
 import modops_models as models, modops_systemone as systemone
 from modops_shared import use_shared
 use_shared(globals(), 'vision_c')
-from json import loads as _jl
-from math import isfinite as _isfinite
-from threading import Lock as _Lock
 from modops_models import _ext as _mod__ext, _parse_answer as _mod__parse_answer, _settings as _mod__settings, scrub_text as _mod_scrub_text
 VISION_AGY_MODEL = "gemini-4-hydrogen-medium"
 _AGY_SEMAPHORE = threading.BoundedSemaphore(6)
@@ -26,7 +22,7 @@ def _is_quota_failure(response):
     return geq(response, "status", "QUOTA_EXHAUSTED") or "QUOTA_EXHAUSTED" in err.upper() or models._classify_limit_text(err) == "QUOTA_EXHAUSTED"
 def _stable_native_executable(name, *, backend=None, settings=None):
     fresh = models._resolve_cli_executable(backend or name, name, _mod__settings(settings))
-    if isinstance(fresh, tuple): return fresh  # node + pi-launcher.js, already link-checked by _unwrap_pi_wrapper
+    if is_tup(fresh): return fresh  # node + pi-launcher.js, already link-checked by _unwrap_pi_wrapper
     if fresh and isf(p := Path(fresh)) and nsym(p):
         st = p.stat()
         _VERIFIED_DIRECT[name] = (str(p), st.st_size, st.st_mtime_ns)
@@ -128,7 +124,7 @@ def _llm_result(backend, model_name, content, mime, prompt, *, timeout, settings
                     args[i], pi_text_mode = _QT101
             args.append("@" + _c0)
             models._pi_isolate(args, directory, config, backend, model_name)
-        args[0:1] = list(executable) if isinstance(executable, tuple) else [executable]
+        args[0:1] = list(executable) if is_tup(executable) else [executable]
         proc_kwargs = {"prompt": stdin, "timeout": timeout, "directory": directory}
         if backend == "agy":
             proc_kwargs["extra_files"] = {copied.name: content}
@@ -173,7 +169,7 @@ def _extract_json(text):
         _must_v(start >= 0 and end > start and text.count("{") == text.count("}"), "VISION_ANSWER_NOT_JSON")
         return _jl(text[start:end + 1])
 def _parse_claude_events(stdout):
-    _must_v(isinstance(stdout, (bytes, bytearray)), "VISION_CLAUDE_STDOUT_TYPE")
+    _must_v(isinstance(stdout, _T_BA), "VISION_CLAUDE_STDOUT_TYPE")
     from modops_worldqa import _try_or
     finals = [ev for ln in stdout.decode("utf-8-sig",
             errors="strict").splitlines() if ln.strip().startswith("{") and is_dict(ev := _try_or(lambda s=ln.strip(): json.loads(s))) and geq(ev,
@@ -215,7 +211,7 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
     try:
         path, data, mime = _image(image_path)
         prompt = _prompt(question, choices)
-        job_listing = listing if listing is not None else models.detect(settings=settings, profile_dir=profile_dir)
+        job_listing = (listing if listing is not None else models.detect(settings=settings, profile_dir=profile_dir))
         entries = list(g2(job_listing, "jobs", "vision") or models._job_order({})["vision"])
         status_by_name = {gnm(r): r for r in gt(job_listing, "backends")}
         best_unverified = None
@@ -259,7 +255,7 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
                         with _TRIPPED_LOCK: _TRIPPED_BACKENDS["autostart"] = "START_FAILED"
                     if (backend in _QT2 or backend.startswith(_QT1)) and _is_quota_failure(response):
                         with _TRIPPED_LOCK: _TRIPPED_BACKENDS[_trip_key(backend, model_name)] = "QUOTA_EXHAUSTED"
-                    attempt(backend, "UNVERIFIED", reason=gs_s(response, "error")[:100], elapsed_s=round(time.monotonic() - t_try, 3))
+                    attempt(backend, "UNVERIFIED", reason=gs_s(response, "error")[:100], elapsed_s=r3(time.monotonic() - t_try))
                     continue
                 raw = response["answer"]
                 normalized = raw if "probabilities" in raw and (backend in _QT0 or backend.startswith("systemone:")) else normalize(raw, choices)
@@ -269,17 +265,17 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
                     backend, model_name, normalized, "UNVERIFIED" if conf < THRESHOLD else ("PASS" if ok_choice else "FAIL"),
                     "VISION_LOW_CONFIDENCE" if conf < THRESHOLD else ("VISION_EXPECTED" if ok_choice else "VISION_WRONG_CHOICE"),
                 )
-                attempt(backend, candidate["status"], choice=normalized["choice"], confidence=conf, elapsed_s=round(time.monotonic() - t_try, 3))
+                attempt(backend, candidate["status"], choice=normalized["choice"], confidence=conf, elapsed_s=r3(time.monotonic() - t_try))
                 disagree = any(gok(a, "choice") and (veq(a, "choice",
                         expected)) != ok_choice for a in result["attempts"])  # a weaker model never overrules an earlier doubt, for better or worse
                 alone = position and veq(candidate, "status",
                         "FAIL") and (backend in _QT1081 or backend.startswith("systemone:"))  # the small local one stands in for a better one without quota
                 if vne(candidate, "status", "UNVERIFIED") and (disagree or alone):
                     candidate.update(status="UNVERIFIED", reason="VISION_MODELS_DISAGREE" if disagree else "VISION_SMALL_MODEL_ALONE")
-                    result.update(candidate, elapsed_s=round(time.monotonic() - t_start, 3))
+                    result.update(candidate, elapsed_s=r3(time.monotonic() - t_start))
                     return result
                 if vne(candidate, "status", "UNVERIFIED"):
-                    result.update(candidate, elapsed_s=round(time.monotonic() - t_start, 3))
+                    result.update(candidate, elapsed_s=r3(time.monotonic() - t_start))
                     return result
                 if best_unverified is None or conf > sub2(best_unverified, "answer", "confidence"): best_unverified = candidate
             except Exception as exc:
@@ -288,5 +284,5 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
         if best_unverified is not None: result.update(best_unverified)
         else: result["reason"] = ("VISION_NO_VERIFIED_BACKEND:" + ",".join(f"{x['backend']}={x.get('reason') or x['status']}" for x in result["attempts"]))[:MAX_REASON]
     except Exception as exc: result["reason"] = "VISION_" + ename(exc)
-    result["elapsed_s"] = round(time.monotonic() - t_start, 3)
+    result["elapsed_s"] = r3(time.monotonic() - t_start)
     return result

@@ -1,23 +1,19 @@
-import ctypes, json, os, re, shutil, subprocess, time, xml.etree.ElementTree as ET
+import ctypes, xml.etree.ElementTree as ET
 from datetime import datetime
-from pathlib import Path
 from modops_gui_run import COMPLETION_DIALOGS, AutogenError, Hooks, check_terrain, guard, install_output, read_state, run_gui_tool, sha256_text, write_state
 from modops_lod import _matches, _os_or, _plugins as _plugin_files, _read_json
 from modops_shared import use_shared
 use_shared(globals(), 'autogen_c')
-from re import search as _rsearch
 import modops_hardware, modops_rules, modops_toolpins as toolpins
 from modops_stability import prepare_xedit, set_grass_lod_mode, write_ini_values
 from modops_tool_engine import PLUGIN_SUFFIXES, load_tool_registry, manifest, modops as _modops
-from ctypes import byref as _byr
 from modops_win32 import dll as wdll
-from ctypes import c_ulong as _culong, get_last_error as _gle
 from modops_rules import BLAMES_INPUTS as _rul_BLAMES_INPUTS, damaged as _rul_damaged
 TOOL_EXE_CANDIDATES = {t: vt(manifest(t), "exe_candidates") for t in _QT8}
 DEFAULT_TOOLS = {t: manifest(t)["defaults"] for t in _QT19}
 TEXGEN_SUCCESS = sub2(DEFAULT_TOOLS, "texgen", "success_regex")
 LOD_LOG_ERRORS = manifest("dyndolod")["log_errors"]
-EASYNPC_DEFAULTS = {**manifest("easynpc")["defaults"], **{k: manifest("easynpc")[k] for k in _QT18}}
+EASYNPC_DEFAULTS = {**manifest("easynpc")["defaults"], **pick_k(manifest("easynpc"), _QT18)}
 BODY_PARTS = _QT17
 BODYSLIDE_TREE_PARTS = vt(manifest("bodyslide"), "tree_parts")
 def _ensure_dyndolod_wizard_ini(staged_dir):
@@ -28,7 +24,7 @@ def _ensure_dyndolod_wizard_ini(staged_dir):
     if fixed != text: ini.write_text(fixed, encoding="utf-8", newline="")
 def stage_standalone_tool(ctx, exe):
     source = Path(exe).parent
-    target = Path(ctx.tools, STAGED_TOOL_DIR)
+    target = tl_p(ctx, STAGED_TOOL_DIR)
     for src in sorted(filter(isf, grglob(source))):
         rel = src.relative_to(source)
         old = src.stat()
@@ -52,8 +48,8 @@ def name_unresolved_formid(ctx, message):
         for name in [*implicit, *(active_plugins(ctx.profile_dir) or [])]:
             if cfin(name, where) and cfnin(name, seen): names.append(name) or seen.add(name.casefold())
         light = [n for n in effective_load_order(names, {k: {"path": v[0]} for k, v in where.items()},
-                implicit=implicit) if n.lower().endswith(".esl") or _plugin_header(sub2(where, n.casefold(), 0))["flags"] & 0x200]
-        return '{} (slot 0x{:X} = {!r}, record 0x{})'.format(message, int(m[1], 16), light[int(m[1], 16)], m[2])
+                implicit=implicit) if cf_end(n, ".esl") or _plugin_header(sub2(where, n.casefold(), 0))["flags"] & 0x200]
+        return '{} (slot 0x{:X} = {!r}, record 0x{})'.format(message, i16(m[1]), light[i16(m[1])], m[2])
     except Exception: return message  # diagnostics must never mask the tool failure
 def mo2_launcher(ctx): return lambda exe, args: subprocess.Popen([str(m2(ctx, 'ModOrganizer.exe')), "-p", ctx.profile, "run", "--arguments",
         subprocess.list2cmdline(args), str(exe)], cwd=ctx.mo2)
@@ -148,7 +144,7 @@ def lod_output_dependents(ctx):
             if extcf(orig) in PLUGIN_SUFFIXES and nexi(orig) and depends(orig.name, stale): os.replace(stale, orig)
         found += [p for p in _plugins(folder) if depends(p.name, p)]
     return found
-def enabled_mods(profile_dir): return _os_or(lambda: [l[1:] for l in (profile_dir / "modlist.txt").read_text(encoding="utf-8-sig").splitlines() if l.startswith("+")], [])
+def enabled_mods(profile_dir): return _os_or(lambda: [l[1:] for l in rtext_s(profile_dir / "modlist.txt").splitlines() if l.startswith("+")], [])
 def register_fresh_output(ctx, mod, kind, state_path, fingerprint):
     if (rows := ga(ctx, "_autogen_fresh")) is None:
         rows = []
@@ -157,7 +153,7 @@ def register_fresh_output(ctx, mod, kind, state_path, fingerprint):
     rows[:] = [r for r in rows if gcf(r, "mod") != cf(mod)]
     ap_d(rows, 'mod kind state_path fingerprint', mod, kind, str(state_path), fingerprint)
 def disable_output(ctx, mod):
-    return bool(_disable_rows(pf(ctx, "modlist.txt"), _os_or(lambda: (pf(ctx, "modlist.txt")).read_text("utf-8-sig"), ""), {cf(mod)}))
+    return bool(_disable_rows(pf(ctx, "modlist.txt"), _os_or(lambda: rtext_s(pf(ctx, "modlist.txt")), ""), {cf(mod)}))
 def quarantine_digest(folder):
     folder = Path(folder)
     if hit := next((hashlib_sha256(r) for name in _QT14 if isf(r := folder / name)), ""): return hit
@@ -220,7 +216,7 @@ def _wfp_drivers():
                 with winreg.OpenKey(services, name := winreg.EnumKey(services, i)) as key:
                     if vne(winreg.QueryValueEx(key, "Type"), 0, 1) or vgt(winreg.QueryValueEx(key, "Start"), 0, 2): continue
                     image = winreg.QueryValueEx(key, "ImagePath")[0]
-                path = Path(os.environ["SystemRoot"], _QR101.sub("", image))
+                path = Path(_env["SystemRoot"], _QR101.sub("", image))
                 if fsz(path) > 4 << 20: continue  # shortcut: filter drivers are small, raise it when one is missed
                 data = path.read_bytes()
             except OSError: continue
@@ -349,13 +345,13 @@ def disable_extra_dyndolod_resources(ctx, entries):
     if gaf(ctx, "dry"): return []
     extra = {ncf(f) for f in _extra_resources(ctx, entries) if nisf(f / ".modops-install.json")}
     modlist = pf(ctx, "modlist.txt")
-    return _disable_rows(modlist, modlist.read_text("utf-8-sig"), extra) if extra and isf(modlist) else []
+    return _disable_rows(modlist, rtext_s(modlist), extra) if extra and isf(modlist) else []
 def choose_preset(automation, free_ram_gb, *, policy=None):
     return preset if (preset := automation.get("preset")) in _QT949 else (dp) if (is_dict(policy) and (dp := policy.get("dyndolod_preset")) in _QT949) else ("High" if (free_ram_gb or 0) >= float(automation.get("high_min_free_ram_gb", 24)) else "Medium")
 def ensure_xlodgen(ctx):
     if not ga(ctx, "seven_zip"): _modops().ensure_7zip(ctx)
     exe = _modops().ensure_registry_tool(ctx, "xlodgen")
-    unlink_ok(Path(ctx.tools, 'xlodgen/xLODGen.exe'))  # the renamed xEdit of older versions
+    unlink_ok(tl_p(ctx, 'xlodgen/xLODGen.exe'))  # the renamed xEdit of older versions
     return exe
 def write_terrain_options(path=None):
     path = prepare_xedit(path)
@@ -403,9 +399,9 @@ def build_lod_tools(ctx, automation, paths, work, preset):
         cfg = {"error_pane": "", "exit_wait_seconds": 60, **default, "ui_timeout_seconds": 600, **ov}
         for name in flow:
             if gt_l(ov, "ui_" + name): flow[name] = ov["ui_" + name]
-        t = {"key": key, "label": key, "exe": str(exe), "args": ["-sse", f"-o:{out}\\", ('-t:%s\\' % (work / "tmp"))], "process": (ov.get("process") or (f"{
+        t = {"key": key, "label": key, "exe": str(exe), "args": ["-sse", '-o:%s\\' % out, ('-t:%s\\' % (work / "tmp"))], "process": (ov.get("process") or (f"{
             exe.stem}|{default['process']}" if stemcf(exe) != cfk(default, "process") else default["process"])), "log_path": str(exe.parent / cfg["log"]),
-             **{k: cfg[k] for k in _QT10},
+             **pick_k(cfg, _QT10),
              **{k: vi(cfg, k) for k in _QT9},
              "idle_wait_seconds": gi(automation, "idle_wait_seconds", 1800), "output_dir": out, "allowed_switches": LOD_SWITCHES,
              "final_log": {"required": gl(required, key), "errors": LOD_LOG_ERRORS}, **flow}
@@ -481,7 +477,10 @@ def autogen_lod(ctx, spec, hooks, *, snapshot, restore, free_ram_gb=None, execut
     write_state(state_path, {**state, "status": "RUNNING", "input_fingerprint": fingerprint})
     write_grass_options(vp(paths, "texgen").parent, bool(grass))
     result = mk('status fingerprint preset tools', "RUNNING", fingerprint, preset, results := {})
-    installed_snaps, dependents, restamp, later = [], lod_output_dependents(ctx), {}, ["ModOps - CHT Fill", "ModOps - Face Forward"]  # made after LOD: over a renewed mod they put records of another kind, which stops TexGen
+    installed_snaps = []
+    dependents = lod_output_dependents(ctx)
+    restamp = {}
+    later = ["ModOps - CHT Fill", "ModOps - Face Forward"]  # made after LOD: over a renewed mod they put records of another kind, which stops TexGen
     dependents += [p.name for name in later if isd(mods / name) for p in _plugins(mods / name) if p not in dependents]
     try:
         built = build_lod_tools(ctx, automation, paths, work, preset)
@@ -511,9 +510,9 @@ def autogen_lod(ctx, spec, hooks, *, snapshot, restore, free_ram_gb=None, execut
             if tool.get("native_output_dir"): rm_tree(tool["native_output_dir"])
             try:  # stale .refcache files raise Unresolved FormID; a locked cache must not fail LOD
                 if key == "dyndolod" and isd(cache := vp(tool, "exe").parent / 'Edit Scripts/DynDOLOD/Cache'):
-                    print(f"[lod] clearing DynDOLOD cache ({sum(1 for _ in cache.iterdir())} files), it is rebuilt each run")
+                    pfm('[lod] clearing DynDOLOD cache ({} files), it is rebuilt each run', sum(1 for _ in cache.iterdir()))
                     rm_tree(cache)
-            except OSError as exc: print(f"[lod] WARNING: DynDOLOD cache not cleared: {exc}")
+            except OSError as exc: pfm('[lod] WARNING: DynDOLOD cache not cleared: {}', exc)
             if key == "xlodgen": write_terrain_options()
             if key == "dyndolod" and grass:  # it remembers the worlds of its last run, and a tick set twice is none: it opens with an empty list again
                 unlink_ok(vp(tool, "exe").parent / "Edit Scripts/DynDOLOD/Presets/DynDOLOD_SSE_Default.ini")
@@ -596,7 +595,7 @@ def disable_partial_lod_chain(ctx):
 def _drop_plugins(ctx, plugin_names):
     for fname in _QT6:
         target = pf(ctx, fname)
-        try: lines = target.read_text("utf-8-sig").splitlines()
+        try: lines = rtext_s(target).splitlines()
         except OSError: continue
         if (kept := [l for l in lines if scf(l.lstrip("*")) not in plugin_names]) != lines: atomic_replace_bytes(target, enc_u(jn(kept) + "\n"))
 def forgive_failures(ctx):
@@ -604,7 +603,7 @@ def forgive_failures(ctx):
     now = modops_rules.program()
     if geq(read_state(folder / "modops-program.json"), "program", now): return
     for name, inputs in _QT5:
-        state = read_state(path := folder / f"modops-{name}-auto.json")
+        state = read_state(path := folder / ('modops-%s-auto.json' % name))
         terrain = g2(state, "tools", "xlodgen") if name == "lod" else None
         if gin(state, "status", (*REJECTED_STATES, "FAILED")): state.pop(inputs, None)
         elif ng(terrain or {}, "tried"): continue
@@ -645,7 +644,7 @@ def _collect_easynpc_output(roots, out_dir, output_mod, started_wall):
     rm_tree(out_dir)
     shutil.copytree(src, out_dir)
     return out_dir, src
-def _face_history(app_dir): return _os_or(lambda: (app_dir / "Profile.log").read_text("utf-8-sig").splitlines(), []) if app_dir else []
+def _face_history(app_dir): return _os_or(lambda: rtext_s(app_dir / "Profile.log").splitlines(), []) if app_dir else []
 def own_faces(app_dir, state):
     kept = gor(state, "choices", {"own": [], "lines": None if state else 0})
     return [*kept["own"], *([] if vno(kept, "lines") else lflt(_QR106.search, _face_history(app_dir)[kept["lines"]:]))]
@@ -659,9 +658,8 @@ def autogen_easynpc(ctx, spec, hooks, *, snapshot, restore, execute=True):
     receipt = read_state(Path(mods, output_mod, ".modops-autogen.json"))
     good = status == "CURRENT" and g2(state, "assessment", "complete") is True and geq(state, "input_fingerprint", receipt.get("input_fingerprint"))
     own = own_faces(app_dir := _easynpc_app_dir(_c0("local_appdata")), state)
-    dmg = _rul_damaged(mods / output_mod, receipt.get("files"), ctx=ctx)
     fingerprint, why = modops_rules.decide(
-        ctx, "easynpc", receipt.get("input_fingerprint") if good else None, dmg,
+        ctx, "easynpc", receipt.get("input_fingerprint") if good else None, _rul_damaged(mods / output_mod, receipt.get("files"), ctx=ctx),
         start="RAN" if execute else "DUE", choices=own,
     )
     if not why: return {"status": "CURRENT", "fingerprint": fingerprint}
@@ -689,7 +687,7 @@ def autogen_easynpc(ctx, spec, hooks, *, snapshot, restore, execute=True):
     started_wall = time.time()
     log_resolver = _easynpc_log_resolver(exe.parent, cfg["log"], started_wall, app_dir=app_dir)
     tool = {"label": "easynpc", "exe": str(exe), "args": list(cfg["args"]), "log_path": log_resolver, "idle_wait_seconds": int(_c0("idle_wait_seconds", 1800)),
-            **{k: cfg[k] for k in _QT4},
+            **pick_k(cfg, _QT4),
             **{k: vi(cfg, k) for k in _QT3}}
     result = {"status": "RUNNING", "fingerprint": fingerprint}
     try:
@@ -697,7 +695,7 @@ def autogen_easynpc(ctx, spec, hooks, *, snapshot, restore, execute=True):
             ev = run_gui_tool(hooks, tool, evidence_path=work / "evidence.json")
             log_text = hooks.read_text(log_resolver())
             context = _face_context(ctx, output_mod)
-        if _rsearch(cfg["failure_regex"], log_text, re.M): raise AutogenError("GENERATION_FAILURE: easynpc: error or fault recorded in log")
+        if _rsearch(cfg["failure_regex"], log_text, _RM): raise AutogenError("GENERATION_FAILURE: easynpc: error or fault recorded in log")
         produced, staged_src = _collect_easynpc_output(_easynpc_mod_roots(mods, app_dir), out, output_mod, started_wall)
         if nisd(produced) or nany(map(isf, grglob(produced))): raise AutogenError("OUTPUT_EMPTY: easynpc produced no fresh output")
         from modops_vfs_engine import assess_and_trim, malformed_sources
@@ -716,7 +714,7 @@ def autogen_easynpc(ctx, spec, hooks, *, snapshot, restore, execute=True):
             snapshot(ctx, mods=[staged_src.name])
             rm_tree(staged_src)
         elif staged and ga(ctx, "backup"):
-            dest = Path(ctx.backup, f"easynpc-staged-{int(started_wall)}", staged_src.name)
+            dest = bk_p(ctx, f"easynpc-staged-{int(started_wall)}", staged_src.name)
             mkdirp(dest)
             shutil.move(str(staged_src), str(dest))
         result.update(status="CURRENT", evidence=ev["status"], **inst)
@@ -762,7 +760,7 @@ def _himbo_candidate_mods(ctx, body):
         from modops_conflicts import ordered_mods
         ordered = ordered_mods(ctx.profile_dir)
         sources = [n for n in sources if cf(n) not in cfs(ordered)]
-    else: ordered = [p.name for p in sorted(p for p in mods_dir.iterdir() if isd(p) and nsym(p))] if isd(mods_dir) else []
+    else: ordered = names(sorted(p for p in mods_dir.iterdir() if isd(p) and nsym(p))) if isd(mods_dir) else []
     skip = ("", gcf(body, "output_mod"))
     for name in sources + [n for n in ordered if isd(_bodyslide_dir(ctx, n))]:
         if (key := cf(name)) not in skip and nrm(OUTPUT_RE, name) and isd(mods_dir / name): cands.setdefault(key, name)
@@ -800,15 +798,14 @@ def resolve_himbo(ctx, body, himbo):
     wanted_groups = sorted({n for _, n in groups if is_himbo(n)})
     named = smap(cf, gt(himbo, "groups"))
     if himbo.get("ksa_only") and not (wanted_groups := [n for n in wanted_groups if _QR9016.search(n) or cfin(n,
-            named)]): return {"status": "NOT_APPLICABLE", "reason": "HIMBO ships no KSA or named group"}
-    return {"status": "UNRESOLVED",
-            "reason": "no HIMBO preset or group in the source mods"} if not chosen or not wanted_groups else mk(
+            named)]): return st_r("NOT_APPLICABLE", "HIMBO ships no KSA or named group")
+    return st_r("UNRESOLVED", "no HIMBO preset or group in the source mods") if not chosen or not wanted_groups else mk(
                     'status preset groups source source_mods', "OK", chosen, wanted_groups, source, discovered)
 def run_himbo(ctx, body, himbo, *, run_bodyslide, runner=None):
     if ndict(himbo) or ng(himbo, "enabled"): return {"status": "DISABLED"}
     picked = resolve_himbo(ctx, body, himbo)
     if vne(picked, "status", "OK"): return {"status": "NOT_APPLICABLE" if veq(picked, "status", "NOT_APPLICABLE") else "UNVERIFIED", "reason": picked["reason"]}
-    chosen = {k: picked[k] for k in _QT1}
+    chosen = pick_k(picked, _QT1)
     cfg = {**body, **chosen, "source_mods": picked["source_mods"], "merge_missing": True, "receipt": himbo.get("receipt", ".modops-bodyslide-additions-himbo.json")}
     try: res = run_bodyslide(ctx, cfg, execute=True, publish=True, runner=runner)
     except ValueError as exc: return _unverified(str(exc))

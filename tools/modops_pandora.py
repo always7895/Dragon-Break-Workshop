@@ -1,6 +1,4 @@
 from modops_stability import _try
-import configparser, os, shutil
-from pathlib import Path
 from modops_shared import use_shared
 use_shared(globals(), 'pandora_c')
 PANDORA_BASE_PREFIX = "pandora behaviour engine"
@@ -91,7 +89,7 @@ def prepare_active_mods(output, mods_dir, enabled_mods, plugins, spec, dry=False
     changed = (rows := merge_active_mods(existing, chosen,
         set(off) | {cf(r["code"]) for r in existing if og(r, "code")} - set(patches) - ENGINE_CODES)) != existing
     if changed and not dry: write_json((output / ACTIVE_FILE), rows, indent=2, sort_keys=False)
-    return mk('active chosen changed patches', act := active_set(rows), chosen, changed, {c: patches[c] for c in act if c in patches})
+    return mk('active chosen changed patches', act := active_set(rows), chosen, changed, pick_in(patches, act))
 _GRAPH_BLOB_MEMO = StatMemo(32, copy_on_return=False)
 def verify_output(output, plan, spec):
     spec = spec or {}
@@ -105,7 +103,7 @@ def verify_output(output, plan, spec):
         now = set(active_set(saved))
         missing.extend(f"{c}: not active in ActiveMods.json after the run" for c in plan["active"] if c not in now)
     blobs = {}
-    def blob(p): return blobs[p] if p in blobs else blobs.setdefault(p, _GRAPH_BLOB_MEMO.get_or_compute(p, rbytes))
+    def blob(p): return (blobs[p] if p in blobs else blobs.setdefault(p, _GRAPH_BLOB_MEMO.get_or_compute(p, rbytes)))
     for code in plan["active"]:
         if not (rule := rules.get(code)): continue
         missing.extend('{}: graph {} absent from output'.format(code, g) for g in gl(rule, "graphs") if cf(g) not in graphs)
@@ -139,6 +137,6 @@ def put_originals_back(mods_dir, output, store):
             _copy_atomic(live, output.joinpath(*parts))
             _copy_atomic(kept, live)
             ap_d(moved, 'mod path generated_sha256 restored_sha256', mod, "/".join(parts), now, want)
-        if isd(store): shutil.rmtree(store, onerror=lambda fn, target, _e: (os.chmod(target, 0o700), fn(target)))
+        if isd(store): shutil.rmtree(store, onerror=lambda fn, target, _e: (_chmod(target, 0o700), fn(target)))
     except OSError as exc: raise PandoraInPlaceError(f"restore impossible: {exc}") from exc
     return moved

@@ -1,19 +1,8 @@
-import argparse, base64, concurrent.futures, contextlib, ctypes, datetime as dt, functools, http.client, io, ipaddress, json, os, re, shutil, socket, sqlite3, stat, subprocess, sys, tempfile, threading, time, urllib.parse
-from pathlib import Path
+import base64, concurrent.futures, ctypes, datetime as dt, http.client, ipaddress, socket, sqlite3, urllib.parse
 from modops_hostlock import ModelGuardError, NoRedirect, handoff_gpu_to_skyrim, skyrim_live, vram_floor_ok  # re-exported here
 from modops_shared import use_shared
 use_shared(globals(), 'models_rx')
-from ctypes import byref as _byref, sizeof as _csz
-from re import search as _rsearch
-from contextlib import suppress as _sup
-from json import dumps as _jd, loads as _jl
 from modops_win32 import apis as _apis, dll as wdll, struct_t as _st
-from ctypes import get_last_error as _gle
-from datetime import date as _date_cls
-from subprocess import PIPE as _PIPE, SubprocessError as _SubErr
-from tempfile import TemporaryDirectory as _TempDir
-from threading import Lock as _Lock
-from os import environ as _env
 NO_WINDOW = gaf(subprocess, "CREATE_NO_WINDOW")
 ROOT = REPO_ROOT
 LOCAL_SETTINGS = ROOT / 'config/local-settings.json'
@@ -60,7 +49,7 @@ def _find_installed(name):
 def _shared_folders(*_roots_and_minute):  # the same for every program; newest version of an editor extension first
     out = []
     for root, _, rest in (spec.partition("/") for spec in _CLI_FOLDERS if "{0}" not in spec):
-        with _sup(OSError): out += sorted(map(str, Path(base).glob(rest)), reverse=True) if (base := env(root)) else []
+        with _sup(OSError): out += srev(map(str, Path(base).glob(rest))) if (base := env(root)) else []
     return out
 def _direct_executable(name):
     if not (found := _find(name)): return
@@ -73,7 +62,7 @@ def _unwrap(path):  # an npm-style .cmd gives its .exe, or node and its script
             if extcf(target) == ".exe": return str(target)
             if (node := _find("node")) and cf_end(node, ".exe"): return node, str(target)
     return
-def _exe_id(exe): return "{0.st_size}-{0.st_mtime_ns}".format(os.stat(exe[-1] if isinstance(exe, tuple) else exe))
+def _exe_id(exe): return "{0.st_size}-{0.st_mtime_ns}".format(os.stat(exe[-1] if is_tup(exe) else exe))
 def _resolve_cli_executable(backend, executable, config=None):
     if (found := _direct_executable(executable)): return found
     if ndict((overrides := og(config, "executables"))): return
@@ -85,12 +74,12 @@ def _resolve_cli_executable(backend, executable, config=None):
 def _fail(status, backend, reason, *, job=None, model=None): return mk('ok status backend job model error answer', False, status, backend, job, model,
         str(reason)[:240], None)
 def _ok(backend, answer, *, job, model, elapsed): return mk('ok status backend job model answer seconds error', True, "OK", backend, job, model, answer,
-        round(elapsed, 3), None)
+        r3(elapsed), None)
 def _log(profile, record):
     if profile is None: return
     with _sup(Exception):
         path = Path(profile, "modops-models.jsonl")
-        safe = {k: record.get(k) for k in _QT33}
+        safe = pick_g(record, _QT33)
         for f in _QT32: safe[f] = scrub_text(safe[f] or "")[:180]
         safe["time_utc"] = dt.datetime.now(dt.timezone.utc).isoformat()
         mkdirp(path)
@@ -124,7 +113,7 @@ def _note_lack(rows, translators):
                 "reason", "QUOTA_EXHAUSTED")}
         if lack != gd(state, "lack"): _state(lambda d: d.update(lack=lack))
 def lacking():
-    with contextlib.suppress(OSError, ModelGuardError, AttributeError): return [(g2(HARNESSES, n.removeprefix("harness:"), "zh", n), why) for n,
+    with _sup(OSError, ModelGuardError, AttributeError): return [(g2(HARNESSES, n.removeprefix("harness:"), "zh", n), why) for n,
             why in gd(_state(), "lack").items()]
     return []
 def paid_today():
@@ -146,7 +135,7 @@ def _sign_in(name, exe):
         known, said, until = sub2(_state(), "signed", name)
         if known == me: old = said
         if old and max(time.time(), _login_time(name) + 3600) < until: return old
-    out = _process([*(exe if isinstance(exe, tuple) else (exe,)), *spec["status"]], timeout=MAX_TIMEOUT, directory=_safe_prompt_root(context_disabled=True))
+    out = _process([*(exe if is_tup(exe) else (exe,)), *spec["status"]], timeout=MAX_TIMEOUT, directory=_safe_prompt_root(context_disabled=True))
     text = dec_r(out["stdout"] + out["stderr"]).casefold()
     said = next((k for k in _QT31 if _rsearch(spec[k], text)), "")
     if said in _QT30: _state(lambda d: upd_d(d, "signed", {name: [me, said, time.time() + 3600]}))
@@ -214,7 +203,11 @@ def _process(argv, *, prompt="", timeout=30, directory=None, environment=None, e
             proc = subprocess.Popen(args, shell=False, cwd=folder, env=_safe_environment(environment), stdin=_PIPE, stdout=_PIPE, stderr=_PIPE, start_new_session=(not_nt()), creationflags=((subprocess.CREATE_NEW_PROCESS_GROUP | NO_WINDOW) if is_nt() else 0))
             try:
                 job = _WindowsKillJob(proc)
-                lock, output, errors, total, overflow = _Lock(), bytearray(), bytearray(), [0], threading.Event()
+                lock = _Lock()
+                output = bytearray()
+                errors = bytearray()
+                total = [0]
+                overflow = threading.Event()
                 def capture(stream, sink):
                     with _sup(OSError, ValueError):
                         while not overflow.is_set() and (chunk := stream.read(16384)):
@@ -260,7 +253,7 @@ def _process(argv, *, prompt="", timeout=30, directory=None, environment=None, e
                     time.sleep(0.1)
     except Exception as exc: return mk('status reason code stdout stderr', "UNAVAILABLE", ename(exc), None, b"", b"")
 def _parse_json(text):
-    if isinstance(text, bytes): text = text.decode("utf-8-sig", errors="strict")
+    if is_by(text): text = text.decode("utf-8-sig", errors="strict")
     ban(not text.strip() or lgt(text, MAX_OUTPUT), "empty or oversized model output")
     return _jl(text)
 def _omp_events(stdout):
@@ -301,10 +294,14 @@ def _omp_profile_agent(home=None): return Path.home() if home is None else Path(
 def _yaml_unsafe(): return ModelGuardError("UNSAFE_TOOLS", "LOCAL_PROVIDER_YAML_UNSAFE")
 def _local_provider_seed(source=None):
     source = Path.home() / '.omp/agent/models.yml' if source is None else Path(source)
-    try: lines = source.read_text("utf-8-sig").splitlines()
+    try: lines = rtext_s(source).splitlines()
     except OSError: return "providers:\n  {}\n"
     yaml_subset_guard(lines)
-    valid, blocks, active, collected, in_prov = _omp_provider_urls(source), [], None, [], False
+    valid = _omp_provider_urls(source)
+    blocks = []
+    active = None
+    collected = []
+    in_prov = False
     for line in lines:
         if not line.strip() or line.lstrip().startswith("#"): continue
         if "\t" in line or "\r" in line: raise _yaml_unsafe()
@@ -319,7 +316,7 @@ def _local_provider_seed(source=None):
             if active and collected: blocks.extend(collected)
             name = stripped[:-1] if stripped.endswith(":") else ""
             active = name if name.endswith("-local") and name in valid else None
-            collected = [f"  {name}:"] if active else []
+            collected = ['  %s:' % name] if active else []
         elif in_prov and active:
             if depth < 4 or any_in(_QT27, stripped): raise _yaml_unsafe()
             if ":" in (row := stripped[2:] if stripped.startswith("- ") else stripped):
@@ -342,7 +339,7 @@ def _ensure_omp_profile(ext=False):
     models = agent / "models.yml"
     mcp = agent / "mcp.json"
     if models.exists():
-        if models.read_text("utf-8-sig") != _local_provider_seed(models): raise ModelGuardError("UNSAFE_TOOLS", "ISOLATED_MODELS_NOT_LOCAL_ONLY")
+        if rtext_s(models) != _local_provider_seed(models): raise ModelGuardError("UNSAFE_TOOLS", "ISOLATED_MODELS_NOT_LOCAL_ONLY")
     else: wtext(models, _local_provider_seed())
     if nexi(mcp): wtext(mcp, '{"mcpServers":{}}\n')
     elif not ext and read_json_or(mcp) != {"mcpServers": {}}: raise ModelGuardError("UNSAFE_TOOLS", "ISOLATED_MCP_NOT_EMPTY")
@@ -476,9 +473,9 @@ def _cleanup_empty_claude_project(cwd, home=None):
 def _lenient_json(text):
     try: return _parse_json(text)
     except ValueError:
-        body = re.sub(r"\A\s*(?:<think>)?.*?</think>\s*", "", text.decode("utf-8-sig") if isinstance(text, bytes) else text, count=1, flags=re.S | re.I).strip()
+        body = _rsub(r"\A\s*(?:<think>)?.*?</think>\s*", "", dec_s(text) if is_by(text) else text, count=1, flags=re.S | _RI).strip()
         fence = _QR112.fullmatch(body)
-        return _parse_json(fence.group(1) if fence else body)
+        return _parse_json(fence[1] if fence else body)
 def _parse_answer(stdout, backend, *, mode="json"):
     raw = stdout.decode("utf-8-sig", errors="strict").strip()
     if mode == "text":
@@ -649,7 +646,7 @@ def call_provider(entry, prompt, *, model=None, image_bytes=None, mime=None, tim
     if ng(entry, "cpu_only"): _gpu_guard({})
     if not (chosen := model or (gor(entry, "models", [""]))[0]): raise ModelGuardError("UNAVAILABLE", "LOCAL_MODEL_NOT_SELECTED")
     clean = _bounded(prompt)
-    b64 = base64.b64encode(image_bytes).decode("ascii") if image_bytes is not None else None
+    b64 = dec_a(base64.b64encode(image_bytes)) if image_bytes is not None else None
     if geq(entry, "protocol", "ollama"):  # its default context cuts a long prompt without a word
         url = base + "/api/chat"
         extra = {"format": "json", "options": {"num_ctx": 16384, "temperature": 0}}
@@ -688,7 +685,7 @@ def _probe_ports(ports, probe):
         if check:
             with concurrent.futures.ThreadPoolExecutor(len(check)) as pool:
                 out.update(zip((p for p, _ in check), pool.map(lambda it: _tcp_connectable("127.0.0.1", it[1]), check)))
-        return {p: out[p] for p in ports}
+        return pick_k(out, ports)
     with concurrent.futures.ThreadPoolExecutor(len(ports) or 1) as pool:
         return dict(zip(ports, pool.map(lambda p: bool(probe(p)), ports)))
 def _port(url):
@@ -720,8 +717,8 @@ def _catalog_models(path="omp", *, deadline=12, ext=False):
 def _omp_provider_urls(path=None):
     path = Path(path) if path is not None else Path.home() / ".omp/agent/models.yml"
     result = {}
-    try: content = path.read_text("utf-8-sig").splitlines()
-    except (OSError, UnicodeError, ValueError): return result
+    try: content = rtext_s(path).splitlines()
+    except _E_OUV: return result
     inside = False
     provider = None
     for line in content:
@@ -817,7 +814,7 @@ def _opencode_models(exe):
     with _sup(OSError, ModelGuardError, TypeError, ValueError, KeyError, AttributeError):
         known, rows, until = _state()["opencode"]
         if known == me and time.time() < until: return rows
-    out = _process([*(exe if isinstance(exe, tuple) else (exe,)), *sub2(HARNESSES, "opencode", "models")], timeout=MAX_TIMEOUT,
+    out = _process([*(exe if is_tup(exe) else (exe,)), *sub2(HARNESSES, "opencode", "models")], timeout=MAX_TIMEOUT,
             directory=_safe_prompt_root(context_disabled=True))
     rows = []
     for mid, doc in _QR124.findall(dec_r(out["stdout"])):
@@ -890,13 +887,13 @@ def _detect_impl(*, settings=None, include_models=True, model_catalog=None, port
     config = _settings(settings)
     ask = include_models and not light
     probe = port_probe or _port_open
-    raw = model_catalog if model_catalog is not None else _catalog_models(ext=_ext(config)) if ask else []
+    raw = (model_catalog if model_catalog is not None else _catalog_models(ext=_ext(config)) if ask else [])
     s1 = _s1_nodes() + _systemone_extra(settings)
     engines = {p: row for p, *row in LOCAL_ENGINES}
     for port, row in _env_engines().items(): engines.setdefault(port, row)
     if ask and not port_probe:
         with _sup(OSError, ValueError, _SubErr):
-            for port, kind in _own_port_engines().items(): engines.setdefault(port, [kind, "openai", f"http://127.0.0.1:{port}/v1"])
+            for port, kind in _own_port_engines().items(): engines.setdefault(port, [kind, "openai", 'http://127.0.0.1:%s/v1' % port])
     probed = _probe_ports([*engines, *(_port(u) for _, u, _ in s1)], probe)
     items = _entry_list(config, "providers", "id")
     taken = {i.get("id") for i in items}
@@ -910,7 +907,7 @@ def _detect_impl(*, settings=None, include_models=True, model_catalog=None, port
     providers = _provider_entries({**config, "providers": items})
     def url(r): return urlsplit(sub2(r, "provider_config", "base_url"))
     up = _probe_ports([*map(url, live := by_veq(providers, "status", "AVAILABLE"))],
-            lambda u: probed[u.port] if u.port in probed else port_probe(u.port) if port_probe else _port_open(u.port, host=u.hostname))
+            lambda u: (probed[u.port] if u.port in probed else port_probe(u.port) if port_probe else _port_open(u.port, host=u.hostname)))
     for r in (r for r in live if nv(up, url(r))): r.update(status="UNAVAILABLE", reason="LOCAL_PORT_CLOSED")
     _LIVE_ENGINES.clear()
     _LIVE_ENGINES.update({r["name"][9:]: (sub2(r, "provider_config", "base_url") + ("/v1" if veq(r["provider_config"], "protocol", "ollama") else ""),
@@ -933,7 +930,7 @@ def _detect_impl(*, settings=None, include_models=True, model_catalog=None, port
             try:
                 h = _http_json(url + "/health", timeout=HEALTH_TIMEOUT)
                 ready = is_dict(h) and (geq(h, "status", "ready") and geq(h, "device", "cpu") and geq(h, "model",
-                        mid) if name == "systemone" else gin(h, "status", ("ok", "ready")) and h.get("device", "cpu") == "cpu")
+                        mid) if name == "systemone" else gin(h, "status", _QT4045) and h.get("device", "cpu") == "cpu")
                 if ready and not mid and _SAFE_SELECTOR.fullmatch(m := gs_o(h, "model")): mid = m
                 st, why = _QT128 if ready else _QT129
             except _E_OV: why = "HEALTH_QUERY_FAILED"
@@ -995,7 +992,7 @@ def _job_order(config, rows=()):
     for job in MODEL_JOBS:
         rows_ = [(0, i) for i in own[job]] if gt_l(own, job) else [(_RANK["paid"] if geq(billing, i if is_text(i) else i["backend"], "paid") else 0,
             i) for i in DEFAULT_ORDERS[job]] + (vis_more if job == "vision" else more)
-        order = [{"backend": i} if is_text(i) else {k: i[k] for k in _QT991 if k in i} for _,
+        order = [{"backend": i} if is_text(i) else pick_in(i, _QT991) for _,
                 i in sk(rows_, ig(0)) if is_text(i) or is_dict(i) and gt_s(i, "backend")]
         out[job] = sk(order, lambda i: (veq(i, "backend", "none"), vne(i, "backend", config.get("first"))))
     return out
@@ -1020,11 +1017,11 @@ def _resolve_backend(job, listing, backend=None, model=None, thinking=None):
         if backend: return name, chosen, thinking, (st, reason)
     return backend or "", model or "", thinking, _QT133
 def run(job, prompt, *, backend=None, model=None, thinking=None, settings=None, profile_dir=None, timeout=40, listing=None, runner=None, http_post=_http_json):
-    real, runner = runner is None, runner or _process  # an injected runner reaches no service: it spends nothing and teaches nothing
+    real = runner is None
+    runner = runner or _process  # an injected runner reaches no service: it spends nothing and teaches nothing
     start = time.perf_counter()
     target = backend or ""
-    digest = ""
-    clean = ""
+    digest = clean = ""
     def done(ans, mid): return _ok(target, ans, job=job, model=mid, elapsed=time.perf_counter() - start)
     def fail(status, why): return _fail(status, target, why, job=job, model=model)
     try:
@@ -1055,8 +1052,7 @@ def run(job, prompt, *, backend=None, model=None, thinking=None, settings=None, 
                 result = done(choice, data.get("model"))
         else:
             timeout = max(1, min(MAX_TIMEOUT, float(timeout)))
-            omp_provider = None
-            hcfg = None
+            omp_provider = hcfg = None
             spec = {}
             env = None
             if target == "agy" and not _agy_verified(profile_dir, config=config): raise ModelGuardError("UNSAFE_TOOLS", "AGY_CANARY_NOT_VERIFIED")
@@ -1073,7 +1069,7 @@ def run(job, prompt, *, backend=None, model=None, thinking=None, settings=None, 
                 check_claude_memory=target == "claude-cli"), ignore_cleanup_errors=True) as workdir:
                 ppath = Path(workdir, "prompt.txt")
                 wtext(ppath, _SYSTEM_PROMPT + "\n\n" + clean)
-                ptext = ppath.read_text("utf-8")
+                ptext = rtext(ppath)
                 input_text = ""
                 if target == "claude-cli":
                     args = ["claude", "-p", "--model=" + (model or "opus"), "--output-format", "json", "--tools", "", "--allowedTools", "", "--permission-mode", "plan", "--no-session-persistence", *_claude_lock(config)]
@@ -1111,11 +1107,10 @@ def run(job, prompt, *, backend=None, model=None, thinking=None, settings=None, 
                 elif target == "codex-cli": args, input_text = ["codex", *_CODEX_LOCK, *(("--model", model) if model else ()), "-"], ptext
                 else: raise ValueError("unsupported model backend")
                 args = _open_args(args, config)
-                exe = _resolve_cli_executable(target, args[0], config)
-                if exe is None: out = st_r("UNAVAILABLE", "NO_DIRECT_SAFE_EXECUTABLE")
+                if (exe := _resolve_cli_executable(target, args[0], config)) is None: out = st_r("UNAVAILABLE", "NO_DIRECT_SAFE_EXECUTABLE")
                 else:
                     if _is_pi(args[0], exe): _pi_isolate(args, workdir, config, target, model)
-                    args[0:1] = list(exe) if isinstance(exe, tuple) else [exe]  # a pi wrapper runs as node + pi-launcher.js
+                    args[0:1] = list(exe) if is_tup(exe) else [exe]  # a pi wrapper runs as node + pi-launcher.js
                     out = runner(args, prompt=input_text, timeout=timeout, directory=workdir, environment=env)
                 sf = _claude_stdout_failure(out.get("stdout")) if target == "claude-cli" else None
                 if vne(out, "status", "OK") or sf:
@@ -1137,7 +1132,7 @@ def run(job, prompt, *, backend=None, model=None, thinking=None, settings=None, 
     except Exception as exc: result = fail("ERROR", ename(exc))
     if real and vin(result, "error", _REST_S) and not _resting(key := _rest_key(target, model)): _rest(key, result["error"])
     with _sup(Exception):
-        result["seconds"] = result.get("seconds", round(time.perf_counter() - start, 3))
+        result["seconds"] = (result["seconds"] if "seconds" in result else r3(time.perf_counter() - start))
         _log(profile_dir,
                 mk('job backend model prompt_sha256 prompt_size seconds ok status error', job, target, model, digest, len(enc_u(clean)),
                         result["seconds"], result["ok"], result["status"], result.get("error")))
@@ -1154,10 +1149,10 @@ def _drop_empty_model(argv):
 def _classify_limit_text(text):
     low = text.casefold()
     return "SIGNED_OUT" if any_in(_SIGNED_OUT_TOKENS, low) else "QUOTA_EXHAUSTED" if any_in(_QUOTA_TOKENS, low) else "RATE_LIMITED" if any_in(_RATE_TOKENS, low) else None
-def _stderr_failure(stderr): return _classify_limit_text(dec_r(stderr)) if isinstance(stderr, bytes) and stderr else None
+def _stderr_failure(stderr): return _classify_limit_text(dec_r(stderr)) if is_by(stderr) and stderr else None
 def _claude_stdout_failure(stdout):
     text = ""
-    with _sup(UnicodeError): text = stdout.decode("utf-8-sig") if isinstance(stdout, bytes) and lle(stdout, MAX_OUTPUT) else ""
+    with _sup(UnicodeError): text = dec_s(stdout) if is_by(stdout) and lle(stdout, MAX_OUTPUT) else ""
     for i, chunk in enumerate((text, *text.splitlines())):  # one document, else JSONL result events
         with _sup(ValueError):
             if is_dict(ev := _jl(chunk)) and gis(ev, "is_error") and (i == 0 or geq(ev, "type", "result")):
@@ -1201,20 +1196,20 @@ def _parse_dynamic_launcher(path):
     if not _no_link_chain(path): return
     try:
         if not stat.S_ISREG(path.lstat().st_mode): return
-        with path.open("rb") as h: head = h.read(4096).decode("utf-8-sig", "replace")
+        with path.open("rb") as h: head = dec_sr(h.read(4096))
     except OSError: return
     code = jn((ln for ln in head.splitlines() if nsw(ln.lstrip(), "#")))
-    if not (pm := _PORT_PARAM_RX.search(code)) or not 1024 <= (port := int(pm.group(1))) <= 65535: return
+    if not (pm := _PORT_PARAM_RX.search(code)) or not 1024 <= (port := int(pm[1])) <= 65535: return
     slug = _QR138.sub("-", path.stem.removeprefix("Start-").casefold()).strip("-")
     if not slug or slug in _BUILTIN_LAUNCHER_IDS: return
     role_m = _ROLE_HDR_RX.search(head)
     vis_m = _VIS_HDR_RX.search(head)
-    cpu = (cfin(role_m.group(1), _QT2)) if role_m else slug.endswith("-cpu")
+    cpu = (cfin(role_m[1], _QT2)) if role_m else slug.endswith("-cpu")
     vis_slug = rx_b(_QR139, slug)
-    role = role_m.group(1).casefold() if role_m else (("vision_decision" if vis_slug else "decision") if cpu else "executor")
-    vis = True if role == "vision_decision" else ((cfeq(vis_m.group(1), "true")) if vis_m else vis_slug)
+    role = role_m[1].casefold() if role_m else (("vision_decision" if vis_slug else "decision") if cpu else "executor")
+    vis = True if role == "vision_decision" else ((cfeq(vis_m[1], "true")) if vis_m else vis_slug)
     proto = "systemone" if cpu else "openai"
-    mid = (mm_ := _MODEL_ID_RX.search(head)) and _SAFE_SELECTOR.fullmatch(mm_.group(1)) and mm_.group(1) or slug
+    mid = (mm_ := _MODEL_ID_RX.search(head)) and _SAFE_SELECTOR.fullmatch(mm_[1]) and mm_[1] or slug
     return mk('id role model url port protocol cpu_only supports_vision script',
         slug, role, mid, (f"http://127.0.0.1:{port}" + ("" if proto == "systemone" else "/v1")), port, proto, cpu, vis, str(path),
     )
@@ -1282,8 +1277,7 @@ def _entry_list(block, key, id_key):
 def set_first(settings_path, name):
     path = Path(settings_path) if settings_path else LOCAL_SETTINGS
     data = read_json(path) if isf(path) else {}
-    ban(ndict(data) or ndict(data.setdefault("models",
-        {})), "settings file must hold a JSON object with an object 'models' section")
+    ban(ndict(data) or ndict(sdd(data, "models")), "settings file must hold a JSON object with an object 'models' section")
     names = plk(detect(settings=settings_path, light=True)["backends"], "name")
     ban(name != "auto" and name not in names, "use one of: auto, " + jc(names))
     data["models"].pop("first", None)
@@ -1321,7 +1315,7 @@ def overview(settings=None, *, test=False):
             r["name"])) for t in texts[r["reason"]])))} for r in rows.values() if vne(r, "status", "AVAILABLE") and vin(r, "reason", texts) and vne(r,
                     "name", "harness:claude-local")]
     used = paid_today()
-    here = sum(veq(r, "kind", "local") for r in ready)
+    here = cnt_veq(ready, "kind", "local")
     problems += [{"name": n, "zh": sub2(texts, n, 0), "fix": sub2(texts, n, 1)} for n,
             on in (("PAID_CALL_LIMIT", used >= max(1, _paid_limit(config))), ("NONE", not ready)) if on]
     names = plk_veq(ready, "zh", "kind", "harness") + [f"本機 {here} 個"] * bool(here)

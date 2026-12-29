@@ -1,10 +1,6 @@
-import re
-from collections import Counter, defaultdict
-from pathlib import Path
 import modops_owner_terms as owner_terms, modops_translate as tr
 from modops_shared import use_shared
 use_shared(globals(), 'closure_c')
-from re import fullmatch as _rfull
 from modops_translate import _GLOSSARY_HIDDEN as _tra__GLOSSARY_HIDDEN, _KANA as _tra__KANA
 _CL = qa_table("closure")
 MAINLAND_EXTRA = vt(_CL, "mainland_extra")
@@ -16,7 +12,7 @@ _DAEDRA = vt(_CL, "daedra")
 ALT_FORMS = {k: (_AEDRA if v == "__AEDRA__" else _DAEDRA if v == "__DAEDRA__" else tuple(v)) for k, v in vit(_CL, "alt_forms")}
 def glossary_table_terms(path):
     terms = {}
-    try: text = Path(path).read_text("utf-8-sig")
+    try: text = rtext_s(Path(path))
     except OSError: return terms
     for line in text.splitlines():
         if (m := _TABLE_ROW.match(line)):
@@ -26,7 +22,7 @@ def glossary_table_terms(path):
     return terms
 def _surface_form(text, surf): return tr.taiwan_unify(text, surface=surf, include_owner=False) if surf == "vmad" else text
 def _mask_hidden(text): return _tra__GLOSSARY_HIDDEN.sub(lambda m: " " * len(m.group()), text)
-def _occurrences(term, text, flags=0): return re.finditer(r"(?<![A-Za-z0-9-])" + re.escape(term) + r"(?![A-Za-z0-9-])", text, flags)
+def _occurrences(term, text, flags=0): return re.finditer(r"(?<![A-Za-z0-9-])" + _resc(term) + r"(?![A-Za-z0-9-])", text, flags)
 def _inside_longer(start, end, spans): return any(vle(o, 0, start) and end <= o[1] and o[1] - o[0] > end - start for o in spans)
 class Rules:
     def __init__(self, *, official_cache=None, overrides_path=None, glossary_md=None):
@@ -39,8 +35,7 @@ class Rules:
             if ndict(vs): return vs
             out = {}
             for v, n in vs.items():
-                u = tr.taiwan_unify(owner_terms.apply(en, v, self.owner), include_owner=False)
-                inc(out, u, n)
+                inc(out, tr.taiwan_unify(owner_terms.apply(en, v, self.owner), include_owner=False), n)
             return out
         overrides = unify(owner_terms.apply_table(mt._overrides(overrides_path), self.owner))
         official = {}
@@ -122,7 +117,7 @@ class Rules:
         folded = cfs(_WORDS.findall(visible))
         folded |= {w[:-2] for w in folded if w.endswith("'s") and lgt(w, 3)}
         found = [(m.start(), m.end(), term) for word in folded for term in gt(self._by_word, word) for m in _occurrences(term, visible,
-            re.I if " " in term else 0) if all(w[0].isupper() or w in _QT301 for w in m.group().split()) or not term[0].isupper()]
+            _RI if " " in term else 0) if all(w[0].isupper() or w in _QT301 for w in m.group().split()) or not term[0].isupper()]
         for start, end, term in suniq(found):
             if _inside_longer(start, end, found): continue
             forms = {_surface_form(f, surf) for f in self.terms[term]}

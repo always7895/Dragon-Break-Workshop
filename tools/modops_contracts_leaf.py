@@ -24,9 +24,7 @@ def has_cyrillic(text): return isinstance(text, str) and CYRILLIC.search(TAG.sub
 def script_class(text, simplified_only=frozenset()):
     visible = TAG.sub(" ", text)
     if HANGUL.search(visible): return "KR"
-    if KANA.search(visible): return "JA"
-    if CYRILLIC.search(visible): return "RU"
-    return "CHS" if any(ch in simplified_only for ch in visible) else None
+    return "JA" if KANA.search(visible) else "RU" if CYRILLIC.search(visible) else "CHS" if any(ch in simplified_only for ch in visible) else None
 def leak_counts(strings, simplified_only=frozenset()):
     counts = dict.fromkeys(COUNT_KEYS.values(), 0)
     for s in strings:

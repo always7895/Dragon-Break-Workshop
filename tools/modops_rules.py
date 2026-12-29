@@ -1,13 +1,7 @@
-import contextlib, fnmatch, io, marshal, os, re, struct, threading, time
-from concurrent.futures import ThreadPoolExecutor, as_completed, wait as _wait_futures
-from pathlib import Path
+import marshal
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from modops_shared import use_shared
 use_shared(globals(), 'rules_c')
-from json import dumps as _jdumps
-from re import match as _rmatch
-from struct import error as _serr, unpack_from as _upf
-from contextlib import suppress as _sup
-from re import compile as _rc
 from modops_vfs_engine import BASE_PLUGINS, PLUGIN_EXTS, PluginError, bsa_inventory, iter_subrecords, ordered_mods, read_tes4
 ROOT = REPO_ROOT
 SCHEMA = "modops.tool-inputs.v2"
@@ -16,8 +10,12 @@ MARKS = "modops-tool-marks.json"
 TABLE = read_json(ROOT / 'config/tool-rules.json')
 RULES, TEXT, NEVER, RUNTIME, BLAMES_INPUTS = TABLE["tools"], vt(TABLE, "by_content"), *(_rc(TABLE[k]) for k in _QT100)
 _MO2_UI = re.compile(rb"^\[(?:Geometry|Widgets|recentDirectories|Servers|DialogChoices)\][^\n]*(?:\n(?!\[)[^\n]*)*\n?", re.M)  # window state and download statistics MO2 rewrites on every close
-_LOD_SWAP = _rc(rb"(?i)~(?:dyndolod|occlusion)\.es[mp]")
-_PARSED, _SUMS, _POOL, _DISK_LOADED, _DISK_DIRTY = {}, {}, ThreadPoolExecutor(12), set(), {}
+_LOD_SWAP = _QR4002
+_PARSED = {}
+_SUMS = {}
+_POOL = ThreadPoolExecutor(12)
+_DISK_LOADED = set()
+_DISK_DIRTY = {}
 _CACHE_SIG = sha256_json([SCHEMA, "v3-wrld-land", sorted({t for rule in RULES.values() for t in gt(rule, "types")})])[:12]
 def _disk_path(ctx): return m2(ctx, "modops", f"rules-parsed-{_CACHE_SIG}.marshal") if ga(ctx, "mo2") else None
 def _disk_load(ctx):
@@ -56,7 +54,7 @@ def _tree(root, overwrite):
                         ap(rows, name, e.path, st.st_size, st.st_mtime_ns, st.st_ino)
     return rows
 def _owned(owner, patterns): return any(fnmatch.fnmatchcase(owner.casefold(), p.casefold()) for p in patterns)
-@contextlib.contextmanager
+@_ctxmgr
 def shared_scan(ctx):
     if not (had := hasattr(ctx, "_scan_trees")): ctx._scan_trees = None
     try: yield ctx
@@ -86,8 +84,8 @@ def _wrld_sig(body, flags):
     import zlib
     try:
         if flags & 0x40000: body = zlib.decompress(body[4:])
-        return sha256_bytes(b"".join(sub + struct.pack("<I", len(val)) + bytes(val) for sub, val in iter_subrecords(body) if sub not in (b"MHDT", b"OFST")))
-    except (zlib.error, PluginError, _serr, ValueError): return sha256_bytes(body)
+        return sha256_bytes(b"".join(sub + _spk("<I", len(val)) + bytes(val) for sub, val in iter_subrecords(body) if sub not in _QT4059))
+    except (_zerr, PluginError, _serr, ValueError): return sha256_bytes(body)
 def _overrides(data, pos, end, names, *, want_land=False):
     found = set()
     land = set()
@@ -118,7 +116,7 @@ def _groups(path):
         while lgt(data, pos):
             tag, size, label = _upf("<4sI4s", data, pos)
             ban(tag != b"GRUP" or size < 24 or llt(data, pos + size), "not a top-level group")
-            sums[key] = gs(sums, key := label.decode("latin-1")) + sha256_bytes(memoryview(data)[pos + 24:pos + size])
+            sums[key] = gs(sums, key := dec_l(label)) + sha256_bytes(memoryview(data)[pos + 24:pos + size])
             if head["masters"] and key in _TYPES:
                 ov, land, ws = _overrides(data, pos + 24, pos + size, names, want_land=(key == "WRLD" and "LAND" in _TYPES))
                 over.setdefault(key, set()).update(ov)
@@ -129,13 +127,14 @@ def _groups(path):
     except _E_VS: return [sha256_bytes(data)], None, {}, {}
 def _sums(ctx, files, trees):
     if (store := m2(ctx, 'modops/tool-inputs/content.json')) not in _SUMS: _SUMS[store] = read_json_dict(store)
-    known, old = _SUMS[store], time.time_ns() - 60_000_000_000  # a younger file may change again in the same clock tick
+    known = _SUMS[store]
+    old = time.time_ns() - 60_000_000_000  # a younger file may change again in the same clock tick
     fresh = [f for f in files if (glist(known, f[0]))[:3] != [f[1], f[2], f[3]]]
     sums = dict(zip(plk(fresh, 0), _POOL.map(lambda f: hash_file(f[0]), fresh)))
     known.update(settled := {path: [size, mtime, ino, sums[path]] for path, size, mtime, ino in fresh if mtime <= old})
     if settled and not gaf(ctx, "dry"):
         alive = {row[1] for _, rows in trees for row in rows}
-        with contextlib.suppress(OSError): arb_p(store, _jdumps({p: v for p, v in known.items() if p in alive}).encode("utf-8", "surrogatepass"))
+        with _sup(OSError): arb_p(store, _jdumps({p: v for p, v in known.items() if p in alive}).encode("utf-8", "surrogatepass"))
     return [sums.get(f[0]) or sub2(known, f[0], 3) for f in files]
 def _archive_names(path):
     try: return jn(sorted(cfn(r) for r in bsa_inventory(path)))
@@ -146,9 +145,9 @@ def code_files(names):
     for name in todo:
         if name in seen or nisf(path := Path(ROOT, "tools", name + ".py")): continue
         seen[name] = hash_file(path)
-        text = path.read_text("utf-8")
+        text = rtext(path)
         todo += _QR104.findall(text) + [m for line in _QR105.findall(text) for m in _QR106.findall(line)]
-    return {f"~tools/{n}.py": seen[n] for n in sorted(seen)}
+    return {'~tools/%s.py' % n: seen[n] for n in sorted(seen)}
 def program(): return sha256_json(lmap(hash_file, sorted((ROOT / "tools").glob("*.py"))))
 def _ini_loaded_bsas(ctx, trees, active_stems):
     vals = {}
@@ -170,7 +169,7 @@ def _ini_loaded_bsas(ctx, trees, active_stems):
         if nisf(p): continue
         with _sup(OSError):
             sec = ""
-            for ln in p.read_bytes().decode("utf-8-sig", "replace").splitlines():
+            for ln in dec_sr(p.read_bytes()).splitlines():
                 s = ln.strip()
                 if not s or s.startswith(_QT109): continue
                 if s.startswith("[") and "]" in s: sec = scf(s[1:s.index("]")])
@@ -180,7 +179,7 @@ def _ini_loaded_bsas(ctx, trees, active_stems):
                         vals[kl] = [scf(x) for x in v.split(",") if x.strip()]
     return {a for items in vals.values() for a in items}, bool(vals)
 _LOOT_DLL_CACHE = {}
-_LOOT_DLL_RE = _rc(r"skse/plugins/([^/'\"\s)]+\.dll)", re.I)
+_LOOT_DLL_RE = _rc(r"skse/plugins/([^/'\"\s)]+\.dll)", _RI)
 def _loot_masterlist_dlls(ctx):
     if not (mo2 := ga(ctx, "mo2")): return
     if nisf((ml := Path(mo2, 'modops/loot-data/Skyrim Special Edition/masterlist.yaml'))): return
@@ -281,7 +280,7 @@ def damaged(folder, files, *, ctx=None):
     stop = threading.Event()
     def bad(rel):
         if stop.is_set(): return ""
-        try: bad_f = hash_file(root.joinpath(*str(rel).split("/"))) != cf(files[rel])
+        try: bad_f = hash_file(root.joinpath(*sp_s(str(rel)))) != cf(files[rel])
         except OSError: bad_f = True
         if bad_f:
             stop.set()

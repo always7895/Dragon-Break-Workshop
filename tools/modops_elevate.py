@@ -1,15 +1,7 @@
-from json import dumps as _json_dumps
-import base64, ctypes, hashlib, ntpath, os, re, shutil, subprocess, sys, tempfile, time, uuid
-from pathlib import Path
-from types import SimpleNamespace
+import base64, ctypes
 from modops_shared import use_shared
 use_shared(globals(), 'elevate_c')
 from modops_win32 import api as _api, apis as _apis, w
-from ctypes import byref as _byr, c_ulong as _culong, create_unicode_buffer as _cub, sizeof as _csz
-from json import loads as _jloads
-from os.path import dirname as _op_dir, isfile as _op_isf, join as _op_join, normcase as _op_nc, normpath as _op_np
-from os import environ as _env
-from sys import modules as _smods
 _EL = qa_table("elevate")
 ELEVATED_CHECKS = vt(_EL, "elevated_checks")
 ALLOWED_ACTIONS = frozenset(ELEVATED_CHECKS)
@@ -126,11 +118,11 @@ def _vol_fs(drive):
         return buf.value.upper() if _apis("kernel32", "GetVolumeInformationW:B S W D V V V W D")[0](root, None, 0, None, None, None, buf, 32) else None
     except _E_AO: return
 _FS_KEY = r"SYSTEM\CurrentControlSet\Control\FileSystem"
-def _rcpt(b): return Path(b.project_root, ".bootstrap", "elevation-receipt.json")
+def _rcpt(b): return Path(b.project_root, '.bootstrap/elevation-receipt.json')
 def _save_json(path, doc):
     p = Path(path)
     mkdirp(p)
-    (tmp := p.with_name('{}.{}.tmp'.format(p.name, os.getpid()))).write_text(_json_dumps(doc, indent=2, sort_keys=True), "utf-8")
+    (tmp := p.with_name('{}.{}.tmp'.format(p.name, _getpid()))).write_text(_json_dumps(doc, indent=2, sort_keys=True), "utf-8")
     os.replace(tmp, p)
 def _merge_rollback(prev_path, cur_path):
     prev = _read_json(Path(prev_path))
@@ -160,7 +152,7 @@ def dotnet_root_for(major, *portable, desktop=False, allow_system=True):
         exe0 = shutil.which("dotnet")
         pf0 = gor(_env, "ProgramFiles", r"C:\Program Files")
         w64 = gor(_env, "ProgramW6432", r"C:\Program Files")
-        pf_exe = Path(w64 if _is_x86_dotnet(pf0) else pf0, "dotnet", "dotnet.exe")
+        pf_exe = Path(w64 if _is_x86_dotnet(pf0) else pf0, 'dotnet/dotnet.exe')
         real_w = getattr(shutil.which, "__module__", "") == "shutil"
         pf_alt = _op_nc(pf0) != _op_nc(w64) and not _is_x86_dotnet(pf0)
         path_exes = [shutil.which("dotnet", path=d) for d in (gstr(_env, "PATH")).split(os.pathsep) if d] if real_w else []
@@ -168,13 +160,13 @@ def dotnet_root_for(major, *portable, desktop=False, allow_system=True):
         for exe in dict.fromkeys(lflt(None, (exe0, *path_exes, str(pf_exe) if use_pf else None))):
             try: raw = subprocess.run([exe, "--list-runtimes"], capture_output=True, timeout=30, creationflags=NO_WINDOW).stdout or b""
             except _E_OSUB: continue
-            if isinstance(raw, bytes):
+            if is_by(raw):
                 try: out = dec_u(raw)
                 except UnicodeDecodeError: out = raw.decode("mbcs" if is_nt() else "utf-8", "replace")
             else: out = raw
-            system += [Path(p).parents[1] for p in re.findall('(?m)^{} {} \\[(.+)\\]\\s*$'.format(re.escape(rt_name), rx), out) if not _is_x86_dotnet(p)]
+            system += [Path(p).parents[1] for p in re.findall('(?m)^{} {} \\[(.+)\\]\\s*$'.format(_resc(rt_name), rx), out) if not _is_x86_dotnet(p)]
             if system: break
-    local = (r for r in map(Path, portable) if (r / "dotnet.exe").is_file() and any(re.fullmatch(rx,
+    local = (r for r in map(Path, portable) if (r / "dotnet.exe").is_file() and any(_rfull(rx,
         p.name) for p in (Path(r, "shared", rt_name)).glob(f"{int(major)}.*")))
     return system[0] if system else nx(local)
 def dotnet10_root(*portable): return dotnet_root_for(10, *portable, desktop=False)
@@ -229,8 +221,7 @@ class NativeHost:
                 rv = vi(rm, 1) if lge(lines, 2) and (rm := _QR108.search(lines[1])) else 2
                 sys_d = (gor(_env, "SystemDrive", "C:")).upper()
                 return "COMPLIANT" if rv == 1 or (rv == 3 and drive != sys_d) else ("MISSING" if rv in _QT109 else _ok(vi(m, 1) == 1))
-        last = self._pending_receipt if self._pending_receipt is not None else _read_json(_rcpt(self.b))
-        step = gad(gad(as_dict(last), "actions"), "ntfs_8dot3")
+        step = gad(gad(as_dict((self._pending_receipt if self._pending_receipt is not None else _read_json(_rcpt(self.b)))), "actions"), "ntfs_8dot3")
         return "COMPLIANT" if geq(step, "detail", drive) and gin(step, "status", _QT4) else "MISSING"
 def _cache_excluded(root): return root if root and Path(root, "dbw-cache-index.json").is_file() else None  # B-3: = ps1 $CacheOk
 def exclusion_state(lines, roots, last_receipt):
@@ -290,11 +281,11 @@ def elevated_args(ps1, ps1_sha, task_path, task_sha, *, rollback=False):
     stub = STUB
     for key, value in (("@SRC@", ps_quote(ps1)), ("@SHA@", f"'{ps1_sha}'"), ("@TASK@", ps_quote(task_path)), ("@TASKSHA@", task_sha), ("@ROLLBACK@", "-Rollback" if rollback else "")):
         stub = stub.replace(key, value)
-    return f"{PS_FLAGS} -EncodedCommand {base64.b64encode(stub.encode('utf-16-le')).decode('ascii')}"
+    return f"{PS_FLAGS} -EncodedCommand {dec_a(base64.b64encode(stub.encode('utf-16-le')))}"
 def powershell_exe():
     buf = _cub(260)
     if not _apis("kernel32", "GetSystemDirectoryW:U W U")[0](buf, 260): raise ElevationError("SYSTEM_DIRECTORY_UNAVAILABLE")
-    return Path(buf.value, "WindowsPowerShell", "v1.0", "powershell.exe")
+    return Path(buf.value, 'WindowsPowerShell/v1.0/powershell.exe')
 def launch_elevated(ps1, task_path, task_sha, *, rollback=False): return _shell_execute(powershell_exe(), elevated_args(ps1, _sha256(ps1), task_path, task_sha, rollback=rollback))
 def _clean(val):
     raw = str(val).replace("/", "\\")  # mixed-slash prefixes are UNC too: refuse before resolve() can probe SMB
@@ -390,7 +381,7 @@ def run(bootstrap, *, host=None, launcher=None):
     mkdirs(run_dir)
     for name, body in (("task.json", data), ("result.json", b""), ("rollback.json", b"")): (run_dir / name).write_bytes(body)
     mkdirs(vp(task, "dump_folder"))
-    code = (launcher or launch_elevated)(PS1, run_dir / "task.json", sha := hashlib.sha256(data).hexdigest())
+    code = (launcher or launch_elevated)(PS1, run_dir / "task.json", sha := _h256(data).hexdigest())
     res = _read_json(run_dir / "result.json") or {}
     res = res if (res.get("schema"), res.get("run_id")) == (RESULT_SCHEMA, task["run_id"]) else {}
     steps = gmap(res, "steps")
@@ -424,7 +415,7 @@ def main(argv=None):
     a = sys.argv[1:] if argv is None else list(argv)
     if not a or vnin(a, 0, _QT0): return print("usage: --check-only|--apply [project]") or 2
     proj = vp(a, 1) if lgt(a, 1) else REPO_ROOT
-    s = _jloads((proj / 'config/local-settings.json').read_text("utf-8"))
+    s = _jloads(rtext(proj / 'config/local-settings.json'))
     b = SimpleNamespace(project_root=str(proj), game_root=s.get("game_root"), mo2_root=s.get("mo2_root"), cache_root=s.get("download_cache_dir"), backup_dir=s.get("backup_dir"), installers={})
     print(_json_dumps(mk('state plan uac_prompts warning', state := probe(b), plan := plan_actions(state), prompt_count(plan), pagefile_warning(state)),
             indent=2))

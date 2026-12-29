@@ -1,4 +1,3 @@
-import time
 from modops_worldqa import _adjust_camera_pitch,_qa_step_guard,qa_input_ready
 from modops_shared import use_shared
 use_shared(globals())
@@ -15,13 +14,13 @@ def run_extra(sender,native,capture, *,health_check,window_state,clock=time.mono
   checked()
   reply=native.request(command,guard=sender.guard)
   for retry in range(4 if command!='state' else 0):
-   if ndict(reply)or gis(reply, 'ok') or reply.get('in_combat')is not True:break
+   if ndict(reply)or gis(reply, 'ok') or gnis(reply, 'in_combat'):break
    native.request('combat_quiet',guard=sender.guard)
    if retry:
     checked()
     sleep(0.4)
    reply=native.request(command,guard=sender.guard)
-  if ndict(reply)or reply.get('ok')is not True or reply.get('ready')is not True:raise RuntimeError('NATIVE_STATE_UNVERIFIED')
+  if ndict(reply)or gnis(reply, 'ok') or gnis(reply, 'ready'):raise RuntimeError('NATIVE_STATE_UNVERIFIED')
   return reply
  def view(name):
   checked()
@@ -36,17 +35,17 @@ def run_extra(sender,native,capture, *,health_check,window_state,clock=time.mono
  def bow():
   beginning=state()
   target=beginning.get('pitch')
-  equipped=await_native('bow', ('bow_right','arrow_current'))
-  if equipped.get('bow_right')is not True or equipped.get('arrow_current')is not True:return verdict(False,'','NATIVE_BOW_EQUIPMENT_UNVERIFIED')
+  equipped=await_native('bow', _QT4007)
+  if gnis(equipped, 'bow_right') or gnis(equipped, 'arrow_current'):return verdict(False,'','NATIVE_BOW_EQUIPMENT_UNVERIFIED')
   if gfl(beginning, 'weapon_drawn'):
-   outage=state().get('ready_weapon_input_enabled')is not True
+   outage=gnis(state(), 'ready_weapon_input_enabled')
    if outage and await_native('state', ('ready_weapon_input_enabled',),timeout_s=16.0).get('ready_weapon_input_enabled')is not True:return verdict(False,'','BOW_READY_WEAPON_PERMISSION_UNVERIFIED')
    if outage:sleep(1.2)
    for _ in range(3 if outage else 1):
     sender.key('R')
     if gis(await_native('state', ('weapon_drawn',)), 'weapon_drawn'):break
    else:return verdict(False,'','BOW_NOT_DRAWN')
-  elif await_native('state', ('weapon_drawn',)).get('weapon_drawn')is not True:return verdict(False,'','BOW_NOT_DRAWN')
+  elif gnis(await_native('state', ('weapon_drawn',)), 'weapon_drawn'):return verdict(False,'','BOW_NOT_DRAWN')
   for _ in range(5):
    cur=state()
    if gok(cur, 'pitch') and gfl(cur, 'aim_actor') and(gis(cur, 'aim_known')):break
@@ -65,19 +64,19 @@ def run_extra(sender,native,capture, *,health_check,window_state,clock=time.mono
     watch(qa_input_ready,20,0.15)  # a press right after the draw cancels the nock
     fired=shots(observations[-1])
     sender.button('left',1400,during=lambda:watch(lambda reading:(gnum(reading, 'attack_state')) >0,8,0.1),first_ms=350)
-    if exercised:=watch(lambda reading:shots(reading) >fired or gin(reading, 'attack_state', (11,12,13,14)),8,0.12):break  # releasing, released, follow-through
+    if exercised:=watch(lambda reading:shots(reading) >fired or gin(reading, 'attack_state', _QT4006),8,0.12):break  # releasing, released, follow-through
   finally:_adjust_camera_pitch(target,state,lambda step:sender.mouse(0,step,steps=2),err_cls=RuntimeError,bad_target='PITCH_TARGET_UNKNOWN',bad_pitch='PITCH_UNKNOWN',bad_reset='PITCH_NOT_LEVEL')
   screen=view('bow_shot')
   return verdict(bool(exercised and screen),'BOW_STATE_AND_FRAME','NATIVE_BOW_RELEASE_UNVERIFIED',observed=observations,screenshot=screen)
  def healing():
-  if await_native('healing', ('healing_left',)).get('healing_left')is not True:return verdict(False,'','NATIVE_HEALING_EQUIPMENT_UNVERIFIED')
+  if gnis(await_native('healing', ('healing_left',)), 'healing_left'):return verdict(False,'','NATIVE_HEALING_EQUIPMENT_UNVERIFIED')
   sleep(0.5)
   mp0 = state().get('magicka_current')
   observations = []
   cast = False
   for attempt in range(HEALING_ATTEMPTS):
    if attempt:
-    if await_native('healing', ('healing_left',)).get('healing_left')is not True:break
+    if gnis(await_native('healing', ('healing_left',)), 'healing_left'):break
     sleep(0.3)
    def sample():
     nonlocal cast
@@ -95,7 +94,7 @@ def run_extra(sender,native,capture, *,health_check,window_state,clock=time.mono
   screen=view('healing')
   return verdict(bool(cast and screen),'HEALING_NATIVE_CAST','HEALING_CAST_UNVERIFIED',attempts=attempt+1,observed=observations[-HEALING_SAMPLES*2:],screenshot=screen)
  def sneak():
-  if state().get('sneaking')is not False:return verdict(False,'','SNEAK_INITIAL_STATE_UNVERIFIED')
+  if gnf(state(), 'sneaking'):return verdict(False,'','SNEAK_INITIAL_STATE_UNVERIFIED')
   try:
    sender.key('LCtrl')
    active = state()
@@ -107,8 +106,8 @@ def run_extra(sender,native,capture, *,health_check,window_state,clock=time.mono
  def activate():
   checked()
   reply=native.request('activate',guard=sender.guard)
-  if ndict(reply)or reply.get('ready')is not True:raise RuntimeError('NATIVE_STATE_UNVERIFIED')
-  if reply.get('ok')is not True:return verdict(False,'','NATIVE_DOOR_OR_CONTAINER_NOT_TARGETED')
+  if ndict(reply)or gnis(reply, 'ready'):raise RuntimeError('NATIVE_STATE_UNVERIFIED')
+  if gnis(reply, 'ok'):return verdict(False,'','NATIVE_DOOR_OR_CONTAINER_NOT_TARGETED')
   if nany(((sleep(0.25),gis(state(), 'container_menu_open'))[1]for _ in range(16))):return verdict(False,'','ACTIVATE_MENU_NOT_OPEN')
   sleep(0.3)
   screen=view('activate')
@@ -127,13 +126,13 @@ def run_extra(sender,native,capture, *,health_check,window_state,clock=time.mono
    group.update(fn())
    group.setdefault('status','UNVERIFIED')
   except Exception as exc:group.update(status='UNVERIFIED',reason=f'{ename(exc)}:{str(exc)[:90]}')
- upd_k(result, 'elapsed_s exceptions', round(clock() -started,3), [])
+ upd_k(result, 'elapsed_s exceptions', g_sec(clock, started), [])
  allowed= {'shout': {'NATIVE_SHOUT_NOT_EQUIPPED','NATIVE_SAFE_SHOUT_TARGET_UNVERIFIED'},'activate_door_or_container': {'NATIVE_DOOR_OR_CONTAINER_NOT_TARGETED'},'equip_from_inventory': {'NATIVE_INVENTORY_SELECTION_NOT_PROVEN'}}
  for group in result['groups']:
   if vin(group, 'name', allowed) and veq(group, 'status', 'UNVERIFIED') and(vin(group, 'reason', allowed[group['name']])):
    group.update(status='NATIVE_UNAVAILABLE',native_reason=group['reason'])
    vapp(result, 'exceptions', {'name':group['name'],'native_reason':group['reason']})
- if all((vin(g, 'status', ('PASS','NATIVE_UNAVAILABLE'))for g in result['groups']if vne(g, 'name',
+ if all((vin(g, 'status', _QT4005)for g in result['groups']if vne(g, 'name',
          'book_prep'))):result.update(status='PASS_WITH_NATIVE_EXCEPTIONS' if result['exceptions']else 'PASS',
                  reason='DOCUMENTED_NATIVE_LIMITATIONS' if result['exceptions']else 'ALL_EXTRA_SAMPLES_NATIVE_PASS')
  else:result.update(status='UNVERIFIED',reason='EXTRA_CATEGORY_UNVERIFIED')

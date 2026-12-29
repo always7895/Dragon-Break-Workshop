@@ -1,11 +1,8 @@
-import ctypes, ctypes.wintypes as w, datetime, email.utils, errno, functools, hashlib, json, os, sys, time, urllib.error, urllib.parse, urllib.request
-from pathlib import Path
+import ctypes, ctypes.wintypes as w, email.utils, urllib.error, urllib.parse, urllib.request
 from modops_shared import use_shared
 use_shared(globals(), 'nexus_api_c')
-from contextlib import suppress as _sup
-from ctypes import POINTER as _cptr
 from modops_win32 import dll as wdll
-REDACTED = f"<REDACTED:{TARGET}>"
+REDACTED = '<REDACTED:%s>' % TARGET
 class NexusApiError(RuntimeError): code, __str__ = property(lambda self: self.args[0]), lambda self: j1(filter(None, self.args))
 class SecretBuffer:
     __slots__ = _QT100
@@ -117,7 +114,7 @@ def _get(path, secret, *, breaker, transport=None):
     except ValueError: raise NexusApiError("BAD_JSON", endpoint) from None
 def _write_json(path, obj):
     mkdirp(path)
-    tmp = path.with_name('{}.{}.tmp'.format(path.name, os.getpid()))
+    tmp = path.with_name('{}.{}.tmp'.format(path.name, _getpid()))
     try: tmp.write_text(json.dumps(obj, sort_keys=True), "utf-8"), os.replace(tmp, path)
     except OSError:
         with _sup(OSError): unlink_ok(tmp)
@@ -148,8 +145,12 @@ def _gh_cli_token():
 def github_fetch(url, headers, fetch):  # the user's token (never logged) and a cached ETag; a rejected token falls back to an anonymous call
     if nsw(url, "https://api.github.com/"): return fetch(headers)
     import modops_net, types
-    token, cache, key, seen, kw = env("GITHUB_TOKEN") or env("GH_TOKEN") or _gh_cli_token(), GITHUB_ETAGS, f"etag:{url}", [], {}
-    gone = "gone:" + "/".join(url.split("/")[4:6]) if cache and url.endswith("/releases/latest") else None  # modops._last_copy keeps its archive
+    token = env("GITHUB_TOKEN") or env("GH_TOKEN") or _gh_cli_token()
+    cache = GITHUB_ETAGS
+    key = f"etag:{url}"
+    seen = []
+    kw = {}
+    gone = "gone:" + "/".join(sp_s(url)[4:6]) if cache and url.endswith("/releases/latest") else None  # modops._last_copy keeps its archive
     if cache:
         opener = modops_net.build_opener(("api.github.com",), redirects=0)
         kw["opener"] = types.SimpleNamespace(open=lambda *a, **k: seen.append(opener.open(*a, **k)) or seen[-1])
@@ -301,7 +302,7 @@ def premium_files(ctx, wanted, *, breaker=None, transport=None, opener=None):
     opener = opener or modops_net.build_opener((), host_suffixes=suffixes)
     with secret:
         try: premium = gis(_get("users/validate.json", secret, breaker=br, transport=transport) or {}, "is_premium")
-        except NexusApiError as exc: premium = print(f"[acquire] Nexus account not checked: {exc.code}")
+        except NexusApiError as exc: premium = pfm('[acquire] Nexus account not checked: {}', exc.code)
         for key, row in wanted.items() if premium else ():
             for last in _QT995:  # the second try asks for a fresh link
                 try: got = _premium_file(ctx, key, row, opener, suffixes, **kw)
@@ -313,7 +314,7 @@ def premium_files(ctx, wanted, *, breaker=None, transport=None, opener=None):
                     if br.state == "OPEN_QUOTA" and wait <= 3700:
                         print('[acquire] Nexus 每小時額度用完，{:.0f} 分鐘後自動繼續。'.format(wait / 60))
                         br.sleep(max(0, wait))
-                    elif br.state != "CLOSED": return print(f"[acquire] Nexus Premium stopped: {br.state}")
+                    elif br.state != "CLOSED": return pfm('[acquire] Nexus Premium stopped: {}', br.state)
                     elif last: pfm('[acquire] {}: Nexus Premium download failed ({}); it stays on the download page', row['name'], code)
                 else:
                     yield key, *got

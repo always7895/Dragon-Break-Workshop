@@ -1,11 +1,8 @@
-import mmap, re, struct, time
-from collections import Counter
+import mmap
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 import modops_combat_qa as cq, modops_rules as rules, modops_vfs_engine as v, modops_vision as vision, modops_visits as visits, modops_worldqa as wq
 from modops_shared import use_shared
 use_shared(globals(), 'tour_c')
-from struct import error as _serr, unpack_from as _upf
 from modops_rules import RULES as _rul_RULES
 CFG = read_json(rules.ROOT / 'config/tour.json')
 RECEIPT = "modops-tour.json"
@@ -15,13 +12,17 @@ OPEN, TRIES = _QN101  # rows that still need a visit or a verdict
 def _low(fid): return fid & (0xFFF if fid >> 24 == 0xFE else 0xFFFFFF)
 def _key(cell):
     a, b = cell.rsplit(":", 1)
-    return a.casefold(), int(b, 16)
+    return a.casefold(), i16(b)
 def load(ctx): return {"schema": "modops.tour.v1", "stops": {}, "tried": {}, "redo": [], **read_json_or(pf(ctx, RECEIPT), {})}
 def _model(name): return ("" if (low := sl(name.casefold())).startswith("meshes/") else "meshes/") + low
 def _save(ctx, receipt): write_json(pf(ctx, RECEIPT), receipt)
 def cells(path):
-    with v._plugin(path) as (f, size, head), mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
-        inside, names, rows, world, pos = 0, cfl(head["masters"]) + [ncf(Path(path))], [], None, head["start"]
+    with v._plugin(path) as (f, size, head), rd_mmap(f) as data:
+        inside = 0
+        names = cfl(head["masters"]) + [ncf(Path(path))]
+        rows = []
+        world = None
+        pos = head["start"]
         while pos + 24 <= size:
             tag, count, label, group = _upf("<4sI4si", data, pos)
             if tag != b"GRUP":
@@ -32,7 +33,7 @@ def cells(path):
                     ap(rows, *key, world, -pos if tag == b"WRLD" else pos, pos + 24 + count)
                 pos += 24 + count
             elif count < 24: raise v.PluginError(f"bad GRUP size at offset {pos}")
-            elif group == 0 and label not in (b"CELL", b"WRLD"): pos += count
+            elif group == 0 and label not in _QT4074: pos += count
             elif group == 6:  # the references of the cell just read
                 if inside != 1: rows[-1] = (*rows[-1][:4], pos + count)
                 pos += count
@@ -75,9 +76,9 @@ class Install:
             yield name, self.sums[name, pos]
     def edid(self, name, pos):
         with open(sub2(self.plugins, name, 1), "rb") as f:
-            size, flags = struct.unpack("<II", (f.seek(pos + 4), f.read(8))[1])
+            size, flags = _upk("<II", (f.seek(pos + 4), f.read(8))[1])
             got = dict(v.iter_subrecords(v._record_body(f, pos, pos + 24 + size, flags) or b"", wanted={b"EDID", b"XCLC"}))
-        return got.get(b"EDID", b"").rstrip(b"\0").decode("latin-1"), _upf("<ii", got[b"XCLC"]) if b"XCLC" in got else None
+        return dec_l(got.get(b"EDID", b"").rstrip(b"\0")), _upf("<ii", got[b"XCLC"]) if b"XCLC" in got else None
     def owner(self, plugin): return None if (o := self.plugins.get(cf(plugin), (None,))[0]) == "<game>" else o
     def added(self):
         best = {}
@@ -102,7 +103,7 @@ class Install:
                 'cow {} {} {}'.format(edid, at[0], at[1]) if world else f"coc {edid}", bool(world), False,
             )
 def fingerprint(stop, row,
-        install): return sha256_json([2, {k: stop.get(k) for k in ("go", "do")}, [[n, (install.file(n) or (0, "missing"))[1]] for n in gt(row,
+        install): return sha256_json([2, pick_g(stop, _QT4073), [[n, (install.file(n) or _QT4072)[1]] for n in gt(row,
                 "files")], list(install.records(_key(stop["cell"])))])
 def plan(receipt, install):
     kinds = [[*CFG["places"], *install.added()], CFG["states"], CFG["menus"]]
@@ -123,11 +124,11 @@ def plan(receipt, install):
 def run_stage(tour, *, native, sender, view, wait, sample, alive, crash_probe, stability, clock=time.monotonic, vram=cq.gpu_vram_used_mib, mark=lambda _event: None, **_):
     start = clock()
     first_tick = stability._last_input_tick()
-    laps = tour.setdefault("laps", [])
+    laps = sdl(tour, "laps")
     rows = tour["rows"]
     def owner_is_back(): return stability._last_input_tick() not in (first_tick, ga(sender, "_last_injected_tick"))
     def ask(command):  # a refused command proves nothing that follows it
-        if (reply := native.request(command)).get("ok") is not True: raise RuntimeError("REFUSED " + command)
+        if gnis(reply := native.request(command), "ok"): raise RuntimeError("REFUSED " + command)
         return reply
     def do(line):
         verb, _, rest = line.partition(" ")
@@ -137,7 +138,7 @@ def run_stage(tour, *, native, sender, view, wait, sample, alive, crash_probe, s
     def here():  # ids without the load-order part, so a stop needs no load order
         got = sample()
         return dict(got,
-                cell=dict(got["cell"], formId=f"{_low(int(sub2(got, 'cell', 'formId'), 16)):08X}", worldspaceFormId="00000000")) if got.get("cell") else got
+                cell=dict(got["cell"], formId=f"{_low(i16(sub2(got, 'cell', 'formId'))):08X}", worldspaceFormId="00000000")) if got.get("cell") else got
     def go(stop):
         spec = mk('command editor_id form_id kind worldspace_form_id exact',
             stop["go"], stop["id"], _low(_key(stop["cell"])[1]), "exterior" if stop.get("out") else "interior", 0, True,
@@ -169,7 +170,7 @@ def run_stage(tour, *, native, sender, view, wait, sample, alive, crash_probe, s
         want = gmap(stop, "want")
         reached = want in (gseq(last, "open_menus")) if is_text(want) else all(geq({**last, **s}, k, x) for k, x in want.items())
         why = "STATE_NOT_REACHED" if not reached else "NO_FRAME" if any(ng(f, "path") for f in frames) else ""
-        facts = {k: s.get(k) for k in _QT108}
+        facts = pick_g(s, _QT108)
         tour.setdefault("settings", s.get("settings"))
         upd_k(facts, 'fps p1 vram_mb purple luma flicker', perf.get("median_fps"), perf.get("p1_low_fps"), vram(),
                 max((g0(i, "purple_share") for i in images), default=0), max((plki(images, "mean_luma")),
@@ -190,7 +191,7 @@ def run_stage(tour, *, native, sender, view, wait, sample, alive, crash_probe, s
         except Exception as exc:  # a refused key or a lost reply spoils one stop, never the tour
             return None if crash_probe() or not alive() else {"status": "UNREACHED", "why": f"{ename(exc)}:{exc}"[:100]}
     def end(why):
-        upd_k(tour, 'why at seconds', why, None, round(clock() - start, 1))
+        upd_k(tour, 'why at seconds', why, None, r1(clock() - start))
         mark("tour_end")
     mark("tour_start")
     for stop in tour["stops"]:
@@ -215,7 +216,7 @@ def endurance(laps):
     def growth(field, ratio=False):
         pairs = [(sub2(a, k, field), sub2(laps[-1], k, field)) for a in laps[-2:-1] for k in a if k in laps[-1] and vget(a, k, field) and vget(laps[-1],
                 k, field)]
-        return round(sorted(b / a if ratio else b - a for a, b in pairs)[len(pairs) // 2], 3) if pairs else None
+        return r3(sorted(b / a if ratio else b - a for a, b in pairs)[len(pairs) // 2]) if pairs else None
     out = mk('memory_mb vram_mb fps_ratio stacks laps',
         growth("memory_mb"), growth("vram_mb"), growth("fps", True), max((gnum(f, "stacks") for f in list(laps[-1].values())[-3:]), default=0),
         len(laps),
@@ -225,16 +226,16 @@ def endurance(laps):
     return {**out, **(_unverified("TOUR_FACTS_MISSING") if None in out.values() and not bad else {"status": "FAIL" if bad else "PASS", "bad": bad})}
 def judge(row, stop, look, lang="zh"):
     choices = {"clean": "No clear defect",
-            **{k: (d.get(f"see_{lang}") or d["see"]) for k, d in DEFECTS.items() if "see" in d and gin(d, "of", (None, stop["kind"], stop.get("id")))}}
+            **{k: ((d.get(f"see_{lang}") or d["see"])) for k, d in DEFECTS.items() if "see" in d and gin(d, "of", (None, stop["kind"], stop.get("id")))}}
     tpl = stop.get("ask") or vget(CFG, "questions", f"{stop['kind']}_{lang}") or sub2(CFG, "questions", stop["kind"])
-    question = tpl.format(stop.get(lang) or stop["zh"], sex="woman" if vget(row, "facts", "female") else "man") + sub2(CFG, "questions", "words")
+    question = tpl.format((stop.get(lang) or stop["zh"]), sex="woman" if vget(row, "facts", "female") else "man") + sub2(CFG, "questions", "words")
     if not (asked := [look(p, question, choices, "clean") for p in row["frames"]]): return dict(row, status="UNREACHED", why="NO_FRAME")
     if any(gs_s(a, "reason").startswith("VISION_NO_VERIFIED_BACKEND") for a in asked): return dict(row,
             status="SEEN" if (n := g0(row, "unjudged") + 1) < 3 else "DOUBT", why="NO_JUDGE", unjudged=n)
     facts = row["facts"]
     votes = Counter(g2(a, "answer", "choice") for a in asked if geq(a, "status", "FAIL"))
     crushed = (geq(stop, "kind", "place") and ng(stop, "out")
-               and any(__import__("modops_uiqa").interior_shadow_crush(p) for p in row["frames"]))
+               and amap(__import__("modops_uiqa").interior_shadow_crush, row["frames"]))
     hints = {
         "missing_or_purple": vgt(facts, "purple", LIMITS["purple_share"]) or row.get("untextured"),
         "floating_or_buried": facts["floating"],
@@ -301,7 +302,7 @@ def state(ctx):
     return ("tour_not_viewed", n) if n else ("tour_done" if receipt.get("state_hash") else "tour_none", seen)
 def settings(ctx, got):
     text = jn((profile_text(p) for n in _QT113 if isf(p := pf(ctx, n))))
-    want = lambda name, fixed: fixed if fixed is not None else nx(map(float, re.findall(rf"(?mi)^{name.split(':')[0]}\s*=\s*([\d.]+)", text)[-1:]))
+    want = lambda name, fixed: (fixed if fixed is not None else nx(map(float, re.findall(rf"(?mi)^{name.split(':')[0]}\s*=\s*([\d.]+)", text)[-1:])))
     return [[name, want(name, fixed), (got or {}).get(name)] for name, fixed in vit(CFG, "settings")]
 def _lang(ctx): return "en" if getattr(ctx, "lang", "zh") == "en" else "zh"
 def _where(sid, row, lang): return row.get(lang) or row.get("zh", sid)
@@ -388,7 +389,7 @@ def run(ctx, *, probe=None, look=None, install=None):
     receipt.update(state_hash=modops_ready.state_hash(ctx), report=(lines := report(receipt, _lang(ctx))))
     _save(ctx, receipt)
     path = pf(ctx, "modops-report.txt")  # what the window opens: Settings -> Report
-    old = re.split("|".join(w["head"].split("{", 1)[0] for w in CFG["words"].values()), path.read_text("utf-8-sig"))[0].rstrip() if isf(path) else ""
+    old = re.split("|".join(w["head"].split("{", 1)[0] for w in CFG["words"].values()), rtext_s(path))[0].rstrip() if isf(path) else ""
     path.write_text("\n\n".join(filter(None, (old, jn(lines) + "\n"))), encoding="utf-8-sig")
     print(jn(("[tour] " + line for line in lines)))
     return receipt

@@ -1,5 +1,3 @@
-import os, struct
-from pathlib import Path
 import modops_bashtags as B
 import modops_conflict_rules as R
 import modops_leveled as lv, modops_worldfit as worldfit
@@ -8,22 +6,14 @@ from modops_conflicts import (COMPRESSED, PluginError, decompress_record, iter_r
 from modops_decision_engine import compact_masters, read_record, tes4_bytes as _tes4_bytes
 from modops_shared import use_shared
 use_shared(globals(), 'conflict_patch_c')
-from collections import Counter as _Cnt, defaultdict as _dd
-from hashlib import sha256 as _sha256
-from json import dumps as _jdumps
-from os.path import splitext as _pext
-from struct import error as _serr, unpack as _upk
-from zlib import error as _zerr
-from struct import pack as _pk, unpack_from as _upf
-from collections import OrderedDict as _OD
-from datetime import date as _date_cls
 from modops_conflict_rules import (
     FORWARD_A as _con_FORWARD_A, FORWARD_TAGGED as _con_FORWARD_TAGGED, KEPT as _con_KEPT, VMAD_FIX as _con_VMAD_FIX, whitelisted as _con_whitelisted,
 )
 from modops_leveled import MAX_ENTRIES as _lev_MAX_ENTRIES, add_entries as _lev_add_entries
 MOD_NAME = "ModOps - Conflict Patch"
 RECEIPT_NAME = ".modops-generate.json"
-LVL_TYPES, PLAYER = _QT23, ("skyrim.esm", 7, b"NPC_")  # any Player override breaks its FaceGen tint
+LVL_TYPES = _QT23
+PLAYER = ("skyrim.esm", 7, b"NPC_")  # any Player override breaks its FaceGen tint
 class Skip(Exception):
     def __init__(self, reason):
         super().__init__(reason)
@@ -31,7 +21,7 @@ class Skip(Exception):
 def _lskip(rt, t): return Skip('LAYOUT_SIZE {}.{}'.format(rt, t))
 def _decode_spec(v):
     return ({"raw": _QT100, "fid": _QT22, "arr": _QT21}.get(v, (v,))) if (is_text(v)) else (("raw", v[1]) if veq(v, 0, "raw") else ((v[0], v[1], vt(v, 2)) if vin(v, 0, _QT20) else ("sized", tuple((s, tuple(o)) for s, o in v[1]))))
-_RULES = read_json(Path(__file__).resolve().parent.parent / 'config/conflict-patch-rules.json')
+_RULES = read_json(REPO_ROOT / 'config/conflict-patch-rules.json')
 LAYOUT = {rt: {sub: _decode_spec(sp) for sub, sp in subs.items()} for rt, subs in vit(_RULES, "layout")}
 ORDER = {k: v.split() for k, v in vit(_RULES, "order")}
 ATOMS = {k: {g.split()[0]: tuple(g.split()) for g in v.split("|")} for k, v in vit(_RULES, "one_sided")}
@@ -41,7 +31,7 @@ class F:
     def __init__(self, key): self.key = key
     def __eq__(self, other): return isinstance(other, F) and self.key == other.key
     def __hash__(self): return hash(self.key)
-    def __repr__(self): return f"F({self.key})"
+    def __repr__(self): return 'F(%s)' % self.key
 def resolve(form_id, masters, own):
     if form_id in _QT101 and (not masters or cfne(masters[0], "skyrim.esm")): return ("skyrim.esm", form_id)  # Player / PlayerRef engine constants
     try: return resolve_formid(form_id, masters, own)
@@ -68,14 +58,21 @@ def _vmad_scan(raw, rtype="?", tag="VMAD", strict_end=False):
         pos += n
         return pos - n
     def num(fmt): return _upf(fmt, raw, take(struct.calcsize(fmt)))[0]
-    def s(): return raw[take(num("<H")):pos].decode("latin-1")
+    def s(): return dec_l(raw[take(num("<H")):pos])
     num("<h")
     if (fmt := num("<h")) not in _QT104: raise _lskip(rtype, tag)
     scripts = []
     for _ in range(num("<H")):
-        name, _fl, count_at, count, props = s(), take(1), pos, num("<H"), {}
+        name = s()
+        _fl = take(1)
+        count_at = pos
+        count = num("<H")
+        props = {}
         for _ in range(count):
-            pname, kind, _fl2, at, alias = s(), num("<B"), take(1), None, None
+            pname = s()
+            kind = num("<B")
+            _fl2 = take(1)
+            at = alias = None
             if kind == 1: offsets.append((start := take(8)) + (0 if fmt == 1 else 4))
             elif kind == 2: s()
             elif kind in _QT19: take(1 if kind == 5 else 4)
@@ -142,7 +139,7 @@ def _split(payload, offsets, masters, own, _base):
     if lgt(payload, cursor): parts.append(payload[cursor:])
     return parts
 def encode_parts(parts, fid):
-    return b"".join(p if isinstance(p, bytes) else _pk("<I", fid(p.key) if p.key else 0) for p in parts)
+    return b"".join(p if is_by(p) else _pk("<I", fid(p.key) if p.key else 0) for p in parts)
 def encode_master(name):
     try: return name.encode("cp1252") + b"\0"
     except UnicodeEncodeError: return name.encode() + b"\0"  # e.g. a Chinese plugin name
@@ -235,7 +232,7 @@ class StringTables:
         from modops_vfs_engine import bsa_inventory, bsa_member_data
         stem = stemcf(self.plugin)
         want_eng = 'strings/{}_english.{}'.format(stem, kind)
-        want_any = f"strings/{stem}_"
+        want_any = 'strings/%s_' % stem
         if self._idx is not None:
             bmap = self._idx[1]
             order = {f: i for i, f in enumerate(self._folders())}
@@ -275,7 +272,7 @@ def _norm_payload(payload, masters, own, tag, rtype):
     if tag in RAW_TAGS or (tag == b"CNAM" and rtype in RAW_CNAM_TYPES) or not (n := len(payload) // 4): return payload
     out = []
     changed = False
-    for w in _upf(f"<{n}I", payload):
+    for w in _upf('<%sI' % n, payload):
         idx = (w >> 24) & 0xff
         if (obj := w & 0xffffff) >= 0x800 and lge(masters, idx):
             ap(out, "F", cfk(masters, idx) if lgt(masters, idx) else own.casefold(), obj)
@@ -284,12 +281,12 @@ def _norm_payload(payload, masters, own, tag, rtype):
     return (tuple(out), payload[n * 4:]) if changed else payload
 def groups_of(rec):
     grp = {}
-    rtype_str = rec["type"].decode("latin-1")
+    rtype_str = dec_l(rec["type"])
     eff_tags = {"EFID", "EFIT", "CTDA", "CIS1", "CIS2"}
     eff_seq = [] if "EFID" in gd(ATOMS, rtype_str) else None
     for tag, payload in rec["subs"]:
         if tag == b"XCLC": payload = payload[:9]
-        tag_str = tag.decode("latin-1")
+        tag_str = dec_l(tag)
         norm = None
         if rtype_str in LAYOUT and tag_str in LAYOUT[rtype_str]:
             try:
@@ -297,16 +294,16 @@ def groups_of(rec):
                 norm = tuple(("F", p.key) if isinstance(p, F) else p for p in dec)
             except Skip: norm = None
         if norm is None: norm = _norm_payload(payload, rec["masters"], rec["own"], tag, rec["type"])
-        if tag in (b"KWDA", b"XCLR") or (tag == b"INAM" and veq(rec, "type", b"OTFT")):
-            if isinstance(norm, tuple) and leq(norm, 2) and isinstance(norm[0], tuple) and isinstance(norm[1], bytes): norm = (tuple(sk(norm[0], repr)),
+        if tag in _QT4021 or (tag == b"INAM" and veq(rec, "type", b"OTFT")):
+            if is_tup(norm) and leq(norm, 2) and is_tup(norm[0]) and is_by(norm[1]): norm = (tuple(sk(norm[0], repr)),
                     norm[1])
-            elif isinstance(norm, tuple): norm = tuple(sk(norm, repr))
+            elif is_tup(norm): norm = tuple(sk(norm, repr))
             elif not len(payload) % 4: payload = b"".join(sorted(payload[i:i + 4] for i in range(0, len(payload), 4)))
         if eff_seq is not None and tag_str in eff_tags: ap(eff_seq, (tag_str, tag_str), (payload, norm))
         else: push(grp, tag, (payload, norm))
     for tag in (SET_TAGS | ({b"LNAM"} if veq(rec, "type", b"FLST") else set())) & set(grp):
         grp[tag].sort(key=lambda pair: repr(pair[1]))
-    out = {k.decode("latin-1"): tuple(v) for k, v in grp.items()}
+    out = {dec_l(k): tuple(v) for k, v in grp.items()}
     for head, atom in gd(ATOMS, rtype_str).items():
         if head == "EFID" and eff_seq is not None:
             if eff_seq: out["EFID"] = tuple(x for pair in eff_seq for x in pair)
@@ -405,7 +402,11 @@ def analyse(order, visible, generated, tagger, *, meta=None):
             if vne(rk, 0, pk): vapp(gen_by if pk in generated else by, rk, pk)
     cand = [rk for rk, v in by.items() if lge(v, 2) and rk != PLAYER]
     masters = {pk: frozenset(map(cf, sub2(meta, pk, "masters"))) for pk in keys}
-    final, row_reason, plans, errors, records = _Cnt(), _Cnt(), [], [], []
+    final = _Cnt()
+    row_reason = _Cnt()
+    plans = []
+    errors = []
+    records = []
     with Reader(meta, roots=_vfs_roots(tagger)) as reader:
         for rk in cand:
             ov = sk(by[rk], pos.get)
@@ -546,7 +547,7 @@ def _items(name, dsubs):
         elif name == "factions" and tag == "SNAM": ap(items, parts[0].key, bytes(parts[1]))
     return [tuple(i) if is_list(i) else i for i in items]
 def _validate_effects(rtype, dsubs):
-    if nany((t == "OBND" and leq(p, 1) and isinstance(p[0], bytes) and leq(p[0], 12) for t, p in dsubs)): raise Skip(f"INVALID_EFFECT_GRAMMAR {rtype}:OBND")
+    if nany((t == "OBND" and leq(p, 1) and is_by(p[0]) and leq(p[0], 12) for t, p in dsubs)): raise Skip(f"INVALID_EFFECT_GRAMMAR {rtype}:OBND")
     state, count = _QT105  # 0=expect EFID, 1=expect EFIT, 2=after EFIT, 3=after CTDA
     for t, _ in dsubs:
         if t == "EFID":
@@ -686,7 +687,12 @@ def build_record(plan, reader, meta, owner_type, positions, worlds=None):
             grid = _upf("<ii", xclc)
             world = {"key": wkey, "built": worlds.world(wkey)}
     dsubs = _decode_all(wrec, owner_type)
-    original, by_family, by_single, notes, applied, changed = [(t, list(p)) for t, p in dsubs], {}, {}, [], [], set()
+    original = [(t, list(p)) for t, p in dsubs]
+    by_family = {}
+    by_single = {}
+    notes = []
+    applied = []
+    changed = set()
     wgroups, ggroups = (groups_of(reader.record(winner, rk)), groups_of(wrec)) if gens else _QT109
     def gen_changed(subs): return bool(gens) and any(not same(wgroups.get(s), ggroups.get(s)) for s in subs)
     for fw in plan["forwards"]:
@@ -893,7 +899,7 @@ def leveled_rows(plans, t11, meta, positions):
     return list(rows.values()), skipped, tagged
 def part_name(number): return OUTPUT_NAME if number == 1 else '{} {}.esp'.format(MOD_NAME, number)
 def _block_labels(form_id): return (form_id & 0xffffff) % 10, ((form_id & 0xffffff) // 10) % 10
-def _grup(label, group_type, inner): return pack_grup(label if isinstance(label, bytes) else _pk("<I", label), inner, group_type)
+def _grup(label, group_type, inner): return pack_grup(label if is_by(label) else _pk("<I", label), inner, group_type)
 def exterior_labels(grid): return _pk("<hh", grid[1] // 32, grid[0] // 32), _pk("<hh", grid[1] // 8, grid[0] // 8)
 def _origins(kind, item): return record_origins(item) if kind == "rec" else lv.row_origins(item)
 def _label(entry): return '{} {}:{:06X}'.format(sub2(entry, 1, 'type'), (k := sub2(entry, 1, 'rk') if veq(entry, 0, 'rec') else sub2(entry, 1, 'key'))[0], k[1])
@@ -901,7 +907,7 @@ def _nested_blocks(pairs, label_fn, t1, t2, sort_blocks=False):
     blocks = {}
     for key, data in pairs:
         b, s = label_fn(key)
-        push(blocks.setdefault(b, {}), s, data)
+        push(sdd(blocks, b), s, data)
     ks = sorted(blocks) if sort_blocks else blocks
     return b"".join(_grup(b, t1, b"".join(_grup(s, t2, b"".join(sub2(blocks, b, s))) for s in (sorted(blocks[b]) if sort_blocks else blocks[b]))) for b in ks)
 def _cell_group(records): return _grup(b"CELL", 0, _nested_blocks(sorted(records), _block_labels, 2, 3, True))
@@ -995,7 +1001,7 @@ def validate_plugin(path, expected, order, visible, owner_type=None, meta=None, 
             _expect_groups(kind, form_id, raw, chain, world_ids)
             if kind in LVL_TYPES: continue
             rtype = kind.decode()
-            parts = [(t.decode("latin-1"), decode_sub(rtype, t.decode("latin-1"), p, tes4["masters"], path.name, owner_type)) for t, p in iter_subrecords(raw[24:])]
+            parts = [(dec_l(t), decode_sub(rtype, dec_l(t), p, tes4["masters"], path.name, owner_type)) for t, p in iter_subrecords(raw[24:])]
             if b"".join(pack_subrecord(t, encode_parts(p, fid)) for t,
                     p in parts) != raw[24:]: raise ValueError('conflict patch record {} {:08X} is not byte-identical on re-parse'.format(rtype, form_id))
             if sources:
@@ -1033,10 +1039,10 @@ def type_lookup(meta):
             hit = vget(cache, origin, key[1])
         return hit
     return owner_type
-VMAD_FIXES_FILE = Path(__file__).resolve().parent.parent / 'config/vmad-fixes.json'
+VMAD_FIXES_FILE = REPO_ROOT / 'config/vmad-fixes.json'
 VMAD_FIXES_SCHEMA = "modops.vmad-fixes.v1"
 def _int_field(value, what):
-    try: n = int(value, 16) if is_text(value) else int(value)
+    try: n = i16(value) if is_text(value) else int(value)
     except _E_TV: raise ValueError('vmad-fixes: {} is not a number: {!r}'.format(what, value))
     ban(not 0 < n <= 0xffffff, 'vmad-fixes: {} is out of range: {!r}'.format(what, value))
     return n
@@ -1075,11 +1081,15 @@ def vmad_add_object_properties(parts, script, props, rtype="?"):
     raw = bytearray()
     marks = {}
     for part in parts:
-        if isinstance(part, bytes): raw += part
+        if is_by(part): raw += part
         else: marks[len(raw)], raw = part.key, raw + b"\0\0\0\0"
     fmt, scripts = vmad_parse(bytes(raw), rtype)
     if lne(found := [s for s in scripts if cfeq(s["name"], script.casefold())], 1): raise Skip("VMAD_SCRIPT_ABSENT" if not found else "VMAD_SCRIPT_AMBIGUOUS")
-    entry, added, present, new, new_marks = found[0], [], [], bytearray(), {}
+    entry = found[0]
+    added = []
+    present = []
+    new = bytearray()
+    new_marks = {}
     for name, key in props:
         if (have := vget(entry, "props", name.casefold())) is not None:
             if veq(have, 0, 1) and veq(have, 2, -1) and geq(marks, have[1], key): present.append(name)
@@ -1115,7 +1125,7 @@ def target_edids(meta, plugin, ids):
         if obj in ids:
             f.seek(pos + 24)
             body = decompress_record(f.read(end - pos - 24)) if flags & COMPRESSED else f.read(end - pos - 24)
-            if (edid := nx((p.rstrip(b"\0").decode("latin-1") for _t, p in iter_subrecords(body, wanted={b"EDID"})))) is not None: out[obj] = edid
+            if (edid := nx((dec_l(p.rstrip(b"\0")) for _t, p in iter_subrecords(body, wanted={b"EDID"})))) is not None: out[obj] = edid
     return out
 def apply_vmad_fixes(fixes, items, reader, meta, positions, generated, owner_type, edid_of=None):
     rows = []
@@ -1162,7 +1172,12 @@ def run(order, visible, generated, tagger, *, meta=None, vmad_fixes=None):
     meta, positions = gv(analysis, 'meta positions')
     owner_type = type_lookup(analysis["meta"])
     for item in meta.values(): item["masters_set"] = frozenset(map(cf, item["masters"]))
-    items, skipped, reasons, applied_rows, notes, no_change = [], [], _Cnt(), _Cnt(), [], []
+    items = []
+    skipped = []
+    reasons = _Cnt()
+    applied_rows = _Cnt()
+    notes = []
+    no_change = []
     with Reader(meta, roots=_vfs_roots(tagger)) as reader:
         worlds = Worlds(meta, positions, reader, owner_type)
         for plan in analysis["plans"]:
@@ -1231,9 +1246,9 @@ def rules_digest():
             VERSION, lv.VERSION, R.WHITELIST_TAGS, B.TAG_FACTS, B._TAG_DATA, LAYOUT, ORDER, SORTED_ARRAYS, FAMILIES, SINGLE_SUBS, ATOMS,
             CTDA_FUNCTIONS, VATS_FORMID_PARAMS, LVL_FORWARD_A, load_vmad_fixes(), modops_rules.code_files(["modops_conflict_patch"]),
         ),
-        sort_keys=True, default=lambda o: sorted(o) if isinstance(o, (set, frozenset)) else str(o),
+        sort_keys=True, default=lambda o: sorted(o) if isinstance(o, _T_SF) else str(o),
     )
-    return _sha256(blob.encode()).hexdigest()
+    return _h256(blob.encode()).hexdigest()
 def string_files(plugin_path):
     plugin = Path(plugin_path)
     stem = stemcf(Path(plugin_path)) + "_"
@@ -1296,7 +1311,7 @@ def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None, ex
                   for k in excluded_active if k in ref_excl]
     if cache is not None:
         for stale in [k for k in cache if k not in used]: del cache[stale]
-    return _sha256(jdump({
+    return _h256(jdump({
         "rules": rules_digest(), "masterlist": masterlist_sha, "scale": bool(switch),
         "plugins": rows, "exclusions": sorted(excl),
         **({"excluded_active": excluded_active} if excl_stats else {}),

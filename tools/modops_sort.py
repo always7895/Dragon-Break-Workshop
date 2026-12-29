@@ -1,23 +1,13 @@
-import functools, heapq, io, json, os, re, shutil
+import heapq
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from modops_shared import use_shared
 use_shared(globals(), 'sort_rx')
-from collections import Counter as _Cnt, defaultdict as _dd
-from functools import lru_cache as _lru
-from json import dumps as _jdumps
-from os.path import join as _pjoin
-from re import I as _RI, compile as _rcomp, search as _rsearch, sub as _rsub
-from struct import error as _serr
-from zlib import decompress as _zdec, error as _zerr
-from struct import unpack_from as _upf
-from os.path import isdir as _op_isd, relpath as _op_rel
 from modops_conflicts import read_tes4
 def _RES(alt): return rf"(?<![a-z0-9])(?:{alt})(?![a-z0-9])"
 _PLUGIN_EXTS = _QT25
 _SHAPE_CACHE = StatMemo(2048, copy_on_return=False)
 def _fields(kind, flags, body, *, skip_xxxx=False):
-    lbl = kind.decode("latin-1")
+    lbl = dec_l(kind)
     if flags & 0x40000:
         ban(llt(body, 4), f"{lbl} compressed record is truncated")
         exp = u32(body, 0)
@@ -91,7 +81,7 @@ def _promotion_proof(base, translation):
     from modops_translate import RECORD_SUBRECORDS
     unambiguous = frozenset(_QT24)
     text_fields = {k.encode(): frozenset(t.encode() for t in tags if t in unambiguous) for k, tags in RECORD_SUBRECORDS.items()}
-    for k in _QT23: text_fields[k] = frozenset((b"FULL", b"DESC"))
+    for k in _QT23: text_fields[k] = frozenset(_QT4062)
     try:
         (ma, fa, a), (mb, fb, b) = _promotion_shape(base), _promotion_shape(translation)
         if ma != mb: return "master ordering differs; binary references cannot be compared safely"
@@ -167,7 +157,7 @@ def quality_vfs_rank(name, entry=None, root=None):
     try:
         pbr = root is not None and (
             any(ncf(c) == "pbrnifpatcher" and isd(c) for c in Path(root).iterdir())
-            or isd(Path(root, "textures", "pbr"))
+            or isd(Path(root, 'textures/pbr'))
         )
     except OSError: pbr = False
     full = f"{name} {gstr(entry or {}, 'file_name')}"
@@ -235,7 +225,7 @@ def cht_safe_priority(ctx, ordered, entries, disabled=()):
     def _candidate_providers():
         if ga(ctx, "profile_dir") is None or ga(ctx, "game") is None or nisf(pfile := pf(ctx, "plugins.txt")): return
         vis = plugin_paths(ctx.mo2, ga(ctx, "game"), enabled)
-        seen_dis = {cf(s) for raw in rtext(pfile).splitlines() if (s := raw.strip()) and nsw(s, "#") and nsw(s, "*")}
+        seen_dis = {cf(s) for raw in rlines(pfile) if (s := raw.strip()) and nsw(s, "#") and nsw(s, "*")}
         act = list(active_plugins(ctx.profile_dir))
         act_cf = smap(cf, act)
         for name in vis:
@@ -382,8 +372,8 @@ def _upgrade_chains():  # (legacy_rx, successor_rx) from config/renewal-slots.js
     global _UPGRADE_CHAINS
     if _UPGRADE_CHAINS is None:
         try: _UPGRADE_CHAINS = tuple((_rcomp(c["legacy"], _RI), _rcomp(c["successor"],
-            _RI)) for c in gt(read_json(Path(__file__).resolve().parents[1] / 'config/renewal-slots.json'), "upgrade_chains"))
-        except (OSError, ValueError, KeyError, TypeError, re.error): _UPGRADE_CHAINS = ()
+            _RI)) for c in gt(read_json(REPO_ROOT / 'config/renewal-slots.json'), "upgrade_chains"))
+        except (OSError, ValueError, KeyError, TypeError, _rerr): _UPGRADE_CHAINS = ()
     return _UPGRADE_CHAINS
 _VER = r"(?:v\d+(?:\.\d+)*|\d+\.\d+(?:\.\d+)*)"
 def _dup_stem(s):  # keeps pbr/parallax/part: an addon never collapses onto its base
@@ -445,8 +435,11 @@ def script_conflicts(mods_dir, ordered):
                         dict(found)[mods[-1]].read_bytes()) else best, "ADDON_OF_THE_OTHERS" if addon else "NEWER_BUILD", mods)
     return rows
 def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugins=()):
-    order, off, moves, mods_dir, skip = list(available_high_first), {}, [], Path(mo2_dir, "mods"), smap(cf, disabled)
-    enabled = cf_excl(order, skip)
+    order = list(available_high_first)
+    off = {}
+    moves = []
+    mods_dir = Path(mo2_dir, "mods")
+    enabled = cf_excl(order, smap(cf, disabled))
     tops = {}
     ui = {}
     for name in enabled:
@@ -505,7 +498,7 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
                     if not guarded(n) and any(r.startswith("interface/deardiary/") for r in ui[n]) and nv(has_dll, n) and not has_plugin(n)})
     names = live()
     nordic = nx((n for n in names if cfeq(n, NORDIC_UI)))
-    icons = {f"interface/{n}menu.swf" for n in _QT5}
+    icons = {'interface/%smenu.swf' % n for n in _QT5}
     for name in reversed(names[:names.index(nordic)] if nordic else []):
         if guarded(name) or llt(icons & ui[name].keys(), 2) or has_dll[name] or _UI_STYLED.search(name): continue
         move(name, nordic, 1)
@@ -521,7 +514,7 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
         if " " not in pre: continue
         text = has_plugin(n) or tops[n] & {"interface", "scripts", "strings"}  # only text can hide a translation that lies between the fix and its base
         stop = max((i for i, o in enumerate(above) if text and (pinned(o) or _UI_CHT.search(o))), default=-1)
-        if bases := [o for o in above[stop + 1:] if o in on and re.match(rf"{re.escape(pre)}(?:$|[\s\-_:(])", o, _RI) and nrm(upd, o)]: move(n, bases[0])
+        if bases := [o for o in above[stop + 1:] if o in on and re.match(rf"{_resc(pre)}(?:$|[\s\-_:(])", o, _RI) and nrm(upd, o)]: move(n, bases[0])
     on = set(live())
     contested = script_conflicts(mods_dir, keep(reversed(order), on))
     for n in dict.fromkeys(r["expected"] for r in contested if vne(r, "winner", r["expected"])):  # up it goes, unless that changes the winner of any other file
@@ -529,7 +522,7 @@ def vfs_ui_map_guard(mo2_dir, available_high_first, disabled=(), *, extra_plugin
         above = keep(order[:order.index(n)], on)
         passed = above[above.index(base := min((r["winner"] for r in rows if veq(r, "expected", n)), key=order.index)):]
         if any(vne(r, "expected", n) and vin(r, "winner", passed) for r in rows): continue
-        def wins(f): return nx((o for o in above if vin(f.split("/"), 0, tops[o]) and (_text_mod(o) or new(f, ".pex")) and isf(mods_dir / o / f)))
+        def wins(f): return nx((o for o in above if vin(sp_s(f), 0, tops[o]) and (_text_mod(o) or new(f, ".pex")) and isf(mods_dir / o / f)))
         if nany((wins(f) in passed for f in _shipped(mods_dir / n))): move(n, base)
     return order, off, moves
 REPAIR_MOD = "EasyNPC Missing Asset Repair"
@@ -549,7 +542,7 @@ def _damage(base, copy):
         if (now := new[(form, _)]) == was: continue
         _c0 = was[0]
         text = _SUBS.get(_c0, frozenset()) | {b"FULL"}
-        kind = _c0.decode("latin-1")
+        kind = dec_l(_c0)
         try: a, b = _fields(*was[:3]), _fields(*now[:3])
         except (ValueError, _serr, _zerr) as exc: return '{} {:08X}: {}'.format(kind, form, exc)
         if (
@@ -563,7 +556,7 @@ def _damage(base, copy):
             if x == y or (tag in text and (tag != b"DATA" or gmst_str)) or tag == b"VMAD" and _bare(x) == _bare(y): continue
             if tag == b"CTDA" and leq(x, len(y)) and {i for i, (p, q) in enumerate(zip(x, y)) if p != q} <= {1, 2, 3, 10,
                     11}: continue  # bytes the game does not read
-            return '{} {:08X}: {} is no text and was changed'.format(kind, form, tag.decode('latin-1'))
+            return '{} {:08X}: {} is no text and was changed'.format(kind, form, dec_l(tag))
     return ""
 def damage(mo2, base, copy):
     from modops_translate import _parsed
@@ -712,7 +705,12 @@ def _asset_keys(folder):  # namespaced loose:/bsa: keys + one * key per texture 
     return {f"loose:{k}" for k in loose} | {f"bsa:{k}" for k in bsa_keys} | {"*" + _MAP.sub("", k.replace("textures/pbr/", "textures/")).removesuffix(".dds")
            for k in (loose | bsa_keys) if wraps(k, "textures/", ".dds")}
 def tarjan_scc(graph):
-    idx, low, stack, on_s, out, cur = {}, {}, [], set(), [], 0
+    idx = {}
+    low = {}
+    stack = []
+    on_s = set()
+    out = []
+    cur = 0
     for root in sorted(graph):
         if root in idx: continue
         work = [(root, iter(sorted(gt(graph, root))), True)]
@@ -758,7 +756,7 @@ def _tier14_slot(name, cat=None):
         if low.startswith(pfx): return 14, i
     return (15, len(_T14B_ORDER) - 3) if (low.startswith("modops - ") or low.startswith("modops_")) else (None)
 def canonical_14tier_order(entries, mods_dir=None, *, masters_by_mod=None, disk_order=True):
-    mcount = {cf(k): (int(v) if isinstance(v, (int, str)) else len(v)) for k, v in (masters_by_mod or {}).items()}
+    mcount = {cf(k): (int(v) if isinstance(v, _T_SI) else len(v)) for k, v in (masters_by_mod or {}).items()}
     ranked = []
     for idx, raw in enumerate(entries):
         e = raw if is_dict(raw) else {"name": str(raw)}
@@ -809,7 +807,7 @@ def _blocks(low, above, group):
         order += groups
     kept = {i: g for i, (g, b) in enumerate(zip(order, blocks)) if b}
     cur = fill(kept.values())
-    for i in sorted(kept, reverse=True):  # never by size: one more mod would then move the others
+    for i in srev(kept):  # never by size: one more mod would then move the others
         if (nxt := fill([g for k, g in kept.items() if k != i])) is not None:
             del kept[i]
             cur = nxt
@@ -874,8 +872,8 @@ def _put_ini(path, *pairs):  # keeps every other byte: a name in an unknown enco
     text = functools.reduce(lambda t, pair: set_ini(t, *pair), pairs, old)
     if (text := text if "\r\n" in old else text.replace("\r\n", "\n")) != old: path.write_bytes(text.encode("utf-8", "surrogateescape"))
 def _ini_text(raw, key):
-    text = m[1] if (m := _rsearch(rf'(?m)^{key}="?(.*?)"?\r?$', raw)) else ""
-    return _QR114.sub(lambda m: chr(int(m[1], 16)) if m[1] else m[2], text)
+    text = m[1] if (m := _rsearch('(?m)^%s="?(.*?)"?\\r?$' % key, raw)) else ""
+    return _QR114.sub(lambda m: chr(i16(m[1])) if m[1] else m[2], text)
 def label_mods(mo2, lang, entries):
     mo2, first, path = Path(mo2), LABELS["first_id"], Path(mo2, 'modops/mo2-labels.json')
     was = read_json_dict(path)

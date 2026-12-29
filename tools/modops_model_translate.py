@@ -1,11 +1,6 @@
-import os, re
-from collections import Counter, defaultdict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from json import dumps as _jd, loads as _jl
-from pathlib import Path
 from modops_shared import use_shared, as_dict as _dict, is_link as _is_link, read_json_or as _json
 use_shared(globals())
-from struct import error as _serr
 from modops_owner_terms import file_stamp as _own_file_stamp
 from modops_s2twp import (
     poly_template as _s2t_poly_template, polysemy_candidates as _s2t_polysemy_candidates, unmatched_polysemy_chars as _s2t_unmatched_polysemy_chars,
@@ -17,8 +12,6 @@ from modops_vfs_engine import ArchiveUnverified as _vfs_ArchiveUnverified
 _EX0 = (OSError, ValueError, _serr, _vfs_ArchiveUnverified)
 def _ut(x): return tuple(dict.fromkeys(x))
 _ul = uniq
-from re import escape as _resc, search as _rs, sub as _rsub
-from types import SimpleNamespace
 import modops_models as models, modops_owner_terms as owner_terms, modops_s2twp as s2twp, modops_translate as tr, modops_vfs_engine as archives
 load_consts(globals(), "model_translate_rx")
 ROOT = REPO_ROOT
@@ -120,7 +113,7 @@ def official_glossary(game, profile_dir):
         if path.is_symlink() or nisf(path): continue
         try:
             inv = archives.bsa_inventory(path)
-            names = {cfn(r) for r in inv}
+            names = smap(cfn, inv)
             if not (any("_english." in n and n.replace("_english.", "_chinese.") in names for n in names if n.startswith("strings/"))
                     or {"interface/translate_english.txt", "interface/translate_chinese.txt"} <= names): continue
             st = path.stat()
@@ -159,7 +152,7 @@ def _cached_clean(source, rules, rules_sig, uid):
     if (hit := _AUTHORITY_SOURCE_CACHE.get(ck := (tok, rules_sig, uid))) is None:
         def fn(): return {k: _unified(k, v, rules) for k, v in _valid_terms(source).items()}
         ak = [tok, owner_terms.digest(), _own_file_stamp(tr.TAIWAN_UNIFY_PATH)[1:], _own_file_stamp(Path(tr.__file__))[1:]]
-        hit = _AUTHORITY_SOURCE_CACHE[ck] = disk_memo("auth", ak, fn, check=is_dict) if isinstance(tok, tuple) and tok[:1] == ("sha",) else fn()
+        hit = _AUTHORITY_SOURCE_CACHE[ck] = disk_memo("auth", ak, fn, check=is_dict) if is_tup(tok) and tok[:1] == ("sha",) else fn()
     return hit
 def _authority_tables(official, hand, overrides, learned):
     if _real_auth():
@@ -175,7 +168,7 @@ def _overrides(path=None): return {x["english"]: x["choose"] for x in _config_ro
 def _taiwan_terms(path=None):
     rows = [r for r in _config_rows(path, "cht-taiwan-terms.json",
         "terms") if gt_s(r, "mainland") and nsw(gs_o(r, "context"), "warn only")]
-    return tuple(sk({x.strip() for r in rows for x in r["mainland"].split("/") if x.strip()}, lambda x: (-len(x), x)))
+    return tuple(sk({x.strip() for r in rows for x in sp_s(r["mainland"]) if x.strip()}, lambda x: (-len(x), x)))
 def _ambiguous_examples(path=None):
     return [tuple(p) for r in _config_rows(path, "cht-s2t-ambiguous.json", "chars") for p in gt(r, "examples") if is_list(p) and leq(p,
             2) and allm(is_text, p)]
@@ -189,7 +182,7 @@ def _is_ui_item(item, surface=None):
 def _vmad_unified(text): return tr.taiwan_unify(text, surface="vmad", include_owner=False)
 _NUM_WORDS = qa_table("model_translate")["num_words"]
 def _num_words_cover(en, translated):
-    implied = {d for w, d in _NUM_WORDS.items() if _rs(rf"\b{w}\b", en, re.I)}
+    implied = {d for w, d in _NUM_WORDS.items() if _rs(rf"\b{w}\b", en, _RI)}
     leet = set(_LEET_DIGIT.findall(en))
     zh_d = {str(idx) for c in translated.replace("兩", "二") if (idx := tr._ZH_DIGITS.find(c)) >= 0}
     src_c = Counter(_QR101.findall(en))
@@ -218,7 +211,7 @@ def _poly_baseline_ok(en, translated, u_forms, taiwan):
     raw_tpl = j0(out) + _s2t_poly_template(en[pos:], slots)
     base_u = u_forms(raw_tpl)
     for k, cs in enumerate(slots):
-        tok = f"\ufdd0{k}\ufdd1"
+        tok = '\ufdd0%s\ufdd1' % k
         _c0 = cs[0]
         if u_forms(raw_tpl.replace(tok, _c0)) != tuple(f.replace(tok, _c0) for f in base_u):
             raw_tpl = raw_tpl.replace(tok, _c0)
@@ -386,8 +379,7 @@ def _split_long_book(source, *, limit=MAX_SOURCE_CHARS):
     ban(ntext(source) or lle(source, limit) or limit < 8, "source must be a longer book")
     segments = []
     joiners = []
-    pending = ""
-    prefix = ""
+    pending = prefix = ""
     def append(body):
         nonlocal pending, prefix
         if body:
@@ -463,7 +455,7 @@ def _mod_todo(sc, known, index, *, include_kept_source=False, english_words=()):
             vapp(mods, g["mod"], g if rep == text or tr.is_mojibake_text(rep) else {**g, "text": rep})
     res = []
     seen = set(known)
-    for mod, gaps in sk(mods.items(), lambda kv: cfk(kv, 0)):
+    for mod, gaps in sk(mods.items(), kcf(0)):
         place = {g["text"]: i for i, g in reversed(list(enumerate(gaps)))}  # file order: the lines of one conversation share a batch
         parts = tr.todo_batches(SimpleNamespace(gaps=gaps, parsed=sc.parsed), known=seen, index=index, include_kept_source=include_kept_source, english_words=english_words)
         res.extend(rows := sk(({**r, "mod": mod} for part in parts for r in part), lambda r: place[r["en"]]))
@@ -495,7 +487,7 @@ def _sync_profile_authority(profile, official_entries, hand, overrides):
     old_src = _dict(state.get("hand_sources"))
     htok = ga(hand, "_cache_token")
     if (not old_src and not learned and not state and not official_entries and not overrides
-            and isinstance(htok, tuple) and htok[:1] == ("sha",) and _real_auth()):
+            and is_tup(htok) and htok[:1] == ("sha",) and _real_auth()):
         if hand:
             if (sb := _STATE_BYTES_CACHE.get(htok)) is None:
                 sb = _STATE_BYTES_CACHE[htok] = disk_memo("st_b", [htok, SCHEMA], lambda: (
@@ -506,7 +498,7 @@ def _sync_profile_authority(profile, official_entries, hand, overrides):
             dk = (htok, owner_terms.digest(), _own_file_stamp(tr.TAIWAN_UNIFY_PATH)[1:], _own_file_stamp(Path(tr.__file__))[1:])
             if (db := _DICT_BYTES_CACHE.get(dk)) is None:
                 def _mk_db():
-                    raw = enc_u(jdump({"schema": tr.DICTIONARY_SCHEMA, "entries": {k: comb[k] for k in sorted(comb)}}, indent=2) + "\n")
+                    raw = enc_u(jdump({"schema": tr.DICTIONARY_SCHEMA, "entries": pick_k(comb, sorted(comb))}, indent=2) + "\n")
                     return raw, sha256_bytes(raw)
                 db = _DICT_BYTES_CACHE[dk] = disk_memo("dt_b", dk, _mk_db)
             arb_p(target, db[0])
@@ -617,7 +609,7 @@ def _load_rule_inputs(ctx, profile, official_loader=None, live=False):
     return official, off_ent, amb, hand, overrides, taiwan, s2t, _rules_digest(official, off_ent, hand, overrides, taiwan, s2t)
 def _queue_current_rules(ctx, profile, *, official_loader=None): return _load_rule_inputs(ctx, profile, official_loader)[7]
 def _queue_plan(ctx, profile, *, scan=None, official_loader=None, live=False):
-    sc = scan if scan is not None else tr.scan_profile(ctx)
+    sc = (scan if scan is not None else tr.scan_profile(ctx))
     left = ga(sc, "harvested")  # the todo of the last fill: its harvest is on disk, and only its own texts are looked at
     harvested = {k: tr.taiwan_unify(v, include_owner=False) for k, v in owner_terms.apply_table(tr.harvest_dictionary(sc)["entries"] if left is None else left).items()}
     official, off_ent, amb, hand, overrides, taiwan, s2t, rules_id = _load_rule_inputs(ctx, profile, official_loader, live)
@@ -705,7 +697,7 @@ def _strict_json(raw):
             ban(k in out, "duplicate JSON key")
             out[k] = v
         return out
-    return _jl(raw.decode("utf-8-sig"), object_pairs_hook=pairs)
+    return _jl(dec_s(raw), object_pairs_hook=pairs)
 def _queue_key(root):
     loc = str(Path(root).resolve())
     return loc.casefold() if is_nt() else loc
@@ -738,7 +730,7 @@ def export_translation_queue(ctx, directory, *, scan=None, official_loader=None,
     if nisf(mpath) or _strict_json(_checked_queue_file(mpath, size=MAX_MANIFEST_FILE)) != manifest: _save(mpath, manifest)
     exports = dict(_dict(vget(plan, "state", "exported_queues")))
     exports[_queue_key(root)] = mk('schema rules_id profile files',
-        QUEUE_SCHEMA, plan["rules_id"], manifest["profile"], {r["file"]: {k: r[k] for k in _QT301 if k in r} for r in entries},
+        QUEUE_SCHEMA, plan["rules_id"], manifest["profile"], {r["file"]: pick_in(r, _QT301) for r in entries},
     )
     plan["state"]["exported_queues"] = exports
     _save(plan["state_path"], plan["state"])
@@ -759,7 +751,7 @@ def _original_fill_txt_sources(scan):
             try:
                 if (raw_tx := sub2(orig, -1, 1).read_bytes()).startswith(b"\xff\xfe"): yield rel, sub2(orig, -1, 0), [v for _,
                         v in tr._translation_txt_pairs(raw_tx)]
-            except (OSError, UnicodeError, ValueError): continue
+            except _E_OUV: continue
 def _current_scan_rows(plan):
     idx = plan["enforced_index"]
     def terms_for(txt, cls): return [t for t in _tra_glossary_hits(txt, idx) if _tra_glossary_term_occurs(txt, t[0])] if cls == "EN" else []
@@ -802,11 +794,15 @@ def _verified_fill_identity_rows(scan, source_rows):
         elif lne(ids, 1): amb.add(k)
     return verified, amb
 def _queue_items(prompt, record, *, source_rows, dictionary, learned, stale, fill_bridge=None, fill_ambiguous=(), gone_reasons=None):
-    ban(nis(prompt, bytes) or lgt(prompt.decode("utf-8-sig"),
+    ban(nis(prompt, bytes) or lgt(dec_s(prompt),
             MAX_PROMPT) or sha256_bytes(prompt) != record["prompt_sha256"], "queue prompt invalid, oversized or SHA256 mismatch")
     doc = _strict_json(prompt)
     ban(ndict(doc) or nlist(doc.get("items")) or lne(doc["items"], record["count"]), "queue prompt items mismatch")
-    batch, covered, gone, seen, order = [], set(), set(), set(), []
+    batch = []
+    covered = set()
+    gone = set()
+    seen = set()
+    order = []
     for it in doc["items"]:
         ban(ndict(it) or type(it.get("text")) is not str or nall((gt_s(it, k)
                 for k in _QT987)) or nlist(it.get("terms")), "queue prompt item invalid")
@@ -854,7 +850,7 @@ def _legacy_queue_records(root):
     ban(lgt(val, 100000), "legacy queue manifest too large")
     recs = {}
     for r in val:
-        if is_dict(r) and _valid_queue_row(r.get("file"), r) and r["mod"]: recs.setdefault(r["file"], {k: r[k] for k in _QT4})
+        if is_dict(r) and _valid_queue_row(r.get("file"), r) and r["mod"]: recs.setdefault(r["file"], pick_k(r, _QT4))
     return "LEGACY", list(recs.values()), len(val) - len(recs)
 def _evaluate_import(batch, answers, plan, *, ignored=(), allow_revised=()):
     wanted = plks(batch, "en") | set(ignored)
@@ -1060,7 +1056,7 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
     target = _safe_output(profile / LEARNED_FILE)
     limit = _dict(_dict(_json(ctx.catalogue, {})).get("scale")).get("translate_batches_per_run", DEFAULT_BATCH_LIMIT) if max_batches is None else max_batches
     limit = limit if is_int(limit) and 0 <= limit <= 100000 else DEFAULT_BATCH_LIMIT
-    sel = listing if listing is not None else models.detect(settings=settings, profile_dir=profile)
+    sel = (listing if listing is not None else models.detect(settings=settings, profile_dir=profile))
     first = nx((r["backend"] for r in gl(gmap(sel, "jobs"), "translate") if og(r, "backend")))
     if (choices := list(_choices(sel))) and sub2(choices, 0, 0) != first:
         report('[models-translate] {} unavailable; using configured {} subscription fallback'.format(first, sub2(choices, 0, 0)))
@@ -1089,7 +1085,10 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None, listing=
         return saw, _translate_batch(batch, choices=choices, deadline=min(end_at, mono() + BATCH_TIMEOUT), runner=monitored, settings=settings, listing=sel, profile=profile, fixed=plan["fixed"], **_check_options(plan))
     workers = workers or (1 if runner else PARALLEL)
     running = {}
-    flush_every, dirty_dict, dirty_state, unsaved, last_save = (1 if runner else SAVE_EVERY), False, False, 0, mono()
+    flush_every = 1 if runner else SAVE_EVERY
+    dirty_dict = dirty_state = False
+    unsaved = 0
+    last_save = mono()
     def _flush(force=False):
         nonlocal dirty_dict, dirty_state, unsaved, last_save
         if not (dirty_dict or dirty_state): return

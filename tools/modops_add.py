@@ -1,18 +1,7 @@
-import contextlib, datetime as dt, functools, json, os, re, shutil, struct, sys, urllib.parse, zipfile
-from collections import Counter
+import datetime as dt, urllib.parse, zipfile
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from modops_shared import use_shared
 use_shared(globals(), 'add_rx')
-from os.path import join as _pjoin
-from re import I as _RI, compile as _rcomp, escape as _resc, fullmatch as _rfull, search as _rsearch
-from urllib.parse import quote as _uquote, unquote as _unq
-from json import dumps as _jd
-from re import match as _rm
-from contextlib import suppress as _sup
-from os.path import isdir as _op_isd
-from tempfile import TemporaryDirectory as _TempDir
-from zipfile import ZipFile as _ZipFile
 _CONTENT_EXTS_ALL = (*CONTENT_EXTENSIONS, *(e.upper() for e in CONTENT_EXTENSIONS))
 def foreign(name, english=_EN_RE): return bool(FOREIGN.search(text_of(name)) and nrx(english, str(name)) and nrx(CHINESE, str(name)))
 def foreign_page(info, *texts):  # Nexus tags a translation page "Translation"; Traditional Chinese and English translations pass
@@ -46,21 +35,29 @@ def parse_url(value):
             repository = m[2].removesuffix(".git")
             repo = f"{owner}/{repository}"
             tag = _unq(m[3]) if m[3] else None
-            if any(p.startswith(".") or p.endswith(".") or p in _QT938 for p in (owner,
-                    repository) if p) or (tag and (tag.startswith(".") or tag.endswith("."))):
+            if (not owner or not repository
+                    or any(p.startswith(".") or p.endswith(".") or p in _QT938 for p in (owner, repository))
+                    or (tag and (tag.startswith(".") or tag.endswith(".")))):
                 return _unsupported("noncanonical GitHub owner/repository/tag")
             return _unsupported("invalid release tag") if tag and nfm(_QR104, tag) else mk('kind repo tag canonical',
                 "github", repo, tag, f"https://github.com/{repo}" + (f"/releases/tag/{tag}" if tag else ""),
             )
     if host == "gitlab.com" and not url.query:
         if m := _QR9004.fullmatch(url.path):
-            repo = m[1]
+            repo = m[1].removesuffix(".git")
+            parts = sp_s(repo)
             tag = _unq(m[2]) if m[2] else None
+            if llt(parts, 2) or any(not p or p.startswith(".") or p.endswith(".") or p in _QT938 for p in parts):
+                return _unsupported("noncanonical GitLab repository")
             if tag and nfm(_QR104, tag): return _unsupported("invalid release tag")
             return mk('kind repo tag canonical', "gitlab", repo, tag, f"https://gitlab.com/{repo}" + (f"/-/releases/{tag}" if tag else ""))
     if host == "codeberg.org" and not url.query:
         if m := GITHUB_PATH.fullmatch(url.path):
-            repo = f"{m[1]}/{m[2].removesuffix('.git')}"
+            owner = m[1]
+            repository = m[2].removesuffix(".git")
+            if not owner or not repository or any(p.startswith(".") or p.endswith(".") or p in _QT938 for p in (owner, repository)):
+                return _unsupported("noncanonical Codeberg owner/repository")
+            repo = f"{owner}/{repository}"
             tag = _unq(m[3]) if m[3] else None
             if tag and nfm(_QR104, tag): return _unsupported("invalid release tag")
             return mk('kind repo tag canonical', "codeberg", repo, tag, f"https://codeberg.org/{repo}" + (f"/releases/tag/{tag}" if tag else ""))
@@ -92,8 +89,8 @@ def manifest_paths(paths):
     if not paths: return mk('known plugins dlls bsa scripts fomod', False, [], [], [], [], False)
     found = [sl(n) for i in paths if is_text(n := (gor2(i, "filePath", "fileName") or i.get("path") if is_dict(i) else i)) and n]
     return mk('known plugins dlls bsa scripts fomod', True, sorted({Path(p).name for p in found if cfin(Path(p).suffix, _QT939)}),
-            sorted(p for p in found if p.lower().endswith(".dll")), sorted(p for p in found if p.lower().endswith(".bsa")), sorted(p for p in found
-                    if p.lower().endswith(".pex")), any("fomod/moduleconfig.xml" in p.casefold() for p in found))
+            sorted(p for p in found if cf_end(p, ".dll")), sorted(p for p in found if cf_end(p, ".bsa")), sorted(p for p in found
+                    if cf_end(p, ".pex")), any("fomod/moduleconfig.xml" in p.casefold() for p in found))
 def dlc_rows(rows): return [{"name": n, "dlcName": n, "externalRequirement": True} for r in rows or () if is_dict(r) for n in [gor(gmap(r,
     "gameExpansion"), "name", "DLC")]]
 def nexus_metadata(modid):
@@ -115,7 +112,7 @@ def nexus_file_contents(modid, fileid, *, page=80, max_pages=25, raise_on_api_er
     import modops
     base = "fileId:[{value:$file}],gameId:[{value:1704}]"
     exts = ",".join(f'{{value:"{e}"}}' for e in _CONTENT_EXTS_ALL)
-    wanted = 'filter:[{{op:OR,fileExtensionExact:[{}],fileNameWildcard:[{}]}}]'.format(exts, ",".join(f'{{value:"{n}"}}' for n in CONTENT_NAMES))
+    wanted = 'filter:[{{op:OR,fileExtensionExact:[{}],fileNameWildcard:[{}]}}]'.format(exts, ",".join('{value:"%s"}' % n for n in CONTENT_NAMES))
     query = (f"query($file:Int!,$offset:Int!){{all:modFileContents(filter:{{{base}}},count:25){{totalCount nodes{{modId filePath}}}} "
              f"sel:modFileContents(filter:{{op:AND,{base},{wanted}}},count:{int(page)},offset:$offset){{totalCount nodes{{modId filePath}}}}}}")
     try:
@@ -147,7 +144,7 @@ def github_metadata(repo, tag):
     if is_list(rel): rel = next((r for r in rel if ng(r, "prerelease")), rel[0] if rel else {})
     now = _QR106.match(gs_s(rel, "html_url"))
     return mk('repo name author version updated adult description files contents metadata_complete',
-        now[1] if now else repo, repo.split("/")[-1], repo.split("/")[0], rel.get("tag_name") or tag or "", rel.get("published_at"), False,
+        now[1] if now else repo, sp_s(repo)[-1], sp_s(repo)[0], rel.get("tag_name") or tag or "", rel.get("published_at"), False,
         gstr(rel,
         "body"),
         [a for a in glist(rel, "assets") if extl(Path(gs(a, "name"))) in _QT940],
@@ -189,7 +186,7 @@ def _exclusive(catalogue, rules, modid, *, name="", category=""):
         inst_names = smap(cf, gt(item, "mod_names"))
         if not (matches := modid in members) and nrx(excluded, name):
             try: matches = bool(_rsearch(gor(item, "match_words", r"(?!)"), name, _RI) or _rsearch(gor(item, "category_words", r"(?!)"), str(category), _RI))
-            except re.error: continue
+            except _rerr: continue
         if not matches: continue
         present = [gnm(r) for r in entries if gt1(r, "enabled") and (gin(r, "modid", members) or cf(gs(r, "name")) in inst_names) and gne(r,
                 "modid", modid)]
@@ -207,7 +204,7 @@ def exclusive_conflicts(rules, rows):
         if lge(hit, 2): ap(found, item.get("group", "exclusive"), gs(item, "reason"), [n for ns in hit for n in ns])
     return found
 def _reason(row, message, verdict=None):
-    blocking = row.setdefault("blocking", [])
+    blocking = sdl(row, "blocking")
     if message.startswith(_QT20) and message not in blocking:
         blocking.append(message)
     if message not in row["reasons"]:
@@ -216,7 +213,7 @@ def _reason(row, message, verdict=None):
     order = mk('ACCEPT REVIEW NEEDS_CHOICE UPDATE_AVAILABLE ALREADY_INSTALLED REJECT UNSUPPORTED_SOURCE', 0, 1, 2, 3, 3, 4, 4)
     if verdict and vge(order, verdict, order[row["verdict"]]): row["verdict"] = verdict
     return row
-def _describe(row, info, fallback): row.update(name=str(gor(info, "name", fallback)), **{k: info.get(k) for k in _QT18})
+def _describe(row, info, fallback): row.update(name=str(gor(info, "name", fallback)), **pick_g(info, _QT18))
 def _row_from_source(parsed, info, chosen, manifest):
     from modops_sort import entry_category
     name = str(gnm(info) or parsed.get("repo") or "")
@@ -268,7 +265,7 @@ def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata, 
         result["files"] = [mk('file_id name category version description',
             f.get("fileId"), gnm(f), f.get("category"), f.get("version"), f.get("description"),
         ) for f in files if is_dict(f)]
-        chosen, notes = choose_file(files, file_id if file_id is not None else parsed["fileid"])
+        chosen, notes = choose_file(files, (file_id if file_id is not None else parsed["fileid"]))
         if chosen is None: return _reason(result, notes[0] if notes else "file choice required", "NEEDS_CHOICE")
         _k0 = chosen["fileId"]
         result["file_id"] = _k0
@@ -405,8 +402,8 @@ def _selected_entry(row):
                 "GitHub archive tag/asset unverified")
         if gne(entry, "url",
                 'https://github.com/{}/releases/download/{}/{}'.format(repo, _uquote(tag, safe=''),
-                        _uquote(archive, safe=''))) or not _QR9012.fullmatch(gs_o(entry, "sha256")): raise _error("GitHub archive host/repo/hash unverified")
-    elif not _QR9012.fullmatch(gs_o(src, "sha256")) or vne(parsed, "canonical",
+                        _uquote(archive, safe=''))) or nfm(_QR9012, gs_o(entry, "sha256")): raise _error("GitHub archive host/repo/hash unverified")
+    elif nfm(_QR9012, gs_o(src, "sha256")) or vne(parsed, "canonical",
             'archive:{}/{}'.format(src['sha256'], src.get('archive'))): raise _error("archive source changed since the check")
     return entry
 def apply_selected(ctx, catalogue, results, *, include_review=False, selected_keys=None, budget=None):
@@ -465,7 +462,7 @@ def apply_selected(ctx, catalogue, results, *, include_review=False, selected_ke
         raise
     return mk('applied backup manual_page size', plk(additions, "name"), str(backup), str(page) if pending or nexus else None, target_size)
 # One question, one answer: does this mod fit my list? Facts first, then System One and Claude for what facts leave open.
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = REPO_ROOT
 JUDGE = read_json(REPO_ROOT / 'config/add-rules.json')
 ARCHIVES = _QT14
 SAY = dict(JUDGE["zh"])
@@ -585,9 +582,9 @@ def overlaps(root, mods, paths):
     tree = {}
     hits = {}
     for p in paths:
-        *dirs, leaf = p.split("/")
+        *dirs, leaf = sp_s(p)
         node = tree
-        for d in dirs: node = node.setdefault(d, {})
+        for d in dirs: node = sdd(node, d)
         add_s(node, "", leaf)
     def walk(node, rel, left):
         for m in left if "" in node else ():
@@ -605,7 +602,7 @@ def _budget(ctx, catalogue, lights):
     def names(rows): return {p.casefold() for e in rows for p in gseq(e, "plugins")}
     _k1 = catalogue['entries']
     rows = lflt(running, _k1)
-    new = [e for e in _k1 if running(e) and nisd(mp(ctx, e["name"]))]
+    new = [e for e in _k1 if running(e) and nisd(ent_dir(ctx, e))]
     gone = names(e for e in _k1 if not running(e)) - names(rows)
     lights = {**{p.casefold(): on for job in gseq(read_json_or(pf(ctx, STATE)) or {}, "pending") for p, on in (gmap(job, "lights")).items()},
         **{p.casefold(): on for p, on in lights.items()}}
@@ -639,7 +636,7 @@ def mentions(text, active, modid):
     return said, uniq(no)
 def loot_says(ctx, catalogue, plugins):  # (mods it calls incompatible, patches it asks for) with these plugins next to ours
     import modops_bashtags as B, modops_compat_patches as cpp
-    try: masters = B.load_masterlist(Path(ctx.tools, 'loot-data/games/Skyrim Special Edition/masterlist.yaml'))
+    try: masters = B.load_masterlist(tl_p(ctx, 'loot-data/games/Skyrim Special Edition/masterlist.yaml'))
     except _E_OV: return ([], [])
     order = [*active_plugins_list(ctx.profile_dir), *plugins]
     new = cfs(plugins)
@@ -745,7 +742,7 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
     if veq(parsed, "kind", "github"):
         try: found = dict(github(parsed["repo"], parsed.get("tag")))
         except (modops.ModopsError, OSError, ValueError): raise Verdict("busy", reason("GitHub metadata")) from None
-        parsed.update(repo=found.get("repo") or parsed["repo"], canonical=parsed["canonical"].replace(parsed["repo"], found.get("repo") or parsed["repo"]))
+        parsed.update(repo=(found.get("repo") or parsed["repo"]), canonical=parsed["canonical"].replace(parsed["repo"], (found.get("repo") or parsed["repo"])))
     nx, (entries, _), zh, plan["archive"], infos = veq(parsed, "kind", "nexus"), _existing(catalogue), card["zh"], str(path) if path else None, {}
     held = [e for e in entries if (vin(parsed, "modid", (gmid(e), *(gseq(e, "nexus_alias_modids")))) if nx else gcf(e, "repo") == gcf(parsed, "repo"))]
     on = lflt(running, held)
@@ -773,7 +770,7 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
         name = text_of(gor2(req, "modName", "name"))
         met = any(reqs._requirement_in_group(mid, name, g) and any(reqs._declared_group_member(e, g) for e in active) for g in reqs._KNOWN_ALTERNATIVES)
         return not (met or _rsearch(JUDGE["optional"],
-            gs_o(req, "notes")) or only_vr(name) or src._idents({"name": name}) & known and mid not in {gmid(e) for e in active})
+            gs_o(req, "notes")) or only_vr(name) or src._idents({"name": name}) & known and mid not in smap(gmid, active))
     def page(modid):
         info = infos[modid] = dict(nexus(modid))
         fid = parsed["fileid"] if nx and modid == parsed["modid"] else None
@@ -800,11 +797,11 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
             "digest": f"sha256:{repo}"}],
         ) if veq(parsed, "kind", "direct") else found
         rank = lambda f: (veq(f, "name", parsed.get("asset")), rx_b(OK_RUNTIME, f["name"].replace("_", " ")),
-                not src._bad_rt(f["name"].replace("_", " ")), not _QR9013.search(f["name"]), -vl(f, "name"))
+                not src._bad_rt(f["name"].replace("_", " ")), nrx(_QR9013, f["name"]), -vl(f, "name"))
         info["files"] = sk((f for f in gseq(info, "files") if src._safe_arc(gnm(f))), rank)[-1:]
         for f in info["files"]:
             if not path and gs_o(f, "digest").startswith("sha256:") and (gnum(f,
-                    "size")) < 1 << 30: plan["archive"] = str(modops.download_verified(f["browser_download_url"], Path(ctx.downloads, f["name"]),
+                    "size")) < 1 << 30: plan["archive"] = str(modops.download_verified(f["browser_download_url"], dl_p(ctx, f["name"]),
                             f["digest"][7:]))
             if (_c0 := plan["archive"]): arcs[None], info["contents"] = Path(_c0), only_chosen(Path(_c0), {"name": info["name"], "tier": size.selected_size(ctx, catalogue)},
                     archive_rows(ctx, Path(_c0)))
@@ -842,7 +839,7 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
         why = str(gor2(old, "exclude_reason", "evicted") or old.get("disabled_reason") or "")
         same_file = not nx or gin(old, "fileid", (None, row["file_id"]))
         _, kind, *said = history(old)
-        if kind == "base" and smap(src.requirement_modid, gseq(infos[parsed["modid"]], "asked")) & ({gmid(e) for e in active} | {m for m,
+        if kind == "base" and smap(src.requirement_modid, gseq(infos[parsed["modid"]], "asked")) & (smap(gmid, active) | {m for m,
             _ in here}) or "缺少" in why and any(f"「{e['name']}" in why for e in active): continue  # its base is here now
         if kind == "textures" and _dependents(active, [old["name"]]): continue
         winner = _QR132.search(why) if "取代" in why else None
@@ -1167,7 +1164,7 @@ def run_add(args):
         if args.accept:
             try: card = accept(ctx, args.accept, allow_replace=True if allow_replace else None)
             except modops.ModopsError as exc:
-                print(f"ERROR: {exc}")
+                pfm('ERROR: {}', exc)
                 return 2
         else:
             catalogue = modops.load_json(ctx.catalogue)

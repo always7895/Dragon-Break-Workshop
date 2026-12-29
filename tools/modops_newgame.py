@@ -1,8 +1,7 @@
-import mmap, re, struct, time
-from pathlib import Path, PurePosixPath
+import mmap
+from pathlib import PurePosixPath
 from modops_shared import use_shared
 use_shared(globals(), 'newgame_c')
-from json import dumps as _jdumps
 from modops_win32 import dll as wdll
 from modops_worldqa import _try_or
 _NG = qa_table("newgame")
@@ -29,7 +28,7 @@ def _safe_relative(value):
 def render_file(spec):
     if "json" in spec: return enc_u(jdump(spec["json"], indent=2, sort_keys=True) + "\n")
     if "ini" in spec:
-        return enc_u(jn([ln for sec, pairs in vit(spec, "ini") for ln in ([f"[{sec}]", *(f"{k}={v}" for k, v in pairs.items()), ""])]))
+        return enc_u(jn([ln for sec, pairs in vit(spec, "ini") for ln in (['[%s]' % sec, *(f"{k}={v}" for k, v in pairs.items()), ""])]))
     if "text" in spec: return enc_u(vs(spec, "text"))
     raise NewGameError("file spec needs json, ini or text")
 def plan(spec, mods_installed):
@@ -61,7 +60,7 @@ def apply_defaults(ctx, spec, *, snapshot, restore, installed_names=()):
     snap = snapshot(ctx, mods=[target.name])
     try:
         for rel, data in _c0.items():
-            path = target.joinpath(*rel.split("/"))
+            path = target.joinpath(*sp_s(rel))
             mkdirp(path)
             path.write_bytes(data)
         wtext(receipt_path, _jdumps({"schema": SCHEMA, "files": digest}, indent=1, sort_keys=True) + "\n")
@@ -74,7 +73,7 @@ def resolve_saves_dir(ctx):
     if profile is not None and isf(settings := Path(profile, "settings.ini")):
         if amap(_QR104.match, rtext(settings, "utf-8-sig").splitlines()):
             return Path(profile, "saves")
-    return Path(ctx.ini, "Saves")
+    return ini_p(ctx, "Saves")
 def saves_exist(saves_dir):
     return bool(_try_or(lambda: any(Path(saves_dir).glob("*.ess")), False))
 def resolve_steps(spec, *,
@@ -182,9 +181,9 @@ def resolve_ap_refs(plugin_path, load_order, *, is_light=False, plugin=AP_PLUGIN
             strings = {sid: dec_r(entry_text("strings", raw)) for sd in lflt(isd, (path.with_name("Strings"),
                     path.with_name("strings")))[:1] for sf in sd.iterdir() if sf.is_file() and cfeq(sf.name,
                             f"{path.stem}_english.strings".casefold()) for sid, raw in table_entries(sf.read_bytes(), "strings")} if loc else {}
-            with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+            with rd_mmap(handle) as mm:
                 for pos, kind, flags, formid, end, _ in iter_records(mm, size, header["start"]):
-                    if kind in (b"NAVM", b"NAVI") or formid >> 24 != own: continue
+                    if kind in _QT4046 or formid >> 24 != own: continue
                     (body), (base, vmad, full) = (_decompress(mm[pos + 24:end]) if flags & COMPRESSED else mm[pos + 24:end]), (None, b"", None)
                     for tag, payload in iter_subrecords(body):
                         if tag == b"VMAD": vmad = payload
@@ -205,7 +204,7 @@ def resolve_ap_refs(plugin_path, load_order, *, is_light=False, plugin=AP_PLUGIN
     names = set()
     for label in wanted:
         found = direct[label] | {f for f, base in refrs if base in bases[label]}
-        _must_ng(bool(found), f"AP {label} reference not found in the plugin")
+        _must_ng(bool(found), 'AP %s reference not found in the plugin' % label)
         result[label] = [runtime_formid(load_order, plugin, f & 0xFFFFFF, is_light) for f in sorted(found)]
         names |= {cells.get(f) for f in found if cells.get(f)}
     result["start_cells"] = sorted(names)
@@ -214,7 +213,7 @@ def save_header(path):
     from modops_vfs_engine import SAVE_MAGIC, Cursor, SaveFormatError
     with Path(path).open("rb") as handle:
         if handle.read(len(SAVE_MAGIC)) != SAVE_MAGIC: raise SaveFormatError("invalid TESV_SAVEGAME magic")
-        cursor = Cursor(handle.read(struct.unpack("<I", handle.read(4))[0]))
+        cursor = Cursor(handle.read(_upk("<I", handle.read(4))[0]))
     cursor.number("<I")
     cursor.number("<I")
     return mk('player level location date', cursor.wstring(header=True), cursor.number("<I"), cursor.wstring(header=True), cursor.wstring(header=True))
@@ -263,7 +262,7 @@ def prove_autosave(sender, pid, saves_dir, *, sleep=time.sleep, slot=SAVE_SLOT, 
     for _ in range(polls):
         sleep(1.5)
         now = snapshot_saves(saves_dir)
-        if (made := [n[:-4] for n in new_cycle_saves(start, now, slot) if n.lower().endswith(".ess")]) and now == previous:
+        if (made := [n[:-4] for n in new_cycle_saves(start, now, slot) if cf_end(n, ".ess")]) and now == previous:
             return {**cosave_status(saves_dir, made[0]), "save": made[0]}
         previous = now
     return _unverified("NO_AUTOSAVE_WRITTEN")

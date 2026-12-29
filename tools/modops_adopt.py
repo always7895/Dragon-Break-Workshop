@@ -1,9 +1,6 @@
-from os.path import abspath as _op_abspath, basename as _op_basename
-import codecs, hashlib, os, stat, time
-from pathlib import Path
+import codecs
 from modops_shared import use_shared, parse_ess_masters as _parse_ess_masters
 use_shared(globals(), 'adopt_c')
-from os.path import isabs as _op_isabs
 class AdoptError(RuntimeError):
     def __init__(self, code, message="", detail=None):
         super().__init__(f"{code}: {message}" if message else code)
@@ -15,7 +12,7 @@ def _is_link_or_junction(p): return Path(p).is_symlink() or is_unsafe_reparse(p)
 def _retry_io(fn, target):
     for i in range(5):
         if os.path.lexists(target):
-            try: os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+            try: _chmod(target, stat.S_IWRITE | stat.S_IREAD)
             except OSError: pass
         try: return fn()
         except FileNotFoundError: return
@@ -31,7 +28,7 @@ def _unescape_qsettings(val):
     s = strip_s(val)
     if m := _BYTEARRAY_RE.match(s): return dec_r(codecs.escape_decode(enc_u(m[1]))[0])
     return s[1:-1].replace('\\"', '"').replace("\\\\", "\\") if lge(s, 2) and veq(s, 0, '"') and veq(s, -1, '"') else s.replace("\\\\", "\\")
-def _read_lines(p): return p.read_bytes().decode("utf-8-sig", "replace").splitlines()
+def _read_lines(p): return dec_sr(p.read_bytes()).splitlines()
 def _pos_int(v): return int(v) if str(v).isdigit() and int(v) > 0 else None
 def parse_mo2_ini(ini_path):
     p = _abs(ini_path)
@@ -44,7 +41,7 @@ def parse_mo2_ini(ini_path):
         if wraps(s, "[", "]"): sec = scf(s[1:-1])
         elif "=" in s:
             k, _, v = s.partition("=")
-            out.setdefault(sec, {})[scf(k)] = _unescape_qsettings(v)
+            sdd(out, sec)[scf(k)] = _unescape_qsettings(v)
     return out
 def _resolve_mo2_dir(val, base_dir, default_sub):
     if not val: return _abs(base_dir / default_sub)
@@ -75,7 +72,7 @@ def discover_existing_mo2(*, mo2_path=None, candidates=None, local_appdata=None)
             seen.add(k)
             found.append(_inspect_mo2_dir(ad, mode=mode))
     for c in (candidates or ()): add(c, "portable")
-    raw_la = local_appdata if local_appdata is not None else env("LOCALAPPDATA")
+    raw_la = (local_appdata if local_appdata is not None else env("LOCALAPPDATA"))
     if (la_s := strip_s(raw_la or "")) and isd(groot := Path(la_s, "ModOrganizer")):
         for ch in sdir(groot):
             if isd(ch) and not _is_link_or_junction(ch): add(ch, "global")
@@ -87,9 +84,9 @@ def discover_existing_mo2(*, mo2_path=None, candidates=None, local_appdata=None)
 def _fsync_copy_verified(src, dst):
     src_p = _abs(src)
     dst_p = _abs(dst)
-    h = hashlib.sha256()
+    h = _h256()
     mkdirs(Path(_io_path(dst_p.parent)))
-    lp_src, lp_dst, lp_tmp = map(_io_path, (src_p, dst_p, dst_p.with_name('.{}.{}.tmp'.format(dst_p.name, os.getpid()))))
+    lp_src, lp_dst, lp_tmp = map(_io_path, (src_p, dst_p, dst_p.with_name('.{}.{}.tmp'.format(dst_p.name, _getpid()))))
     try:
         with open(lp_src, "rb") as rf, open(lp_tmp, "wb") as wf:
             while chunk := rf.read(1 << 20):
@@ -268,12 +265,12 @@ def split_overwrite_for_adoption(mo2_base, target_profile_name, backup_root, *, 
                 if nisd(pdir) or _is_link_or_junction(pdir) or cfeq(pdir.name, cf(target_profile_name)) or nisf(ml := pdir / "modlist.txt"): continue
                 bak = snap_dir / f"{pdir.name}.modlist.txt"
                 ap_d(snap_modlists, 'profile orig backup sha256', pdir.name, str(ml), str(bak), _fsync_copy_verified(ml, bak))
-                raw = ml.read_bytes().decode("utf-8-sig", "replace")
+                raw = dec_sr(ml.read_bytes())
                 lines = slines(raw)
                 nl = "\r\n" if "\r\n" in raw else "\n"
                 ins = ([f"+{gen_mod}{nl}"] if moved_gen else []) + ([f"+{user_mod}{nl}"] if moved_user else [])
                 idx = 1 if lines and lines[0].startswith("#") else 0
-                if idx and new(lines[idx - 1], ("\n", "\r")): lines[idx - 1] += nl
+                if idx and new(lines[idx - 1], _QT4012): lines[idx - 1] += nl
                 atomic_replace_bytes(ml, enc_u(j0([*lines[:idx], *ins, *lines[idx:]])))
         for src, bak_f, sha in srcs:
             _unlink_win32(src)
@@ -292,14 +289,14 @@ def _read_profile_settings(profile_dir):
     ini = parse_mo2_ini(Path(profile_dir, "settings.ini"))
     st = {**(next(iter(ini.values())) if ini else {}), **gmap(ini, "settings"), **gmap(ini, "general")}
     fg = lambda a, b: cf(gor2(st, a, b) or "false") == "true"
-    return mk('local_saves local_settings', fg("local_saves", "localsaves"), fg("local_settings", "localsettings"))
+    return {'local_saves': fg("local_saves", "localsaves"), 'local_settings': fg("local_settings", "localsettings")}
 def _write_profile_settings(src_ini, dst_ini, local_saves):
     lines = _read_lines(src_ini) if isf(src_ini) else []
     out = []
     sec = ""
     seen = set()
     has_sec = False
-    req = (("local_saves", "true" if local_saves else "false"), ("local_settings", "true"), ("AutomaticArchiveInvalidation", "true"))
+    req = (("local_saves", "true" if local_saves else "false"), _QT4011, _QT4010)
     def _flush(): out.extend(f"{k}={v}" for k, v in req if cfnin(k, seen))
     for ln in lines:
         s = ln.strip()
@@ -308,7 +305,7 @@ def _write_profile_settings(src_ini, dst_ini, local_saves):
             if (sec := scf(s[1:-1])) in _ADOPT_SET_SECS:
                 has_sec = True
                 seen = set()
-        elif sec in _ADOPT_SET_SECS and "=" in s and nsw(s, ("#", ";")):
+        elif sec in _ADOPT_SET_SECS and "=" in s and nsw(s, _QT4009):
             if (idx := _ADOPT_SET_KEYS.get(scf(s.partition("=")[0]))) is not None:
                 if cfin((hit := req[idx])[0], seen): continue
                 seen.add(cfk(hit, 0))
@@ -318,7 +315,7 @@ def _write_profile_settings(src_ini, dst_ini, local_saves):
     elif not has_sec: out.extend(["[General]", *(f"{k}={v}" for k, v in req)])
     atomic_replace_bytes(dst_ini, enc_u(jn(out) + "\n"))
 def _s_local_save_path(ini_dir):
-    for name in ("SkyrimCustom.ini", "Skyrim.ini"):
+    for name in _QT4008:
         if val := g2(parse_mo2_ini(Path(ini_dir, name)), "general", "slocalsavepath"): return val.strip("\\/")
     return "Saves"
 def _detect_root_enb(game_root, mods_dir=None, enabled_mods=()):
@@ -382,7 +379,7 @@ def run_four_point_gate(game_root, mods_dir, enabled_mods, *, save_pinned=(), ac
             continue
         plugs = _mod_plugins(folder)
         pinned_hit = [p for p in plugs if cf(p) in pinned_cf]
-        if not plugs or not pinned_hit: ap_d(auto_disabled, 'mod dlls', mod, [d.name for d in bad_dlls])
+        if not plugs or not pinned_hit: ap_d(auto_disabled, 'mod dlls', mod, names(bad_dlls))
         elif allow_dll_strip_clone:
             winning_compat.update(good_dlls)
             clone_name = f"{cpfx}{mod}"
@@ -395,7 +392,7 @@ def run_four_point_gate(game_root, mods_dir, enabled_mods, *, save_pinned=(), ac
                     if lgt(str(dst), 255) or lgt(str(dst.parent), 247): raise AdoptError("CLONE_PATH_TOO_LONG", str(dst))
                     ap(files_to_copy, src, dst)
             ap(clone_plan, mod, clone_name, clone_dir, bad_dlls, files_to_copy)
-        else: ap_d(hybrid_conflicts, 'mod dlls plugins', mod, [d.name for d in bad_dlls], pinned_hit)
+        else: ap_d(hybrid_conflicts, 'mod dlls plugins', mod, names(bad_dlls), pinned_hit)
     if hybrid_conflicts:
         raise AdoptError("HYBRID_DLL_PLUGIN_CONFLICT", "incompatible SKSE DLL bundled with active/save-pinned plugins; pass --allow-dll-strip-clone",
                          {"conflicts": hybrid_conflicts})
@@ -416,7 +413,7 @@ def run_four_point_gate(game_root, mods_dir, enabled_mods, *, save_pinned=(), ac
                 rm_tree(clone_dir)
                 created_clones.append(clone_dir)
                 for src, dst in files_to_copy: _fsync_copy_verified(src, dst)
-                ap_d(stripped_clones, 'orig_mod clone_mod stripped_dlls', mod, clone_name, [d.name for d in bad_dlls])
+                ap_d(stripped_clones, 'orig_mod clone_mod stripped_dlls', mod, clone_name, names(bad_dlls))
         except BaseException:
             _try_restore(quarantined_enb)
             _rm_dirs(created_clones)
@@ -438,7 +435,7 @@ def effective_entries(ctx, catalogue_entries, *, original_profile_dir=None, mods
     if orig is None or nisf(orig / "modlist.txt"): return list(catalogue_entries)
     pdir = Path(ctx.profile_dir) if doc and ga(ctx, "profile_dir") else None
     pick_f = lambda fn: pdir / fn if pdir and isf(pdir / fn) else orig / fn
-    mdir = _abs(mods_dir or doc.get("mods_dir") or (Path(ctx.mo2, "mods") if ga(ctx, "mo2") else orig.parents[1] / "mods"))
+    mdir = _abs(mods_dir or doc.get("mods_dir") or (m2(ctx, "mods") if ga(ctx, "mo2") else orig.parents[1] / "mods"))
     _, orig_rows = read_modlist_entries(orig / "modlist.txt")
     gate = gmap(doc, "gate")
     auto_dis = {cf(x["mod"]) for x in gseq(gate, "auto_disabled_dll_mods") if og(x, "mod")}
@@ -513,10 +510,9 @@ def is_adopted_immutable(entry_or_name, ctx=None):
     return False
 def route_adopted_tweak(ctx, rel_path, content):
     if (rel := Path(rel_path)).is_absolute(): raise AdoptError("INVALID_OVERLAY_PATH", str(rel_path))
-    doc = read_json_dict(pf(ctx, "modops-adopted.json")) if ga(ctx, "profile_dir") else {}
-    ov_root = _abs(_abs(doc.get("mods_dir") or Path(ctx.mo2, "mods")) / OVERLAY_MOD)
+    ov_root = _abs(_abs((read_json_dict(pf(ctx, "modops-adopted.json")) if ga(ctx, "profile_dir") else {}).get("mods_dir") or m2(ctx, "mods")) / OVERLAY_MOD)
     if ov_root not in (dst := _abs(ov_root / rel)).parents: raise AdoptError("INVALID_OVERLAY_PATH", str(rel_path))
-    arb_p(dst, bytes(content) if isinstance(content, (bytes, bytearray)) else enc_u(str(content)))
+    arb_p(dst, bytes(content) if isinstance(content, _T_BA) else enc_u(str(content)))
     return dst
 def adopt_existing_mo2(*, mo2_path=None, source_profile=None, game_root=None, backup_root=None,
                        quarantine_root_enb=False, allow_dll_strip_clone=False, dry_run=False,

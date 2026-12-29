@@ -1,11 +1,10 @@
-import math,time
 from modops_shared import use_shared
 use_shared(globals())
 _NON_MSGBOX = tuple(sub2(qa_table("worldqa"), "tuples", "_NON_MSGBOX"))
 def _is_msgbox_block(reply):
- if ndict(reply)or reply.get('menu_blocked')is not True or nall((gis(reply, k) for k in('ok','ready','protected'))):return False
+ if ndict(reply)or gnis(reply, 'menu_blocked') or nall((gis(reply, k) for k in('ok','ready','protected'))):return False
  return False if any(gis(reply, k) for k in _NON_MSGBOX)or any(m!='MessageBoxMenu' for m in(gseq(reply, 'open_menus'))) else gis(reply,
-         'messagebox_open') or(reply.get('messagebox_open')is not False and all(gfl(reply, k) for k in _NON_MSGBOX)and gt_l(reply, 'open_menus'))
+         'messagebox_open') or(gnf(reply, 'messagebox_open') and all(gfl(reply, k) for k in _NON_MSGBOX)and gt_l(reply, 'open_menus'))
 def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,health_check,clock=None,sleep=None,min_settle_s=25.0,quiet_s=10.0,max_wait_s=155.0,max_reply_s=0.9,fast_samples=4,sample_interval_s=1.0,background_log_rate_bps=2048.0,passive_focus_return_s=0.0,recover_combat=None,combat_recovery_after_s=12.0,combat_recovery_cooldown_s=25.0,max_combat_recoveries=3,recover_menu=None,menu_recovery_cooldown_s=5.0,max_menu_recoveries=5):
  clock = clock or time.monotonic
  sleep = sleep or time.sleep
@@ -37,11 +36,11 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
      return False
    else:
     quiet_since=clock()
-    ap_d(focus_pauses, 'from_s duration_s result', round(from_t-started,3), round(clock() -from_t,3), 'PASSIVE_RETURN')
+    ap_d(focus_pauses, 'from_s duration_s result', r3(from_t-started), g_sec(clock, from_t), 'PASSIVE_RETURN')
     return True
    sleep(min(0.25,until-clock()))
   reason='FOREGROUND_NOT_RESTORED'
-  ap_d(focus_pauses, 'from_s duration_s result', round(from_t-started,3), round(clock() -from_t,3), reason)
+  ap_d(focus_pauses, 'from_s duration_s result', r3(from_t-started), g_sec(clock, from_t), reason)
   return False
  while clock() -started<max_wait_s:
   try:
@@ -70,7 +69,7 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
    if is_seq(stamp)and is_seq(prior_stamp)and(lge(stamp, 2))and(lge(prior_stamp,
            2))and(is_int(stamp[1]))and(is_int(prior_stamp[1]))and(prior_change_at is not None):
     delta=stamp[1] -prior_stamp[1]
-    log_bps=round(delta/max(0.001,now-prior_change_at),1)
+    log_bps=r1(delta/max(0.001,now-prior_change_at))
     log_burst=delta<0 or log_bps>background_log_rate_bps
    prior_stamp = stamp
    prior_change_at = now
@@ -97,8 +96,8 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
   if quiet_since is None and allowed:quiet_since=clock()
   elapsed = clock() -started
   quiet_elapsed = max(0.0,clock() -quiet_since)if quiet_since is not None else 0.0
-  samples.append(mk('t_s latency_s native_fast_ready quiet_s consecutive_fast papyrus_rate_bytes_s papyrus_startup_burst', round(elapsed,3),
-          round(latency,3), allowed, round(quiet_elapsed,3), consecutive, log_bps, log_burst))
+  samples.append(mk('t_s latency_s native_fast_ready quiet_s consecutive_fast papyrus_rate_bytes_s papyrus_startup_burst', r3(elapsed),
+          r3(latency), allowed, r3(quiet_elapsed), consecutive, log_bps, log_burst))
   combat_streak=combat_streak+1 if is_dict(reply)and gis(reply, 'in_combat') else 0
   menu_streak=menu_streak+1 if _is_msgbox_block(reply)else 0
   if recover_menu is not None and menu_streak>=3 and llt(menu_recoveries,
@@ -110,14 +109,13 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
     recover_menu(len(menu_recoveries)+1)
     sleep(min(1.0,max(0.0,max_wait_s-(clock()-started))))
     rec=probe_state()
-    if ndict(rec)or rec.get('ok')is not True:
+    if ndict(rec)or gnis(rec, 'ok'):
      reason='GAME_HEALTH_FAILED' if health_check()else 'MENU_RECOVERY_UNVERIFIED'
      break
     last_reply=rec
     valid_state(rec)
-    ap_d(menu_recoveries, 't_s menu_blocked_after', round(clock()-started,3), rec.get('menu_blocked'))
-    consecutive = 0
-    menu_streak = 0
+    ap_d(menu_recoveries, 't_s menu_blocked_after', g_sec(clock, started), rec.get('menu_blocked'))
+    consecutive = menu_streak = 0
     quiet_since = None
    except Exception as exc:
     if ename(exc)=='ForegroundLost':
@@ -139,12 +137,11 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
     guard()
     rec=recover_combat()
     accepted=is_dict(rec)and geq(rec, 'command', 'combat_quiet') and all((gis(rec, k) for k in('ok','ready','protected')))
-    ap_d(combat_recoveries, 't_s accepted in_combat_after_request', round(clock() -started,3), accepted, og(rec, 'in_combat'))
+    ap_d(combat_recoveries, 't_s accepted in_combat_after_request', g_sec(clock, started), accepted, og(rec, 'in_combat'))
     if not accepted:
      reason='COMBAT_QUIET_REFUSED'
      break
-    consecutive = 0
-    combat_streak = 0
+    consecutive = combat_streak = 0
     quiet_since = clock()
    except Exception as exc:
     last_error = ename(exc)
@@ -161,7 +158,7 @@ def await_action_startup_quiet(*,read_log_stamp,probe_state,valid_state,guard,he
   if menu_recoveries and is_dict(last_reply)and gis(last_reply, 'menu_blocked'):reason='MENU_QUIET_NOT_VERIFIED'
   elif combat_recoveries:reason='COMBAT_QUIET_NOT_VERIFIED' if is_dict(last_reply)and gis(last_reply, 'in_combat') else 'POST_COMBAT_NATIVE_STATE_UNVERIFIED'
   elif menu_recoveries:reason='POST_MENU_NATIVE_STATE_UNVERIFIED'
- return{'status':status,'reason':reason,'elapsed_s':round(clock() -started,3),
+ return{'status':status,'reason':reason,'elapsed_s':g_sec(clock, started),
          'requirements': mk('min_settle_s quiet_s max_wait_s max_reply_s fast_samples background_log_rate_bps passive_focus_return_s', min_settle_s,
                  quiet_s, max_wait_s, max_reply_s, fast_samples, background_log_rate_bps, passive_focus_return_s),'last_error':last_error,
                      'samples':samples[-80:],'sample_count':len(samples),'focus_pauses':focus_pauses,'combat_recoveries':combat_recoveries,

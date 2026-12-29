@@ -1,6 +1,4 @@
 """Installs the pinned xEdit that cleans plugins."""
-import contextlib, os, shutil
-from pathlib import Path
 import modops
 from modops_shared import use_shared
 use_shared(globals())

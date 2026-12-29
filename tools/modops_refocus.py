@@ -1,4 +1,3 @@
-import time
 from modops_shared import use_shared
 use_shared(globals())
 from modops_stability import _unsafe_fg

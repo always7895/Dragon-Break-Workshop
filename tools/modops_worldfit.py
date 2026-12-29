@@ -1,5 +1,4 @@
-import itertools, mmap, struct
-from collections import Counter, defaultdict
+import mmap
 from modops_conflict_rules import base_plugin
 from modops_vfs_engine import (
     BASE_PLUGINS, COMPRESSED, _4SIII, _folded, _origin, _pk, _ranks, _u32, _up,
@@ -14,7 +13,7 @@ STEP = 24
 NEAR = 150
 CLOSE = 48
 LARGE = 512
-SOLID = (b"STAT", b"TREE", b"FLOR", b"CONT", b"FURN")
+SOLID = _QT4091
 PLAIN = {b"EDID", b"NAME", b"DATA", b"XSCL"}
 _OBND_DEF = _pk("<6h", 0, 0, 0, LARGE, 0, 0)
 def _exterior(view, start):
@@ -31,7 +30,7 @@ def _exterior(view, start):
             pos += 24 + size
         elif b == 0 and view[pos + 8:pos + 12] != b"WRLD": pos += size
         else:
-            ap(stack, pos + size, a if b == 1 else world, a if b in (6, 8, 9) else cell)
+            ap(stack, pos + size, a if b == 1 else world, a if b in _QT4090 else cell)
             pos += 24
 class World:
     def __init__(self, meta, order, masters):
@@ -41,13 +40,13 @@ class World:
         self.navs = {}
         self.refs = {}
         for pk in order:
-            with open(sub2(meta, pk, "path"), "rb") as f: start = read_tes4(f, len(view := mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)))["start"]
+            with open(sub2(meta, pk, "path"), "rb") as f: start = read_tes4(f, len(view := rd_mmap(f)))["start"]
             self.views[pk], key = view, self.key(pk)
             for tag, flags, form, pos, end, world, cell in _exterior(view, start):
                 def row(): return (pk, pos, end, flags, cell and key(cell))
                 if tag == b"REFR":
                     if vnin(k := key(form), 0, OFFICIAL): self.refs[k] = row()
-                elif tag in (b"LAND", b"NAVM"): push(self.lands if tag == b"LAND" else self.navs, key(form), row())
+                elif tag in _QT4089: push(self.lands if tag == b"LAND" else self.navs, key(form), row())
                 elif tag == b"CELL" and world and (grid := self.subs(row()).get(b"XCLC")): self.cells[key(form)] = key(world), _up("<ii", grid)
         self.grid = {self.cells[sub2(rows, -1, 4)]: k for k, rows in self.lands.items() if vin(rows[-1], 4, self.cells)}
     def __enter__(self): return self
@@ -141,7 +140,7 @@ def furniture(w):
         vapp(own, (key[0], row[4]), thing)
         vapp(near, (sub2(cells, row[4], 0), *(int(p // CLOSE) for p in at)), thing)
     for (world, *at), here in near.items():
-        for step in itertools.product((-1, 0, 1), repeat=3):
+        for step in itertools.product(_QT4088, repeat=3):
             for a, b in itertools.product(here, gt(near, (world, *map(sum, zip(at, step))))):
                 _c0 = sub2(a, 0, 0)
                 _c1 = sub2(b, 0, 0)

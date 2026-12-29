@@ -1,25 +1,11 @@
-from re import compile as _re_compile
-from os.path import abspath as _op_abspath, join as _op_join, normcase as _op_normcase, splitdrive as _op_splitdrive
-import configparser, datetime, hashlib, html, os, re, shutil, subprocess, sys, tempfile, time, uuid, webbrowser
-from pathlib import Path
-from types import SimpleNamespace
+import html, webbrowser
 from modops_shared import use_shared
 use_shared(globals())
-from json import dumps as _jdumps
-from os.path import exists as _pexi
-from re import escape as _resc, split as _rsplit
-from urllib.parse import urlparse as _urlp
 from modops_tool_engine import need
-from os import sep as _osep
-from os.path import isfile as _op_isf, relpath as _op_rel
-from re import I as _RI
-from subprocess import DEVNULL as _DEVNULL
-from tempfile import TemporaryDirectory as _TempDir
-from os import environ as _env
 from sys import stderr as _serr
 _BS = load_consts(globals(), "bootstrap")
 PIN_FILE = REPO_ROOT / 'config/bootstrap-lock.json'
-GAME_DIR = Path("steamapps", "common", "Skyrim Special Edition")
+GAME_DIR = Path("steamapps", 'common/Skyrim Special Edition')
 SKYRIM_KEYS = m_tup(tuple, _BS["skyrim_keys"])
 PREFS_KEYS = m_tup(tuple, _BS["prefs_keys"])
 class BootstrapError(RuntimeError): pass
@@ -60,9 +46,8 @@ def check_install_path_budget(mo2_root, entries=None):
             for fn in fns: file_rel = max(file_rel, len(_op_join(rel_d, fn)) if rel_d != "." else len(fn))
     max_file = mods_prefix + file_rel
     max_dir = mods_prefix + dir_rel
-    drv = (_op_splitdrive(base)[0] or "C:").rstrip("\\/")
     return mk('ok mo2_root max_file_path max_parent_dir_path file_limit dir_limit recommended_junction',
-              max_file <= 255 and max_dir <= 247, base, max_file, max_dir, 255, 247, f"{drv}\\DBW_MO2")
+              max_file <= 255 and max_dir <= 247, base, max_file, max_dir, 255, 247, f"{(_op_splitdrive(base)[0] or "C:").rstrip("\\/")}\\DBW_MO2")
 def _strip_nt_prefix(s):
     return ("\\\\" + s[8:]) if (s.startswith("\\\\?\\UNC\\")) else (s[4:] if s.startswith("\\\\?\\") else s)
 def create_short_mo2_junction(mo2_root, *, target_drive=None, create_junction_fn=None):
@@ -90,7 +75,7 @@ def create_short_mo2_junction(mo2_root, *, target_drive=None, create_junction_fn
     rewritten = []
     if isf(ini):
         raw = ini.read_bytes()
-        try: text = raw.decode("utf-8-sig")
+        try: text = dec_s(raw)
         except UnicodeDecodeError: text = raw.decode("mbcs" if is_nt() else "latin-1")
         new_dbl = junc.replace("\\", "\\\\")
         new_fwd = sl(junc)
@@ -116,7 +101,7 @@ def create_short_mo2_junction(mo2_root, *, target_drive=None, create_junction_fn
         if not has_base_dir:
             nl = "\r\n" if "\r\n" in text else "\n"
             if settings_idx is not None: out.insert(settings_idx, f"base_directory={new_fwd}{nl}")
-            else: out.extend(([nl] if out and new(out[-1], ("\n", "\r")) else []) + [f"[Settings]{nl}", f"base_directory={new_fwd}{nl}"])
+            else: out.extend(([nl] if out and new(out[-1], _QT4012) else []) + [f"[Settings]{nl}", f"base_directory={new_fwd}{nl}"])
             rewritten.append("settings.base_directory")
         if rewritten:
             bak = Path(base, f"ModOrganizer.ini.bak-{time.strftime('%Y%m%d-%H%M%S')}")
@@ -200,9 +185,7 @@ def tested_at(profile_dir):  # newest complete test first, then the newest go
     return geq(read_json_dict(profile_dir / "modops-verify.json"), "result", "VERIFY_PASS") and at("modops-verify.json"), at("modops-size.json")
 def set_ini(text, section, key, value):
     lines = text.splitlines()
-    sec = None
-    at = None
-    end = None
+    sec = at = end = None
     for i, line in enumerate(lines):
         if wraps((s := line.strip()), "[", "]"):
             if (sec := scf(s[1:-1])) == section.casefold(): end = i + 1
@@ -211,7 +194,7 @@ def set_ini(text, section, key, value):
             if scf(s.partition("=")[0]) == key.casefold(): at = i
     if at is not None: lines[at] = f"{key}={value}"
     elif end is not None: lines.insert(end, f"{key}={value}")
-    else: lines += ([""] if lines else []) + [f"[{section}]", f"{key}={value}"]
+    else: lines += ([""] if lines else []) + ['[%s]' % section, f"{key}={value}"]
     return "\r\n".join(lines) + "\r\n"
 def known_folder(folder_id, fallback):
     if not_nt(): return Path(fallback)
@@ -230,7 +213,7 @@ class NativeOps:
     def steam_roots(self):
         import winreg
         roots = [_reg_query(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath"),
-                *(_hklm(rf"SOFTWARE\{k}Valve\Steam", "InstallPath", 0) for k in _QT950)]
+                *(_hklm('SOFTWARE\\%sValve\\Steam' % k, "InstallPath", 0) for k in _QT950)]
         return [r for r in roots if r is not None]
     def documents(self): return known_folder("FDD39AD0-238F-46AF-ADB4-6C85480369C7", Path.home() / "Documents")
     def downloads(self): return known_folder("374DE290-123F-4565-9164-39C4925E467B", Path.home() / "Downloads")
@@ -284,7 +267,7 @@ class NativeOps:
         host = el.NativeHost(ask)
         b.wait(lambda: say("first_run", "by_hand", say("pc", "and").join(left)) if (left := [n for n in lost if getattr(host, n)() == "MISSING"]) else None)
         try: ensure_dotnet(b.context, ops=SimpleNamespace(download=b.download, extract=self.extract))
-        except _E_OSUBR as exc: print(f"[preflight] FAIL dotnet: {exc}", flush=True)
+        except _E_OSUBR as exc: pfm('[preflight] FAIL dotnet: {}', exc, flush=True)
         return {"elevation": res.get("status"), "state": state, **({} if el.under_test_runner() else self.optimize_host(b))}  # tests never mutate the live OS
     def optimize_host(self, b):  # hardware report, then snapshot-first OS tuning (per-app Auto-HDR off only under HDR)
         s = b.settings
@@ -297,7 +280,7 @@ class NativeOps:
             driver = gmap(rep, "driver")
             hags = gmap(gmap(gmap(opt, "audit"), "checks"), "hags")
             if driver.get("old"): print("[preflight] WARN driver: " + say("first_run", "driver_old", driver["date"], driver.get("url") or say("first_run", "driver_site")), flush=True)
-            if g2(rep, "gpu", "fg_supported") and gin(hags, "status", _QT9): print(f"[preflight] WARN hags: {say('steps', 'hags')}", flush=True)
+            if g2(rep, "gpu", "fg_supported") and gin(hags, "status", _QT9): pfm('[preflight] WARN hags: {}', say('steps', 'hags'), flush=True)
             return {"hardware": rep.get("recommendations"), "os_optimization": {"steps": lg(opt, "steps"), "summary": g2(opt, "audit", "summary")}}
         except Exception as exc: return {"os_optimization": {"error": _err(exc)}}
     def vcredist_installed(self, minimum):
@@ -311,7 +294,7 @@ class NativeOps:
                 subprocess.Popen([str(browser), uri], shell=False, stdin=_DEVNULL, stdout=_DEVNULL, stderr=_DEVNULL, close_fds=True)
                 return
             except OSError: pass
-        elif browser: print(f"WARNING: configured browser is not an existing absolute .exe path: {browser}; using the default browser")
+        elif browser: pfm('WARNING: configured browser is not an existing absolute .exe path: {}; using the default browser', browser)
         webbrowser.open(uri)
 _CLOUD_ATTR_MASK = 0x00441000  # RECALL_ON_DATA_ACCESS | RECALL_ON_OPEN | OFFLINE
 def _reparse_tag(path): return __import__("modops_win32").reparse_tag(path)
@@ -335,7 +318,7 @@ def hydrate_onedrive_saves(saves_dir, dest_saves_dir, *, timeout_s=30.0, hydrate
     add_fail = lambda nm, code, err, we=None: ap_d(failed, 'file code error winerror', nm, code, err, we)
     if nisd(src_root): return mk('status local_saves hydrated copied failed hashes', "OK", True, hydrated, copied, failed, hashes)
     mkdirs(dst_root)
-    for p in (x for x in sdir(src_root) if isf(x) and extl(x) in (".ess", ".skse")):
+    for p in (x for x in sdir(src_root) if isf(x) and extl(x) in _QT4013):
         if is_onedrive_cloud_placeholder(p):
             try:
                 res = hyd(p, timeout_s=timeout_s)
@@ -349,7 +332,7 @@ def hydrate_onedrive_saves(saves_dir, dest_saves_dir, *, timeout_s=30.0, hydrate
                 continue
         try:
             data = p.read_bytes()
-            sha = hashlib.sha256(data).hexdigest()
+            sha = _h256(data).hexdigest()
             arb_p(dst := dst_root / p.name, data)
             if hash_file(dst) != sha:
                 unlink_ok(dst)
@@ -446,7 +429,7 @@ class Bootstrap:
     def __init__(self, project, *, ops=None, pins=None, profile="ModOps-Main", clock=time.monotonic, sleep=time.sleep, wait_seconds=OWNER_WAIT_SECONDS):
         self.project = Path(project).resolve()
         self.ops = ops or NativeOps()
-        self.pins = pins if pins is not None else read_json(PIN_FILE)
+        self.pins = (pins if pins is not None else read_json(PIN_FILE))
         _need(not _unsafe_name(profile or ""), "Invalid bootstrap profile")
         work = self.project / ".bootstrap"
         self.profile = profile
@@ -463,7 +446,7 @@ class Bootstrap:
             if now != said:
                 said = now
                 limit = self.clock() + self.wait_seconds
-                print(f"[bootstrap] {now}", flush=True)
+                pfm('[bootstrap] {}', now, flush=True)
             _need(self.clock() < limit, say("first_run", "too_long", now))
             self.sleep(every)
     def _pin(self, name):
@@ -546,7 +529,7 @@ class Bootstrap:
     def ask_clicks(self, names):
         if not (missing := [n for n in names if not self.find_archive(n)]): return
         page = str(self.owner_page(missing))
-        print(f"[bootstrap] Owner download required: {page}", flush=True)  # DragonBreak.exe reads this line
+        pfm('[bootstrap] Owner download required: {}', page, flush=True)  # DragonBreak.exe reads this line
         if missing != self.asked: self.ops.open_page(Path(page), env("MODOPS_BROWSER") or self.settings.get("browser"))
         self.save_state(status="WAITING_OWNER_DOWNLOADS", missing=missing, receipt=self.receipt)
         self.asked = missing
@@ -595,7 +578,7 @@ class Bootstrap:
         self.plan = hw.plan_pc(pc, scale_cfg=catalogue["scale"], free_gib=row["free_gib"] - (0 if discover_game(self.ops.steam_roots()) else GAME_GIB) if judged else None)
         _need(nv(self.plan, "refuse"), say("first_run", "nothing_done", self.plan["refuse"]))
         if not judged: return
-        print(f"[bootstrap] {self.plan['text']}", flush=True)
+        pfm('[bootstrap] {}', self.plan['text'], flush=True)
         (first, _), (every, gib) = click_cost(catalogue, 0), click_cost(catalogue, self.plan["size"])
         print("[bootstrap] " + say("first_run", "first_step", first + 1) + (say("first_run", "later", every, f"{gib:.0f}") if self.plan["size"] else ""), flush=True)
     def home(self):
@@ -612,7 +595,7 @@ class Bootstrap:
         if not kept: settings.update(game_root=str(game), game_data=str(game / "Data"))
         home = self.project if "mo2_root" in settings else self.home()
         defaults = mk('game_root game_data mo2_root backup_dir ini_dir', str(game), str(game / "Data"), str(home / "MO2"), str(home / "Backups"),
-                settings["ini_dir"] if "ini_dir" in settings else str(Path(self.ops.documents()).resolve() / 'My Games/Skyrim Special Edition'))
+                (settings["ini_dir"] if "ini_dir" in settings else str(Path(self.ops.documents()).resolve() / 'My Games/Skyrim Special Edition')))
         for k, v in defaults.items(): settings.setdefault(k, v)
         mo2 = Path(_op_abspath(settings["mo2_root"]))
         settings.setdefault("downloads_dir", str(mo2 / "downloads"))
@@ -659,8 +642,7 @@ class Bootstrap:
                 once(STEAM_PAGE)
                 return say("steps", "steam")
             idle += 1
-            user = self.ops.steam_user()
-            if user is None:  # closed: Steam resumes a download that its manifest calls unfinished, without asking
+            if (user := self.ops.steam_user()) is None:  # closed: Steam resumes a download that its manifest calls unfinished, without asking
                 if steam:
                     try: self.add_library(exe, library)
                     except PermissionError: pass
@@ -728,7 +710,7 @@ class Bootstrap:
         text = _read_text(path := _manifest(self.game.parents[2])) if lgt(self.game.parents, 2) else None
         if not text or (new := _QR114.sub(r'\1"1"', text)) == text: return
         if self.ops.steam_user() is None: atomic_replace_bytes(path, enc_u(new))
-        else: print(f"[preflight] WARN auto_update: {say('steps', 'auto_update')}", flush=True)
+        else: pfm('[preflight] WARN auto_update: {}', say('steps', 'auto_update'), flush=True)
     def _present(self, files): return all(_regular(gm(self, n)) for n in files)
     def ensure_files(self, game):
         def missing():
@@ -801,7 +783,7 @@ class Bootstrap:
         if (missing := [n for n in GAME_INIS if not _regular(self.context.ini / n, allow_cloud_leaf=True)]):
             prefs = nx((filter(None, (_read_text(gm(self, s)) for s in PREFS_SOURCES))))
             texts = {"Skyrim.ini": _read_text(gm(self, "Skyrim_Default.ini")), "SkyrimPrefs.ini": prefs}
-            for name in missing: _need(texts[name], f"Game-supplied source for {name} is missing")
+            for name in missing: _need(texts[name], 'Game-supplied source for %s is missing' % name)
             self._snapshot()
             screen = self.ops.pc()["display"]
             size = [("Display", k, vs(screen, v)) for k, v in _QT4 if screen.get(v)]
@@ -843,7 +825,7 @@ class Bootstrap:
         def qt_text(v): return sl((v[11:-1] if wraps(v, "@ByteArray(", ")") else v).replace("\\\\", "\\")).rstrip("/")
         actual = Path(t).resolve().as_posix() if (t := qt_text(gs(general, "gamePath"))) else ""
         if actual and nisd(actual):  # a new Windows: the game now lives in another folder
-            for k, v in vit(config, "customExecutables"): config["customExecutables"][k] = re.sub("(?i)^" + _resc(actual),
+            for k, v in vit(config, "customExecutables"): config["customExecutables"][k] = _rsub("(?i)^" + _resc(actual),
                     lambda _: self.game.as_posix(), v.replace("\\\\", "/"))
             general["gamePath"] = actual = ""
         _need(not actual or cfeq(actual, self.game.as_posix().rstrip("/").casefold()), say("first_run", "other_game"))
@@ -917,7 +899,7 @@ class Bootstrap:
         self.configure_mo2()
         for name in KEPT_GAME:
             if isf(src := gm(self, name)) and nisf(copy := Path(self.project, '.bootstrap/game-1.7.104', name)): arb_p(copy, src.read_bytes())
-        _v1.update(status="PROVISIONED", settings={k: self.settings[k] for k in KEPT_SETTINGS if k in self.settings})
+        _v1.update(status="PROVISIONED", settings=pick_in(self.settings, KEPT_SETTINGS))
         arb_p(m2(self.context, 'modops/bootstrap.json'), (_jdumps(_v1, indent=2) + "\n").encode())
         self.save_state(status="PROVISIONED", missing=[], receipt=_v1)
         return _v1
@@ -951,7 +933,7 @@ def main(argv=None):
             if code := __import__("modops").main(args + (["--size", size] if size else [])): return code
         return 0
     except (BootstrapError, OSError, ValueError, KeyError) as exc:
-        print(f"[bootstrap] {exc}", file=_serr)
+        pfm('[bootstrap] {}', exc, file=_serr)
         return 2
     finally:
         if cli_lang in _QT0:
@@ -963,6 +945,6 @@ if __name__ == "__main__":
     try:
         with modops_hostlock.held("bootstrap go"): code = main()
     except modops_hostlock.HostLockError as exc:
-        print(f"[hostlock] {exc}", file=_serr)
+        pfm('[hostlock] {}', exc, file=_serr)
         code = 3
     raise SystemExit(code)

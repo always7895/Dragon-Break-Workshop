@@ -7,10 +7,10 @@ VISITS = (mk('key command editor_id form_id kind worldspace_form_id worldspace_e
 VISIT_COMMANDS = tuple(plki(VISITS, "command"))
 def _hex_id(value):
     try:
-        return int(value, 16) if is_text(value) and leq(value, 8) else None
+        return i16(value) if is_text(value) and leq(value, 8) else None
     except ValueError: return
 def observe(sample):
-    if ndict(sample) or sample.get("loaded") is not True or ndict(sample.get("cell")):
+    if ndict(sample) or gnis(sample, "loaded") or ndict(sample.get("cell")):
         return {"loaded": False, "reason": str(gor(as_dict(sample), "reason", "WORLD_STATE_UNAVAILABLE"))[:200]}
     cell = sample["cell"]
     _c0 = cell.get
@@ -19,12 +19,12 @@ def observe(sample):
         _hex_id(_c0("worldspaceFormId")), sample.get("position") if gt_d(sample, "position") else None,
     )
 def cell_matches(spec, obs):
-    if ndict(obs) or obs.get("loaded") is not True or gno(obs, "cell_form_id"): return False
+    if ndict(obs) or gnis(obs, "loaded") or gno(obs, "cell_form_id"): return False
     if veq(spec, "kind", "interior"): return obs["exterior"] is False and veq(obs, "cell_form_id", spec["form_id"])
     return (obs["exterior"] is True and geq(obs, "worldspace_form_id", spec["worldspace_form_id"]) and (ng(spec, "exact") or veq(obs, "cell_form_id",
             spec["form_id"])))
 def _cell_view(obs):
-    if ndict(obs) or obs.get("loaded") is not True: return {"loaded": False, "reason": og(obs, "reason")}
+    if ndict(obs) or gnis(obs, "loaded"): return {"loaded": False, "reason": og(obs, "reason")}
     fid, wid = gg(obs, 'cell_form_id worldspace_form_id')
     return mk('loaded cell_form_id cell_name exterior worldspace worldspace_form_id position',
         True, None if fid is None else f"{fid:08X}", obs.get("cell_name"), obs.get("exterior"), obs.get("worldspace"),
@@ -51,13 +51,13 @@ def evaluate_visit(spec, before, observations, *, alive, crash=None, console=Non
     window = obs_list[first:]
     start = float(gor(arrived, "t", 0.0))
     span = float(vget(window, -1, "t") or 0.0) - float(gor(arrived, "t", 0.0))
-    if span + 1e-9 < stable_s: return fail("WINDOW_TOO_SHORT", arrived, arrival_s=round(start, 1), stable_s=round(span, 1))
+    if span + 1e-9 < stable_s: return fail("WINDOW_TOO_SHORT", arrived, arrival_s=r1(start), stable_s=r1(span))
     bad = [o for o in window if not cell_matches(spec, o)]
     return (fail("LEFT_CELL" if any(gis(o, "loaded") for o in bad) else "UNRESPONSIVE", window[-1], arrival_s=round(start, 1), stable_s=round(span, 1))) if (not cell_matches(spec, window[-1]) or lgt(bad, MAX_BAD_SAMPLES)) else (build_record(spec, "PASS", "ARRIVED_STABLE", before=before, arrived=arrived, observations=obs_list, arrival_s=round(start, 1), stable_s=round(span, 1), console=console, when=when))
 def run_visit(spec, *, send, sample, tick, alive, crash_probe, clock, sleep_s=POLL_S, arrival_timeout=ARRIVAL_TIMEOUT_S, stable_s=STABLE_S, when=None):
     before = observe(sample())
     refused = lambda reason, console=None: (build_record(spec, "FAIL", "NEW_CRASH_LOG" if (crash := crash_probe()) else reason if alive() else "PROCESS_EXIT", before=before, console=console, crash_log=crash, when=when), False)  # a dead game outranks the step
-    if before.get("loaded") is not True: return refused("PRE_STATE_UNVERIFIED")
+    if gnis(before, "loaded"): return refused("PRE_STATE_UNVERIFIED")
     console = send(before)
     submitted = clock()
     if ndict(console) or gne(console, "status", "SENT"):
@@ -69,7 +69,7 @@ def run_visit(spec, *, send, sample, tick, alive, crash_probe, clock, sleep_s=PO
         if tick(sleep_s):
             aborted = True
             break
-        obs = {**observe(sample()), 't': round(clock() - submitted, 3)}
+        obs = {**observe(sample()), 't': g_sec(clock, submitted)}
         observations.append(obs)
         if crash_probe() or not alive(): break
         if arrived_at is None and cell_matches(spec, obs): arrived_at = obs["t"]

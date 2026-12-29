@@ -1,5 +1,3 @@
-import os, shutil, subprocess, sys, tempfile, time
-from pathlib import Path
 from modops_shared import use_shared
 use_shared(globals(), 'selfupdate_c')
 import modops
@@ -31,7 +29,7 @@ def has_healthy_third_party_av(products):
     return
 def _third_party_av_ok(status_fn, av_products_fn, run):
     st = (status_fn or (lambda: query_defender_status(run=run)))()
-    if ndict(st) or st.get("active") is not False or cfeq(gs_o(st, "mode"), "normal"): return st, None
+    if ndict(st) or gnf(st, "active") or cfeq(gs_o(st, "mode"), "normal"): return st, None
     return st, has_healthy_third_party_av((av_products_fn or (lambda: query_securitycenter2_av(run=run)))())
 def _motw_sync_read(path, expected_sha):
     try:
@@ -121,13 +119,13 @@ def undo_windows(root=ROOT, system=False):
         el._LATCH.clear()  # this copy is elevated: no second prompt
         failed = el.launch_elevated(el.PS1, run.with_name("task.json"), el._sha256(run), rollback=True)
         names = run.with_name("left.txt")
-        if failed: left += names.read_text("utf-8").split() if names.is_file() else ["windows"]
+        if failed: left += rtext(names).split() if names.is_file() else ["windows"]
         else: run.replace(run.with_suffix(".undone"))
     if system: return note.write_text(jn(left), "utf-8") * 0
     if runs or any(vin(step, "name", SYSTEM) for step in steps):
         code = el._shell_execute(sys.executable, subprocess.list2cmdline(["-B", str(Path(__file__).resolve()), "--undo-windows", "system"]))
         if code == 22: return 22
-        left += note.read_text("utf-8").splitlines() if code == 0 and note.is_file() else ["windows"]
+        left += rlines(note) if code == 0 and note.is_file() else ["windows"]
         unlink_ok(note)
     for snap in tuned if not left else (): snap.replace(snap.with_suffix(".undone"))  # a later removal must not bring these values back
     return print(jn(dict.fromkeys(left))) or int(bool(left))
@@ -165,10 +163,9 @@ def starts(new):
 def main(root=ROOT, source=None):
     from modops_hostlock import HostLockError, held, skyrim_live
     new, old, refused = ((work := root / ".update") / n for n in _QT106)
-    if any((root / n).exists() for n in (".git",
-            ".update/swapping")) or nisf(root / "DragonBreak.exe"): return 0  # renewed with git; repaired at the next start
+    if any((root / n).exists() for n in _QT4060) or nisf(root / "DragonBreak.exe"): return 0  # renewed with git; repaired at the next start
     tag, asset = (str(source), None) if source else newest() or _QT108
-    if not tag or not source and refused.is_file() and refused.read_text("utf-8") == tag: return 0
+    if not tag or not source and refused.is_file() and rtext(refused) == tag: return 0
     try:
         for folder in (new, old): shutil.rmtree(folder, ignore_errors=True) or mkdirs(folder)
         if source: shutil.copytree(source, new, dirs_exist_ok=True, ignore=shutil.ignore_patterns("local-settings.json*", ".*"))
@@ -188,6 +185,6 @@ def main(root=ROOT, source=None):
     except HostLockError: return 0  # busy: the next check tries again
     except (OSError, subprocess.SubprocessError, modops.ModopsError) as exc:
         if isinstance(exc, Refused): refused.write_text(tag, "utf-8")
-        return print(f"[selfupdate] {exc}") or 1
-    return print(f"[selfupdate] {tag} is in place") or 0
+        return pfm('[selfupdate] {}', exc) or 1
+    return pfm('[selfupdate] {} is in place', tag) or 0
 if __name__ == "__main__": raise SystemExit(undo_windows(system="system" in sys.argv) if "--undo-windows" in sys.argv else main(source=(sys.argv[1:] or [None])[0]))

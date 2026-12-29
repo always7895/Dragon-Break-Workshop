@@ -8,8 +8,8 @@ WHITELIST_TAGS = tuple(sorted({real for names in bashtags.PHASE1_TAGS.values() f
 PARTIAL_TAG_WHOLE_SUBRECORDS = {"C.Climate": frozenset({"XCCM"})}
 NEVER_WHOLE = frozenset({_QT100})
 def whitelisted(record_type, subrecord, tag_names=None):
-    rtype = record_type.decode() if isinstance(record_type, bytes) else str(record_type)
-    sub = subrecord.decode() if isinstance(subrecord, bytes) else str(subrecord)
+    rtype = record_type.decode() if is_by(record_type) else str(record_type)
+    sub = subrecord.decode() if is_by(subrecord) else str(subrecord)
     if sub.startswith("~") or (rtype, sub) in NEVER_WHOLE: return False
     wanted = WHITELIST_TAGS if tag_names is None else keep(WHITELIST_TAGS, {x for n in tag_names for x in bashtags.TAG_ALIASES.get(n, [n])})
     for tag in _bas_tags_covering(rtype, sub, wanted):

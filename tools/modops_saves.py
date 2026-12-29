@@ -1,12 +1,8 @@
-import json, os, re, shutil, struct, time
-from functools import cached_property, lru_cache
-from pathlib import Path
+from functools import cached_property
 import modops_vfs_engine as vfs
 from modops_ready import words
 from modops_shared import use_shared
 use_shared(globals(), 'saves_c')
-from struct import unpack as _upk
-from struct import unpack_from as _upf
 from modops_vfs_engine import Cursor as _vfs_Cursor, PLUGIN_EXTS as _vfs_PLUGIN_EXTS
 STATE, KEEP_LAST, KEEP_DAYS = _QT100
 RECEIPT_KEYS = _QT101
@@ -21,7 +17,7 @@ def own_saves(ctx):
     start = _doc(ctx, "modops-done.json").get("go_started") or float("inf")
     end = _mtime(pf(ctx, "modops-verify.json"))
     def pick(d): return [p for p in d.glob("*.ess") if not cf_start(p.name, "modops") and not start <= fmtime(p) <= end] if isd(d) else []
-    if not (found := pick([pf(ctx, "saves")][0])) and ga(ctx, "ini"): found = pick(Path(ctx.ini, "Saves"))
+    if not (found := pick([pf(ctx, "saves")][0])) and ga(ctx, "ini"): found = pick(ini_p(ctx, "Saves"))
     return sk(found, lambda p: (fmns(p), p.name), rev=True)
 @lru_cache(maxsize=2)
 def _save_scripts(path, _stamp):
@@ -109,7 +105,8 @@ def _playthrough(ctx, state):
         if (detail := vfs.save_details(path))["verified"]: break  # a damaged newest save: the one before it counts
     else:
         if not saves: return
-        path, detail = saves[0], {"full": [], "light": []}  # none can be read: nothing about them is known, so every change waits
+        path = saves[0]
+        detail = {"full": [], "light": []}  # none can be read: nothing about them is known, so every change waits
     key = _key(path)
     plugins = cfs(detail["full"] + detail["light"])
     missing = plugins - cfs((*modops.implicit_game_plugins(ctx), *active_plugins_list(ctx.profile_dir)))
@@ -122,9 +119,9 @@ def _wanted(row): return [gfid(row), row.get("sha256"), row.get("version")]
 def _same(a, b): return all(None in (x, y) or str(x) == str(y) for x, y in zip(a, b))
 def _wait(ctx, name, change, why, row):
     state = load(ctx)
-    state.setdefault("waiting", {})[name] = {"change": change, "why": why[:5], "wanted": _wanted(row)}
+    sdd(state, "waiting")[name] = {"change": change, "why": why[:5], "wanted": _wanted(row)}
     _store(ctx, state)
-    print(f"[saves] {name}: " + _say(ctx, "held", jc(why[:3])))
+    print('[saves] %s: ' % name + _say(ctx, "held", jc(why[:3])))
 def _active(ctx):
     return Files(([gm(ctx, "Data")] if ga(ctx, "game") else []) + [mp(ctx, n) for n in vfs.ordered_mods(ctx.profile_dir)])
 def _receipt(ctx, name): return read_json_or(mp(ctx, name, ".modops-install.json"), {})
@@ -146,7 +143,7 @@ def hold(ctx, rows, entries):
     mods = mp(ctx)
     waiting = {}
     old = {n: w for n, w in (gmap(state, "waiting")).items() if save}
-    by = {cfn(r): r for r in rows}
+    by = by_cfn(rows)
     raw = {gcf(e, "name"): e for e in entries}
     def absent(row): return nisd(mods / row["name"])
     def leave_out(key, why):
@@ -224,7 +221,7 @@ def _own(ctx, entries, keep_added):
     add = _doc(ctx, "modops-add.json")
     names = {n for job in gseq(add, "pending") if keep_added for n in (*job["names"], *(plki(job["before"], "name")))}
     files = [*folder.glob("Skyrim*.ini"), *([folder / "modops-add.json"] if names else [])]
-    return {"names": sorted(names), "rows": by_vin(entries, "name", names), "files": {p.name: p.read_bytes().decode("latin-1") for p in files}}
+    return {"names": sorted(names), "rows": by_vin(entries, "name", names), "files": {p.name: dec_l(p.read_bytes()) for p in files}}
 def fall_back(ctx):
     if ndict(state := read_json_or(_plan_file(ctx))): return False
     import modops
@@ -262,12 +259,12 @@ def notice(ctx):
     if waiting := _c0("waiting"): _b0(_say(ctx, "waiting", len(waiting)))
     return j0(said)
 def backup(ctx):
-    root = Path(ctx.backup, "played")
+    root = bk_p(ctx, "played")
     today = time.time()
     index = read_json_or(root / "index.json", {})
     wanted = {}
     for path in own_saves(ctx): wanted[time.strftime("%Y%m%d-%H%M%S-", time.localtime(_mtime(path))) + path.stem] = path
-    both = sorted({*index, *wanted}, reverse=True)  # the name starts with the time
+    both = srev({*index, *wanted})  # the name starts with the time
     days = {name[:8]: name for name in reversed(both) if today - time.mktime(time.strptime(name[:8], "%Y%m%d")) < KEEP_DAYS * 86400}
     keep = {*both[:KEEP_LAST], *days.values()}
     new = 0

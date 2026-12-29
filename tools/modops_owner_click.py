@@ -1,14 +1,12 @@
-import html, json, re, time
-from pathlib import Path
+import html
 import modops
 from modops_shared import use_shared
 use_shared(globals(), 'owner_click_c')
-from collections import defaultdict as _dd
 from modops import ModopsError as _mod_ModopsError
 PAGE = read_json(REPO_ROOT / 'config/ready-messages.json')["page"]
 CARDS = sub2(PAGE, "zh", "cards")
 _VERIFIED = {}
-_CLICK_JS = REPO_ROOT.joinpath("config", "owner-click.js").read_text("utf-8")
+_CLICK_JS = rtext(REPO_ROOT.joinpath("config", "owner-click.js"))
 def _exact_id(value): return is_int(value) and value > 0
 def _file_url(modid, fileid): return modops.nexus_link({"modid": modid, "fileid": fileid})
 def _esc(value): return html.escape(str(value), quote=True)
@@ -16,7 +14,7 @@ def _text(value): return html.escape(html.unescape(str(value)), quote=False)  # 
 def _meta(e):
     size = nx((v for k in _QT4 if _exact_id(v := e.get(k))))
     return {"kind": e.get("kind") if gin(e, "kind", CARDS) else None, "size_bytes": size, "version": gor2(e, "file_version", "version"),
-        **{k: e.get(k) for k in _QT300}, "gain": gnum(e, "gain")}
+        **pick_g(e, _QT300), "gain": gnum(e, "gain")}
 def _a(url, text): return '<a href="{}" target="_blank" rel="noopener noreferrer">{}</a>'.format(_esc(url), _esc(text))
 def _cache_index_map(roots):
     found = _dd(list)
@@ -40,25 +38,40 @@ def _verified_in_cache(index, key):
         except OSError: continue
     return
 def compat_download_ok(item):
-    return is_dict(item) and (item.get("enabled") is not False and item.get("profile_disabled") is not True and geq(item, "status",
+    return is_dict(item) and (gnf(item, "enabled") and gnis(item, "profile_disabled") and geq(item, "status",
             "PENDING_OWNER_CLICK") and geq(item, "file_check", "MATCH") and gne(item, "patch_check", "MISMATCH") and ng(item,
                     "needs_pin") and _exact_id(item.get("file_id")) and _exact_id(item.get("nexus_modid")))
 def owner_click_plan(*, required=(), optional_4k=(), compat_candidates=(), needs_fomod_pin=(), cache_roots=(), arrived=(), cache_groups=_QT3, mirrors=None, quarantined=()):
     cards = {}
     url_only = {}
     pins = {}
-    mir_ids = set()
-    q_mids = {q[0] if isinstance(q, (list, tuple)) else q for q in quarantined}
+    def wanted(rows): return [e for e in rows or () if is_dict(e) and gt1(e, "enabled") and gnis(e, "profile_disabled")]
+    req_rows = wanted(required)
+    mir_covered = set()
     if mirrors:
-        import modops_sources as src
-        for e in required or ():
-            if is_dict(e) and is_int(mid := gmid(e)) and mid not in q_mids:
-                pref = src.resolve_preferred_source(e, mirrors=mirrors, github_fn=lambda _r: {})
-                if geq(pref, "source_policy", src.PREFERRED) and pref.get("sha256"): mir_ids.add(mid)
+        import modops as _m, modops_sources as src
+        q_pairs = set()
+        q_mids = set()
+        for q in (quarantined.values() if is_dict(quarantined) else (quarantined or ())):
+            if is_dict(q) and is_int(qm := gmid(q)): (q_pairs.add((qm, qs)) if (qs := cf(gs_o(q, "sha256"))) else q_mids.add(qm))
+            elif isinstance(q, (list, tuple)) and q and is_int(q[0]): (q_pairs.add((q[0], qs)) if lgt(q, 1) and (qs := cf(text_of(q[1]))) else q_mids.add(q[0]))
+            elif is_text(q) and ":" in q and (qms := q.partition(":")[0]).isdecimal(): q_pairs.add((int(qms), cf(q.partition(":")[2])))
+            elif is_int(q): q_mids.add(q)
+        mids = [gmid(r) for r in req_rows if r.get("kind", "nexus") == "nexus" and _exact_id(gmid(r))]
+        noop = lambda _r: {}
+        for e in req_rows:
+            if e.get("kind", "nexus") != "nexus" or mids.count(mid := gmid(e)) != 1 or e.get("patch_for") or e.get("optional"): continue
+            pref = src.resolve_preferred_source(e, mirrors=mirrors, github_fn=noop, gitlab_fn=noop, codeberg_fn=noop)
+            sha = cf(gs_o(pref, "sha256"))
+            tag = gs_o(pref, "tag")
+            e_ver = str(e.get("version") or (vm[1] if (vm := _m._QR136.search(gs_o(e, "archive"))) else ""))
+            if (geq(pref, "source_policy", src.PREFERRED) and sha and pref.get("url")
+                    and mid not in q_mids and (mid, sha) not in q_pairs
+                    and (not e_ver or (bool(_m._QR9002.search(tag)) and not _m.version_newer(e_ver, tag)))):
+                mir_covered.add(id(e))
     for pin in needs_fomod_pin:
         chk(_exact_id(gmid(pin)) and _exact_id(gfid(pin)), "needs_fomod_pin row lacks exact modid/fileid")
         pins[pin["modid"], pin["fileid"]] = {"modid": pin["modid"], "name": gs_o(pin, "name")}
-    def wanted(rows): return [e for e in rows or () if is_dict(e) and e.get("enabled") is not False and e.get("profile_disabled") is not True]
     def take(group, e, mid, fid, name, patch_for):
         chk(_exact_id(mid), f"{group} download lacks modid: {name}")
         if not _exact_id(fid): return url_only.update({(mid, name): {"name": name, "modid": mid}})
@@ -69,9 +82,9 @@ def owner_click_plan(*, required=(), optional_4k=(), compat_candidates=(), needs
                 mk('modid fileid mod_name file_name url group patch_for entry meta', mid, fid, name, file, _file_url(mid, fid), group, [], e, meta))
         upd_k(row, 'file_name patch_for meta', row["file_name"] or file, uniq([*row["patch_for"],
             *([patch_for] if is_text(patch_for) else patch_for or ())]), {**meta, **{k: v for k, v in vit(row, "meta") if v}})
-    for e in wanted(required):
+    for e in req_rows:
         _c0 = e.get
-        if _c0("kind", "nexus") == "nexus" and _c0("modid") not in mir_ids: take("required", e, _c0("modid"), _c0("fileid"), text_of(_c0("name")), _c0("patch_for"))
+        if _c0("kind", "nexus") == "nexus" and id(e) not in mir_covered: take("required", e, _c0("modid"), _c0("fileid"), text_of(_c0("name")), _c0("patch_for"))
     for e in wanted(compat_candidates):
         if gin(e, "status", _QT2) and _exact_id(e.get("nexus_modid")):
             lbl = (e.get("patch_plugins") or ([e["file_name"]] if e.get("file_name") else []) or [Path(p).name for p in gseq(e, "patch_files")] or [gstr(e,
@@ -84,7 +97,7 @@ def owner_click_plan(*, required=(), optional_4k=(), compat_candidates=(), needs
     open_.sort(key=lambda r: (-(gnum(r["meta"], "gain")), gi0(r["entry"], "priority"), cfk(r, "mod_name"), r["fileid"]))
     def by_name(rows): return sk(rows.values(), lambda r: (cfn(r), r["modid"]))
     return mk('groups url_only needs_fomod_pin overall', {g: by_veq(open_, "group", g) for g in _QT996}, by_name(url_only),
-            by_name(pins), {"total": sum(veq(r, "group", "required") for r in cards.values())})
+            by_name(pins), {"total": cnt_veq(cards.values(), "group", "required")})
 def _mb(size): return '{:,.1f} GB'.format(size / 2**30) if size >= 2**30 else '{:,.1f} MB'.format(size / 2**20)
 def _names(t, names): return t["comma"].join(t["name"].format(_text(n)) for n in names[:3]) + (t["more"].format(len(names)) if lgt(names, 3) else "")
 def _card(t, row):
@@ -101,7 +114,7 @@ def _card(t, row):
     size = meta.get("size_bytes")
     file = t["file"].format(_text(row["file_name"] or row["mod_name"]), _text(meta.get("version") or t["no_version"]), t["size"].format(_mb(size)) if size else t["no_size"])
     return ('<li data-group="{}"{}>{} <button class="unmark" type="button">{}</button><div>{}</div><div>{}</div><div>{}</div></li>'.format(g,
-            (f' data-kind="{kind}"' if g == "4k" and kind != "optional" else ""), _a(row["url"],
+            (' data-kind="%s"' % kind if g == "4k" and kind != "optional" else ""), _a(row["url"],
                     t["get"].format(html.unescape(vs(row, "mod_name")))), t["unmark"], file, t["purpose"].format(t["semi"].join(why) or sub2(t["cards"],
                             kind, 1)), t["without"].format(sub2(t["cards"], kind, 2))))
 def _total(t, rows):
@@ -115,8 +128,8 @@ def render_owner_download_html(plan, lang="zh"):
     optional = groups["4k"]
     def card(row): return _card(t, row)
     out = ['<!doctype html>', f'<html lang="{t["html"]}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
-        '<meta http-equiv="refresh" content="30">' * (max(sub2(plan, "overall", "total"), len(todo)) > 25), f'<title>{t["title"]}</title>', _STYLE,
-            f'<h1>{t["title"]}</h1>',
+        '<meta http-equiv="refresh" content="30">' * (max(sub2(plan, "overall", "total"), len(todo)) > 25), '<title>%s</title>' % t["title"], _STYLE,
+            '<h1>%s</h1>' % t["title"],
            '<p>{}{}{}</p>'.format(t["todo"].format(_total(t, todo)) if todo else t["nothing"],
                    t["optional"].format(_total(t, optional)) if optional else "", t["time"].format(time.strftime("%m/%d %H:%M")))]
     if todo or optional:
@@ -152,8 +165,8 @@ def load_state(downloads):  # a locked file is not an empty one
     except (FileNotFoundError, ValueError): return {}
     return as_dict(data)
 def save_state(downloads, **changes):
-    changes = {k: [{ck: i.get(ck) for ck in _COMPAT_KEYS} for i in v if is_dict(i) and i.get("enabled") is not False
-            and i.get("profile_disabled") is not True] if k == "compat_candidates" else v for k, v in changes.items() if v is not None}
+    changes = {k: [pick_g(i, _COMPAT_KEYS) for i in v if is_dict(i) and gnf(i, "enabled")
+            and gnis(i, "profile_disabled")] if k == "compat_candidates" else v for k, v in changes.items() if v is not None}
     try:
         state = {**load_state(downloads), **changes}
         state.pop("tier_expansions", None)
@@ -180,7 +193,7 @@ def _wanted(ctx, rows):  # the catalogue decides what is still wanted, how big i
     for e in on:
         for name in gseq(e, "requires"): vapp(users, cf(name), e["name"])
     known = {(gmid(e), gfid(e)): e for e in on}
-    ids = {gmid(e) for e in on}
+    ids = smap(gmid, on)
     for e in on: ids |= {(gmid(e), og(v, "fileid", v)) for v in (gfid(e), *(gmap(e,
         "variants")).values())}  # a remembered card needs its exact file; this run's own list may be ahead of the catalogue
     sizes = gd(read_json_dict(Path(ga(ctx, "mo2") or "", 'modops/renewal-scan-state.json')), "sizes")
@@ -241,7 +254,7 @@ def arrived(ctx, want=(), *, online=True):  # {(modid, fileid): path} of wanted 
     if not ga(ctx, "downloads"): return {}
     want = set(filter(is_int, (*want, *(gmid(r) for k in OPTIONAL_LISTS for r in gseq(load_state(ctx.downloads), k)))))
     dl_root = Path(ctx.downloads).resolve()
-    cache = read_json_dict(path := Path(ctx.downloads, ".modops-nexus-cache.json"))
+    cache = read_json_dict(path := dl_p(ctx, ".modops-nexus-cache.json"))
     found = {}
     meta_hits = {}
     for f in modops._nexus_watch_files(ctx) if want else ():
@@ -249,7 +262,7 @@ def arrived(ctx, want=(), *, online=True):  # {(modid, fileid): path} of wanted 
             if not (isf(f) and modops._archive_ext(f)): continue
             if isf(meta := sfx_p(f, ".meta")):
                 mt = rtext(meta, "utf-8-sig")
-                mid, fid = (vi(m, 1) if (m := re.search(rf"^{k}=([1-9]\d*)", mt, re.M)) else 0 for k in _QT0)
+                mid, fid = (vi(m, 1) if (m := _rsearch('^%s=([1-9]\\d*)' % k, mt, _RM)) else 0 for k in _QT0)
                 if mid and fid:
                     if mid in want: meta_hits[(mid, fid)] = f
                     continue
@@ -288,4 +301,4 @@ def publish_optional(ctx, group, rows, output=None, save=True):  # on the one ow
         if ng(r, "modid"): pfm('[plan] GitHub release to check by hand: {} {}', gnm(r), r.get('url'))
     if save: save_optional(ctx.downloads, group, rows)
     return write_owner_page(output, optional_4k=[{**r, "kind": kind} for r in rows if gmid(r)], lang=getattr(ctx, "lang",
-        "zh"))["page"] if output else (str(write_page_with_state(ctx, pending_nexus_click_entries(Path(ctx.downloads, OWNER_CLICK_PAGE)))) if save else None)
+        "zh"))["page"] if output else (str(write_page_with_state(ctx, pending_nexus_click_entries(dl_p(ctx, OWNER_CLICK_PAGE)))) if save else None)
