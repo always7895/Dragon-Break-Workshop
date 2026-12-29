@@ -388,9 +388,6 @@ def _filter_setup(names, tier, active_mods=(), *, optional_group=False):
     if len(left) > 1 and active_mods and not (optional_group and any(NOTHING.match(n) for n in left)):
         if 0 < len(hits := _active_hits(left, active_mods)) < len(left): left = hits
     return left
-def _by_setup(names, tier, active_mods=()):
-    left = _filter_setup(names, tier, active_mods=active_mods)
-    return left[0] if len(left) == 1 else None
 def decide_fomod_choice(entry, payload, texture_tier="4K", cpu_isa=None, active_mods=()):
     names = [c["name"] for c in payload.get("candidates", ()) if is_dict(c) and c.get("name")]
     if not names or payload.get("group_type") not in _QT0: return None

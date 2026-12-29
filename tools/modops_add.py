@@ -3,7 +3,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from modops_shared import (
-    active_plugins_list, atomic_replace_bytes, hash_file, is_dict, is_text, load_consts, mkdirs, profile_text, qa_table, read_json, read_json_or,
+    active_plugins_list, atomic_replace_bytes, hash_file, cf, is_int, is_list, is_dict, is_text, load_consts, mkdirs, profile_text, qa_table, read_json, read_json_or,
     sha256_bytes, write_profile_text,
 )
 load_consts(globals(), "add_rx")
@@ -100,7 +100,7 @@ def nexus_file_contents(modid, fileid, *, page=80, max_pages=25, raise_on_api_er
             res = modops.nexus_query(query, {"file": int(fileid), "offset": offset})
             every, chosen = res.get("all") or {}, res.get("sel") or {}
             nodes, total = chosen.get("nodes"), chosen.get("totalCount")
-            if not isinstance(nodes, list) or type(total) is not int: return None
+            if not is_list(nodes) or type(total) is not int: return None
             if offset == 0:
                 sample = [n for n in every.get("nodes") or [] if is_dict(n)]
                 if not sample or type(every.get("totalCount")) is not int: return None
@@ -119,7 +119,7 @@ def github_metadata(repo, tag):
     except modops.ModopsError as exc:  # a renamed repository answers with its number
         if not (moved := _QR105.search(str((getattr(exc.__cause__, "args", None) or ("",))[-1]))): raise
         rel = modops.request_json(f"https://api.github.com{moved[0]}{path}")
-    if isinstance(rel, list): rel = next((r for r in rel if not r.get("prerelease")), rel[0] if rel else {})
+    if is_list(rel): rel = next((r for r in rel if not r.get("prerelease")), rel[0] if rel else {})
     now = _QR106.match(str(rel.get("html_url")))
     return {"repo": now[1] if now else repo, "name": repo.split("/")[-1], "author": repo.split("/")[0], "version": rel.get("tag_name") or tag or "", "updated": rel.get("published_at"), "adult": False, "description": rel.get("body") or "", "files": [a for a in rel.get("assets") or [] if Path(a.get("name", "")).suffix.lower() in (".7z", ".zip", ".rar")], "contents": None, "metadata_complete": True}
 def _existing(catalogue):
@@ -156,7 +156,7 @@ def _exclusive(catalogue, rules, modid, *, name="", category=""):
     for item in groups:
         if not is_dict(item): continue
         members = {x for x in item.get("modids", ()) if type(x) is int}
-        inst_names = {str(x).casefold() for x in item.get("mod_names", ())}
+        inst_names = {cf(x) for x in item.get("mod_names", ())}
         matches = modid in members
         if not matches and not excluded.search(name):
             try: matches = bool(re.search(item.get("match_words") or r"(?!)", name, re.I) or re.search(item.get("category_words") or r"(?!)", str(category), re.I))
@@ -172,8 +172,8 @@ def exclusive_conflicts(rules, rows):
     found = []
     for item in _all_exclusive_groups(rules):
         sides = item.get("hard_sides") if is_dict(item) and item.get("hard") is True else None
-        if not isinstance(sides, list): continue
-        hit = [names for side in sides for ids in [{x for x in side if type(x) is int} if isinstance(side, list) else set()] for names in [[r.get("name") for r in rows if isinstance(r, dict) and r.get("enabled", True) and r.get("modid") in ids]] if names]
+        if not is_list(sides): continue
+        hit = [names for side in sides for ids in [{x for x in side if type(x) is int} if is_list(side) else set()] for names in [[r.get("name") for r in rows if isinstance(r, dict) and r.get("enabled", True) and r.get("modid") in ids]] if names]
         if len(hit) >= 2: found.append((item.get("group", "exclusive"), item.get("reason", ""), [n for ns in hit for n in ns]))
     return found
 def _reason(row, message, verdict=None):
@@ -572,7 +572,7 @@ def loot_says(ctx, catalogue, plugins):  # (mods it calls incompatible, patches 
     except (OSError, ValueError): return [], []
     order, new, owner = [*active_plugins_list(ctx.profile_dir), *plugins], {p.casefold() for p in plugins}, cpp.catalogue_index(catalogue)[0]
     report = cpp.build_report(masters, order, {}, B.ConditionContext(active=order), catalogue)
-    about = lambda *names: new & {str(n).casefold() for n in names}
+    about = lambda *names: new & {cf(n) for n in names}
     bad = [n for r in report["rows"] if r.get("both_active") and about(r["plugin"], r["incompatible_with"]) for n in (r["plugin"], r["incompatible_with"]) if n.casefold() not in new]
     return list(dict.fromkeys((owner.get(n.casefold()) or {}).get("name") or n for n in bad)), list(dict.fromkeys(c["file_hint"] for c in report["candidates"] if re.fullmatch(r"[^\\*?|]{3,}\.es[mpl]", str(c["file_hint"])) and about(c["trigger_plugin"], *c["target_plugins"])))
 def second_opinion(name, info, near, settled=False, profile_dir=None):
@@ -603,7 +603,7 @@ def _is_patch_hub(entry):
     return len(entry.get("patch_for") or ()) > 2 or bool(_PATCH_HUB_RX.search(str(entry.get("name") or "")))
 def _replace_cascade(active, roots):
     import modops_sources as src
-    root_cf = {str(n).casefold() for n in roots if n}
+    root_cf = {cf(n) for n in roots if n}
     if not root_cf: return []
     dead_cf = set(root_cf)
     changed = True
@@ -622,8 +622,8 @@ def _replace_cascade(active, roots):
             nm = e["name"]
             nm_cf = e["name"].casefold()
             if nm_cf in dead_cf or _is_patch_hub(e): continue
-            req_cf = {str(x).casefold() for x in (e.get("requires") or ()) if x}
-            pf_cf = {str(x).casefold() for x in (e.get("patch_for") or ()) if x}
+            req_cf = {cf(x) for x in (e.get("requires") or ()) if x}
+            pf_cf = {cf(x) for x in (e.get("patch_for") or ()) if x}
             is_addon = bool(ADDON.search(nm) or CHINESE.search(nm) or e.get("kind") == "translation" or pf_cf)
             hit = ((req_cf and req_cf <= dead_cf) or (pf_cf and pf_cf <= dead_cf) or (is_addon and bool((req_cf | pf_cf) & dead_cf)))
             if not hit and not req_cf and not pf_cf and is_addon:
@@ -734,7 +734,7 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
     if twin := next((e["name"] for e in active if not (nx and e.get("modid")) and src._idents(e) & src._idents({"name": row["name"]})), None): raise Verdict("have", "", SAY["have_now"].format(twin))
     if info.get("nexus_category") == "VR" or {"name": "Skyrim VR Required"} in (info.get("tags") or ()) or only_vr(f"{name} {info.get('summary') or ''}"): raise Verdict("no", SAY["vr"])
     mine = {p.casefold() for p in (entry or {}).get("plugins") or ()}
-    twins = [e for e in view["entries"] if e.get("kind") not in ("translation", "generated") and 2 * len(mine & {str(p).casefold() for p in e.get("plugins") or ()}) >= max(1, len(mine))]  # one shared resource plugin of many is no second copy
+    twins = [e for e in view["entries"] if e.get("kind") not in ("translation", "generated") and 2 * len(mine & {cf(p) for p in e.get("plugins") or ()}) >= max(1, len(mine))]  # one shared resource plugin of many is no second copy
     if owner := next((e["name"] for e in twins if running(e)), None): raise Verdict("have", "", SAY["same_plugin"].format(owner))
     for old in held if not on else ():
         why = str(old.get("exclude_reason") or old.get("evicted") or old.get("disabled_reason") or "")
@@ -791,7 +791,7 @@ def _judge(ctx, catalogue, text, card, plan, *, nexus=nexus_metadata, github=git
     all_off_cf = {n.casefold() for n in (*swap, *cascade)}
     if all_off_cf:
         for k in _QT4:
-            if entry.get(k): entry[k] = [x for x in entry[k] if str(x).casefold() not in all_off_cf]
+            if entry.get(k): entry[k] = [x for x in entry[k] if cf(x) not in all_off_cf]
         rem = [e for e in active if e["name"].casefold() not in all_off_cf]
         src.auto_wire_edges(entry, rem, paths=row_files(info, row), manifest=row.get("manifest"), wire_requires=False)
     swap_cf = {n.casefold() for n in swap}
@@ -828,10 +828,10 @@ def _dlls(ctx, share, row, info, archive, zh):
     return int(chosen.get("date") or since) < since and not _QR136.search(text), None
 def row_files(info, row): return (info.get("contents_by_file") or {}).get(row["file_id"]) or info.get("contents") or ()
 def _dependents(active, names):
-    ncf = {str(n).casefold() for n in names}
+    ncf = {cf(n) for n in names}
     return [e["name"] for e in active if e["name"].casefold() not in ncf
-            and (ncf & {str(x).casefold() for x in (e.get("requires") or ())})
-            and not (ncf & {str(x).casefold() for x in (e.get("patch_for") or ())})]
+            and (ncf & {cf(x) for x in (e.get("requires") or ())})
+            and not (ncf & {cf(x) for x in (e.get("patch_for") or ())})]
 def _needs(row, added, entries, size, zh, here, titles):
     base = [d["name"] for d in added if ADDON.search(row["name"]) and size.subject(d["name"]) & size.subject(row["name"]) and d["entry"].get("modid") not in here]
     if base: raise Verdict("no", SAY["base"].format(base[0]))
@@ -867,7 +867,7 @@ def _rivals(ctx, view, active, row, info, files, hits, bad, opinion, zh, share, 
     wconf = _worldspace_conflicts(active, files, hits, info.get("nexus_category"), row["entry"].get("category"))
     explicit = []
     for t in (replace_targets or ()):
-        if isinstance(t, int): explicit += [e["name"] for e in active if e.get("modid") == t]
+        if is_int(t): explicit += [e["name"] for e in active if e.get("modid") == t]
         elif is_text(t) and t.strip(): explicit += [e["name"] for e in active if e["name"].casefold() == t.strip().casefold()]
     same = [n for n in [*(there if sure else ()), *bad, *qconf, *wconf, *explicit] if n in by_name]
     job = next((rx for rx in (f"(?i)(?:{r}){JUDGE['title_end']}" for r in JUDGE["jobs"].values()) if re.match(rx, name)), "(?!)")
@@ -933,9 +933,9 @@ def accept(ctx, token, *, allow_replace=None):
     cascade = list(plan.get("cascade_disable") or ())
     if (replaces or plan.get("decision") == "REPLACE") and (allow_replace is False or (allow_replace is None and not plan.get("allow_replace"))):
         raise _error("replacement requires explicit --replace / allow_replace=True confirmation")
-    rep_cf = {str(n).casefold() for n in replaces}
-    casc_cf = {str(n).casefold() for n in cascade}
-    drop_cf = {str(n).casefold() for n in (plan.get("drop") or ())}
+    rep_cf = {cf(n) for n in replaces}
+    casc_cf = {cf(n) for n in cascade}
+    drop_cf = {cf(n) for n in (plan.get("drop") or ())}
     all_off_cf = rep_cf | casc_cf
     next_entries = []
     touched = []
@@ -948,12 +948,12 @@ def accept(ctx, token, *, allow_replace=None):
             touched.append(e)
             why_off = f"REPLACED_BY:{new}" if en_cf in rep_cf else f"ORPHAN_AFTER_REPLACE:{new}"
             next_entries.append({**e, "enabled": False, "superseded_by": [new], "disabled_reason": why_off})
-        elif all_off_cf and (({str(x).casefold() for x in (e.get("requires") or ())} & all_off_cf)
-                             or ({str(x).casefold() for x in (e.get("patch_for") or ())} & all_off_cf)):
+        elif all_off_cf and (({cf(x) for x in (e.get("requires") or ())} & all_off_cf)
+                             or ({cf(x) for x in (e.get("patch_for") or ())} & all_off_cf)):
             touched.append(e)
             upd = dict(e)
-            if upd.get("requires"): upd["requires"] = [x for x in upd["requires"] if str(x).casefold() not in all_off_cf]
-            if upd.get("patch_for"): upd["patch_for"] = [x for x in upd["patch_for"] if str(x).casefold() not in all_off_cf]
+            if upd.get("requires"): upd["requires"] = [x for x in upd["requires"] if cf(x) not in all_off_cf]
+            if upd.get("patch_for"): upd["patch_for"] = [x for x in upd["patch_for"] if cf(x) not in all_off_cf]
             next_entries.append(upd)
         else:
             next_entries.append(e)
@@ -1021,7 +1021,7 @@ def settle(ctx, code, why=""):
             for rname in job.get("reclaimed") or ():
                 if (snap_root / rname).is_dir() and not (mods_root / rname).exists():
                     shutil.move(str(snap_root / rname), str(mods_root / rname))
-            flipped_cf = {str(x).casefold() for x in (job.get("modlist_flipped") or ())}
+            flipped_cf = {cf(x) for x in (job.get("modlist_flipped") or ())}
             if flipped_cf and ml_path.is_file():
                 lines = profile_text(ml_path).splitlines()
                 restored_ml = ["+" + ln[1:] if ln.startswith("-") and ln[1:].strip().casefold() in flipped_cf else ln for ln in lines]

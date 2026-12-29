@@ -1,7 +1,7 @@
 from modops_stability import _try
 import configparser, os, shutil
 from pathlib import Path
-from modops_shared import atomic_replace_bytes, hash_file, is_dict, load_consts, mkdirs, read_json_or, rtext, write_json
+from modops_shared import atomic_replace_bytes, cf, hash_file, is_dict, load_consts, mkdirs, read_json_or, rtext, write_json
 load_consts(globals(), "pandora_c")
 PANDORA_BASE_PREFIX, ACTIVE_FILE = "pandora behaviour engine", Path("Pandora_Engine") / "ActiveMods.json"
 NON_GRAPH_DIRS, ENGINE_DIRS = {"animationdatasinglefile", "defaultfemale", "defaultmale", "_1stperson"}, _QT100
@@ -33,9 +33,9 @@ def _auto_satisfied(auto, plugins, file_exists):
     return val.casefold() in plugins if val.casefold().endswith(_QT102) else bool(file_exists(val.replace("\\", "/")))
 def desired_active(patches, spec, plugins, file_exists):
     spec = spec or {}
-    activate = {str(c).casefold() for c in spec.get("activate", [])}
-    deactivate = {str(c).casefold() for c in spec.get("deactivate", [])}
-    plugins, chosen = {str(p).casefold() for p in plugins}, {}
+    activate = {cf(c) for c in spec.get("activate", [])}
+    deactivate = {cf(c) for c in spec.get("deactivate", [])}
+    plugins, chosen = {cf(p) for p in plugins}, {}
     for code, p in sorted(patches.items()):
         if code in deactivate or p["hidden"]: continue
         if not p["builtin"]: chosen[code] = "shipped by " + p["mod"]
@@ -43,14 +43,14 @@ def desired_active(patches, spec, plugins, file_exists):
         elif _auto_satisfied(p["auto"], plugins, file_exists): chosen[code] = "auto condition present: " + p["auto"]
     return chosen, sorted(deactivate)
 def check_spec(plan, spec):
-    rules = {str(c).casefold(): v for c, v in ((spec or {}).get("verify") or {}).items()}
+    rules = {cf(c): v for c, v in ((spec or {}).get("verify") or {}).items()}
     errors = []
     unchecked = []
     for code in plan["active"]:
         if not is_dict(rule := rules.get(code)):
             unchecked.append(code)
             continue
-        wanted = [str(g).casefold() for g in rule.get("graphs", [])]
+        wanted = [cf(g) for g in rule.get("graphs", [])]
         if not (wanted or rule.get("key_strings") or rule.get("no_check")): errors.append(f"{code}: verify rule has no graphs, key_strings or no_check reason")
         if (patch := (plan.get("patches") or {}).get(code)) is not None: errors.extend(f"{code}: graph {g} is not a graph folder of the patch {patch['graphs']}" for g in wanted if g not in patch["graphs"])
     return errors, unchecked
@@ -68,15 +68,15 @@ def adopt_overwrite_outputs(overwrite, output):
 def merge_active_mods(existing, codes, off=()):
     rows = [dict(r) for r in existing if is_dict(r) and r.get("code")]
     seen = {}
-    for r in rows: seen.setdefault(str(r["code"]).casefold(), []).append(r)  # every case variant follows its code
+    for r in rows: seen.setdefault(cf(r["code"]), []).append(r)  # every case variant follows its code
     top = max([p for r in rows if isinstance(p := r.get("priority"), int) and not isinstance(p, bool)] + [0])  # a malformed priority is skipped, not fatal
-    for code in sorted({str(c).casefold() for c in codes}):
+    for code in sorted({cf(c) for c in codes}):
         if code not in seen:
             top += 1
             rows.append(row := {"code": code, "active": True, "priority": top})
             seen[code] = [row]
         for row in seen[code]: row["active"] = True
-    for code in {str(c).casefold() for c in off} & seen.keys():
+    for code in {cf(c) for c in off} & seen.keys():
         for row in seen[code]: row["active"] = False
     return rows
 def active_set(rows): return sorted(str(r["code"]).casefold() for r in rows if is_dict(r) and r.get("code") and r.get("active"))
@@ -85,21 +85,21 @@ def prepare_active_mods(output, mods_dir, enabled_mods, plugins, spec, dry=False
     chosen, off = desired_active(patches, spec, plugins, lambda rel: any((mods_dir / m / rel).is_file() for m in enabled_mods))
     path = output / ACTIVE_FILE
     existing = raw if isinstance(raw := read_json_or(output / ACTIVE_FILE, []), list) else []
-    changed = (rows := merge_active_mods(existing, chosen, set(off) | {str(r["code"]).casefold() for r in existing if isinstance(r, dict) and r.get("code")} - set(patches) - ENGINE_CODES)) != existing
+    changed = (rows := merge_active_mods(existing, chosen, set(off) | {cf(r["code"]) for r in existing if isinstance(r, dict) and r.get("code")} - set(patches) - ENGINE_CODES)) != existing
     if changed and not dry: write_json(path, rows, indent=2, sort_keys=False)
     return {"active": (act := active_set(rows)), "chosen": chosen, "changed": changed, "patches": {c: patches[c] for c in act if c in patches}}
 def verify_output(output, plan, spec):
     spec, meshes, graphs = spec or {}, output / "meshes", {}
     if meshes.is_dir():
         for p in (x for x in meshes.rglob("*") if x.is_file() and x.suffix.casefold() in _QT103): graphs.setdefault(p.stem.casefold(), []).append(p)
-    rules, missing, blobs = {str(c).casefold(): v for c, v in (spec.get("verify") or {}).items()}, [], {}
+    rules, missing, blobs = {cf(c): v for c, v in (spec.get("verify") or {}).items()}, [], {}
     if isinstance(saved := read_json_or(output / ACTIVE_FILE), list):
         now = set(active_set(saved))
         missing.extend(f"{c}: not active in ActiveMods.json after the run" for c in plan["active"] if c not in now)
     blob = lambda p: blobs.setdefault(p, p.read_bytes())
     for code in plan["active"]:
         if not (rule := rules.get(code)): continue
-        missing.extend(f"{code}: graph {g} absent from output" for g in rule.get("graphs", []) if str(g).casefold() not in graphs)
+        missing.extend(f"{code}: graph {g} absent from output" for g in rule.get("graphs", []) if cf(g) not in graphs)
         missing.extend(f'{code}: key string {text} not in any output graph' for text in rule.get('key_strings', []) if not any((str(text).encode('utf-8') in blob(p) for files in graphs.values() for p in files)))
     if missing: raise PandoraPatchMissing("PANDORA_PATCH_MISSING " + "; ".join(missing))
     return sorted(c for c in plan["active"] if c in rules)

@@ -2781,7 +2781,7 @@
       "search_terms": [
         "CBBE 3BA"
       ],
-      "save_safe_default": true,
+      "save_safe_default": false,
       "known_candidates": [
         {
           "id": "cbbe-3ba-30174",
@@ -2791,10 +2791,9 @@
           "dll": false,
           "plugins": [
             "3BBB.esp",
-            "RaceMenuMorphsCBBE.esp",
             "SOSPhysicsManager.esp"
           ],
-          "save_safe": true
+          "save_safe": false
         }
       ]
     },
@@ -3471,7 +3470,7 @@
       "search_terms": [
         "SmoothCam"
       ],
-      "save_safe_default": true,
+      "save_safe_default": false,
       "known_candidates": [
         {
           "id": "smoothcam-41252",
@@ -3489,7 +3488,7 @@
           "plugins": [
             "SmoothCam.esl"
           ],
-          "save_safe": true
+          "save_safe": false
         }
       ]
     },
@@ -3513,6 +3512,9 @@
           "runtimes": [
             "1.6.1170"
           ],
+          "runtime_patch_modids": {
+            "1.7.104": 167380
+          },
           "plugins": [],
           "save_safe": true
         },
@@ -3689,17 +3691,15 @@
       "category": "1 Fixes, engine and SKSE frameworks",
       "nexus_category": "Bug Fixes",
       "search_terms": [
-        "Scrambled Bugs",
-        "Scrambled Updates"
+        "Scrambled Bugs"
       ],
-      "complementary": true,
       "save_safe_default": true,
       "known_candidates": [
         {
           "id": "scrambled-bugs-43532",
           "modid": 43532,
           "name": "Scrambled Bugs",
-          "quality_tier": 2,
+          "quality_tier": 3,
           "dll": true,
           "runtimes": [
             "1.6.1170"
@@ -3707,18 +3707,6 @@
           "runtime_patch_modids": {
             "1.7.104": 189511
           },
-          "plugins": [],
-          "save_safe": true
-        },
-        {
-          "id": "scrambled-updates-189511",
-          "modid": 189511,
-          "name": "Scrambled Updates",
-          "quality_tier": 3,
-          "dll": true,
-          "runtimes": [
-            "1.7.104"
-          ],
           "plugins": [],
           "save_safe": true
         }

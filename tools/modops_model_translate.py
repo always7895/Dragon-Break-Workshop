@@ -184,21 +184,28 @@ def _has_mainland(text, taiwan):
     return any(p and p in checked for p in taiwan)
 def _is_chs_src(src, item=None):
     cls = item.get("class") if is_dict(item) else None
-    if cls in ("JA", "KO", "EN", "EU", "RU") or tr.has_kana(src) or tr.has_hangul(src) or tr.has_cyrillic(src): return False
-    return cls == "CHS" or tr.classify_source(src) == "CHS" or (cls is None and tr._s2twp_output(src) != src)
+    eff = cls or tr.classify_source(src)
+    if eff in ("JA", "KO", "EN", "EU", "RU") or tr.has_kana(src) or tr.has_hangul(src) or tr.has_cyrillic(src): return False
+    return eff == "CHS" or (cls is None and tr._s2twp_output(src) != src)
 def _poly_baseline_ok(en, translated, u_forms, taiwan):
     out, slots, pos = [], [], 0
     for m in tr._TAG.finditer(en):
         out.append(s2twp.poly_template(en[pos:m.start()], slots) + m.group(0))
         pos = m.end()
     raw_tpl = "".join(out) + s2twp.poly_template(en[pos:], slots)
+    base_u = u_forms(raw_tpl)
+    for k, cs in enumerate(slots):
+        tok = f"\ufdd0{k}\ufdd1"
+        if u_forms(raw_tpl.replace(tok, cs[0])) != tuple(f.replace(tok, cs[0]) for f in base_u):
+            raw_tpl = raw_tpl.replace(tok, cs[0])
+            base_u = u_forms(raw_tpl)
     uc = [_ut((f for c in cs for f in u_forms(c) if not _has_mainland(f, taiwan))) or cs for cs in slots]
     return any(
         not _has_mainland(form, taiwan) and _rs("".join(
             ("(?:" + "|".join(map(_resc, uc[int(p[1:-1])])) + ")" if p[:1] == "\ufdd0" else _resc(p))
             for p in re.split(r"(\ufdd0\d+\ufdd1)", form) if p
         ), translated)
-        for form in u_forms(raw_tpl)
+        for form in base_u
     )
 def check_answer(item, translated, *, taiwan=(), ambiguous=(), exact=None, lowercase_words=(), ambiguous_keys=(), surface=None):
     en = item["en"]
@@ -410,7 +417,7 @@ def _mod_todo(sc, known, index, *, include_kept_source=False, english_words=()):
     mods = defaultdict(list)
     desc = tr.desc_ini_report(ga(sc, "winners") or {}, limit=None)["samples"]
     extra = [
-        *(ga(sc, "japanese_gaps") or ()),
+        *({**g, "class": "JA"} for g in (ga(sc, "japanese_gaps") or ()) if is_dict(g)),
         *({**g, "class": "EU"} for g in (ga(sc, "accent_gaps") or ()) if is_dict(g)),
         *({"class": "EN", "text": r["text"], "mod": r["mod"], "surface": "desc_ini",
            "record": "DESC", "subrecord": "INI", "plugin": r["file"]} for r in desc),

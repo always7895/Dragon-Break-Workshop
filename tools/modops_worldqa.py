@@ -3,7 +3,7 @@ from ctypes import wintypes
 from pathlib import Path
 import modops_visits
 from modops_shared import (
-    DesktopLeaseError, _err, _unverified, as_dict, atomic_replace_bytes, checked_win32, game_launch_env, hash_file, is_dict, is_text, load_consts,
+    DesktopLeaseError, _err, _unverified, as_dict, atomic_replace_bytes, checked_win32, game_launch_env, hash_file, is_int, is_list, is_dict, is_text, load_consts,
     mkdirs, read_json, read_json_or, require_desktop_lease, rtext, run_hidden, try_or, unlink_ok, wapi, write_json,
 )
 from modops_size import SMOKE
@@ -511,7 +511,7 @@ def save_refusal_proof(frame):
     frame = as_dict(frame)
     image = as_dict(frame.get("image"))
     regions = as_dict(image.get("qa_menu_regions"))
-    nums = lambda vals, n: isinstance(vals, list) and len(vals) == n and all(_fnum(v) and 0 <= v <= 255 for v in vals)
+    nums = lambda vals, n: is_list(vals) and len(vals) == n and all(_fnum(v) and 0 <= v <= 255 for v in vals)
     available = (nums(regions.get("modal"), 384) and nums(regions.get("notification"), 240) and all(_fnum(regions.get(k)) for k in _QT67))
     if not available: regions = {}
     def match(name, anchor):
@@ -1444,13 +1444,13 @@ def _no_backend_verdict(verdict):
         if not is_dict(item := stack.pop()) or not is_dict(item.get("parts") or {}): return False
         if "attempts" in item: leaves.append(item)
         stack.extend((item.get("parts") or {}).values())
-    return bool(leaves) and all(str(v.get("reason") or "").startswith("VISION_NO_VERIFIED_BACKEND:") and v.get("answer") is None and isinstance(v["attempts"], list) and v["attempts"] and all(isinstance(a, dict) and a.get("status") == "UNAVAILABLE" and not a.get("reason") for a in v["attempts"]) for v in leaves)
+    return bool(leaves) and all(str(v.get("reason") or "").startswith("VISION_NO_VERIFIED_BACKEND:") and v.get("answer") is None and is_list(v["attempts"]) and v["attempts"] and all(isinstance(a, dict) and a.get("status") == "UNAVAILABLE" and not a.get("reason") for a in v["attempts"]) for v in leaves)
 def _ui_no_backend_ok(ui):
     import modops_uiqa as uq
     if not is_dict(ui) or ui.get("phase") != "all" or ui.get("reason") not in _QT49: return False
     checks = ui.get("checks")
     nav = [n for n in (ui.get("navigation") or ()) if is_dict(n) and n.get("verdict") is not None]
-    if not isinstance(checks, list) or not all(is_dict(c) for c in checks) or not all(_no_backend_verdict(n["verdict"]) for n in nav): return False
+    if not is_list(checks) or not all(is_dict(c) for c in checks) or not all(_no_backend_verdict(n["verdict"]) for n in nav): return False
     closes = [c for c in checks if str(c.get("name")).endswith("_closed")]
     if not closes or any(c.get("status") != "PASS" or c.get("name") == "cleanup_closed" for c in closes) or not (uq.MENU_PHASE_REQUIRED | uq.MCM_PHASE_REQUIRED) <= {c.get("name") for c in checks}: return False
     mcm_nav = any(isinstance(n.get("step"), int) for n in nav)
@@ -2266,7 +2266,7 @@ def papyrus_activity_signal(ctx, since, *, coc_at=None, threshold=25, include_co
             if allow_pending_followup and pending is None: pending = burst
     return pending
 def _single_executed_coc(commands):
-    if not isinstance(commands, list) or len(commands) != 1 or not is_dict(commands[0]): return None
+    if not is_list(commands) or len(commands) != 1 or not is_dict(commands[0]): return None
     line = commands[0].get("line")
     at = commands[0].get("at")
     if not is_text(line) or not _fnum(at): return None
@@ -2449,7 +2449,7 @@ def qa_menu_regions(width, height, rgb):
 def _paired_grids(first, second):
     a = first.get("grid")
     b = second.get("grid")
-    _must(isinstance(a, list) and isinstance(b, list) and len(a) == 144 and len(b) == 144 and all(_fnum(v) for v in a + b) and first.get("grid_size") == [16, 9] and second.get("grid_size") == [16, 9], "missing or incompatible screenshot luminance grids", ValueError)
+    _must(is_list(a) and is_list(b) and len(a) == 144 and len(b) == 144 and all(_fnum(v) for v in a + b) and first.get("grid_size") == [16, 9] and second.get("grid_size") == [16, 9], "missing or incompatible screenshot luminance grids", ValueError)
     return a, b
 def grid_luminance_difference(first, second):
     a, b = _paired_grids(first, second)
@@ -2500,7 +2500,7 @@ def evaluate_world_calibration(world, *, archival_replay=False):
     rows = idle_log.get("commands")
     idle_at = launched + idle_t if launched is not None and idle_t is not None else None
     late_line = unparseable = None
-    for r in (rows if isinstance(rows, list) else ()):
+    for r in (rows if is_list(rows) else ()):
         at, ln = (num(r.get("at")), r.get("line")) if is_dict(r) else _QT133
         if at is None or not is_text(ln):
             unparseable = ln if is_text(ln) else repr(r)
@@ -2510,7 +2510,7 @@ def evaluate_world_calibration(world, *, archival_replay=False):
             break
     if resend_sent:
         check("no_second_coc",
-              idle_log.get("checked") is True and isinstance(rows, list) and man_cmd is not None and idle_at is not None and late_line is None and unparseable is None,
+              idle_log.get("checked") is True and is_list(rows) and man_cmd is not None and idle_at is not None and late_line is None and unparseable is None,
               {"idle_log_checked": idle_log.get("checked") is True, "late_command_line": late_line,
                "unparseable_command_line": unparseable, "command_epoch": man_cmd, "idle_epoch": idle_at},
               "after SENT resend, idle_end CocOnLoad.log shows no second coc riverwood command")
@@ -2548,8 +2548,8 @@ def evaluate_world_calibration(world, *, archival_replay=False):
     lost = [t for t, val in events if start_t is not None and end_t is not None and start_t <= t <= end_t and val is False]
     pauses = []
     raw_pauses = walk.get("interruptions")
-    pauses_ok = raw_pauses is None or (isinstance(raw_pauses, list) and len(raw_pauses) <= WALK_MAX_INTERRUPTIONS)
-    for r in raw_pauses if isinstance(raw_pauses, list) else ():
+    pauses_ok = raw_pauses is None or (is_list(raw_pauses) and len(raw_pauses) <= WALK_MAX_INTERRUPTIONS)
+    for r in raw_pauses if is_list(raw_pauses) else ():
         lt, bt = (num(r.get("lost_t")), num(r.get("back_t"))) if is_dict(r) else _QT133
         if lt is None or bt is None or bt < lt or bt - lt > WALK_FOREGROUND_RETURN_S + 2.0 or r.get("action") not in _QT32: pauses_ok = False
         else: pauses.append((lt, bt))
@@ -3910,7 +3910,7 @@ def focus_qa(native, pid, st, *, check, cycles=6, away_s=_QT11, back_s=1.5, stea
 def _early_menu_stall_actionable(ctx, stall, *, now_wall=None):
     if not is_dict(stall): return False
     mtype = stall.get("message_type")
-    pre_data = (isinstance(mtype, int) and not isinstance(mtype, bool) and 0 <= mtype < 8) or (
+    pre_data = (is_int(mtype) and not isinstance(mtype, bool) and 0 <= mtype < 8) or (
         stall.get("source") == "SkyLine.log" and mtype != 8)
     if not pre_data: return False
     cs_log = Path(ctx.ini) / "SKSE" / "CommunityShaders.log"
@@ -3972,7 +3972,7 @@ def _tour_receipt_for_diag(ctx, tour):
     import modops_tour as mt
     raw_set = tour.get("settings")
     return {"stops": as_dict(tour.get("rows")),
-        "settings": mt.settings(ctx, raw_set) if is_dict(raw_set) else (raw_set if isinstance(raw_set, list) else []),
+        "settings": mt.settings(ctx, raw_set) if is_dict(raw_set) else (raw_set if is_list(raw_set) else []),
         "endurance": mt.endurance(tour["laps"]) if len(tour.get("laps") or ()) > 1 else (tour.get("endurance") or {})}
 def _is_main_menu_state(reply, frame=None, *, menu_opened=False):
     if is_dict(reply):

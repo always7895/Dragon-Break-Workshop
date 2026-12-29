@@ -61,24 +61,30 @@ def _convert_taiwan(text, tables): return _replace_phrases(_replace_phrases(text
 def simplified_conversion(text): return "".join(v for _, v in _st_segments(text, _tables())) if _str(text) else ""
 def convert(text): return _convert_taiwan(simplified_conversion(text), _tables()) if _str(text) else ""
 def simplified_only_characters(): return _tables()["simplified_only"]
-def unmatched_polysemy_chars(text):
-    t = _tables()
-    return tuple(dict.fromkeys(
-        s for s, _ in _st_segments(_str(text), t)
-        if len(s) == 1 and s in t["one_to_many"] and len(polysemy_candidates(s)) > 1
-    ))
+def _poly_tw_walk(text, t):
+    pos, marks, parts = 0, {}, []
+    for s, trad in _st_segments(_str(text), t):
+        if len(s) == 1 and s in t["one_to_many"] and len(cands := polysemy_candidates(s)) > 1: marks[pos] = (s, len(trad), cands)
+        parts.append(trad)
+        pos += len(trad)
+    s1, trie, vt, i = "".join(parts), t["tw_phrase_trie"], t["tw_variant_trie"], 0
+    while i < len(s1):
+        end, rep = _longest_match(s1, i, trie)
+        if rep is not None:
+            yield False, None, _replace_phrases(rep, vt)
+            i = end
+        elif (mk := marks.get(i)) is not None:
+            yield True, mk[0], mk[2]
+            i += mk[1]
+        else:
+            yield False, None, _replace_phrases(s1[i], vt)
+            i += 1
+def unmatched_polysemy_chars(text): return tuple(dict.fromkeys(s for p, s, _ in _poly_tw_walk(text, _tables()) if p))
 def polysemy_candidates(ch):
     t = _tables()
     return tuple(dict.fromkeys(_convert_taiwan(v, t) for v in t["st_characters"].get(_str(ch), ())))
 def poly_template(text, slots):
-    t, parts, buf = _tables(), [], []
-    for s, trad in _st_segments(_str(text), t):
-        if len(s) == 1 and s in t["one_to_many"] and len(cands := polysemy_candidates(s)) > 1:
-            if buf: parts, buf = [*parts, _convert_taiwan("".join(buf), t)], []
-            parts.append(f"\ufdd0{len(slots)}\ufdd1")
-            slots.append(cands)
-        else: buf.append(trad)
-    return "".join(parts + ([_convert_taiwan("".join(buf), t)] if buf else []))
+    return "".join(f"\ufdd0{len(slots) - 1}\ufdd1" if p and not slots.append(v) else v for p, _, v in _poly_tw_walk(text, _tables()))
 def one_to_many_expectations(text):
     tables = _tables()
     out = []

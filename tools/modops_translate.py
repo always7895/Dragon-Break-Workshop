@@ -19,7 +19,7 @@ from struct import error as _SE
 def _ul(x): return list(dict.fromkeys(x))
 def _ut(x): return tuple(dict.fromkeys(x))
 from modops_shared import (
-    _err, active_plugins_list, atomic_replace_bytes, cf, cfo, ga, gmap, gseq, gstr, hash_file, is_dict, is_list, is_seq, is_text,
+    _err, active_plugins_list, atomic_replace_bytes, cf, cfo, ga, gmap, gseq, gstr, hash_file, is_int, is_dict, is_list, is_seq, is_text,
     load_consts, mkdirs, qa_table, read_json, read_json_or, scan_tree, sha256_bytes, sha256_json, write_json,
 )
 load_consts(globals(), "translate_rx")
@@ -205,7 +205,7 @@ def japanese_plugins(parsed):
         if p.get("mod") != FILL_MOD:
             cjk = kana = 0
             for *_x, val in p["record"]["texts"]:
-                if not isinstance(val, int):
+                if not is_int(val):
                     txt = decode_text(val)
                     hk = has_kana(txt)
                     if hk or _CJK_RE.search(_TAG.sub(" ", txt)):
@@ -1425,8 +1425,8 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, p
         return {"mod": plugin["mod"], "surface": "vmad" if sub == "VMAD" else "plugin_text", "plugin": pn, "formid": f"{origin}:{oid:06X}", "record": rtype, "subrecord": sub,
                 "n": n, "text": txt, "class": cls, "strings": sfile, "parsed": pos, "origin": origin, "object_id": oid,
                 **({"edid": raw_ed.decode("utf-8", "replace")} if isinstance(raw_ed, bytes) and raw_ed else {}),
-                "string_id": val if isinstance(val, int) else None,
-                "strings_path": _strings_rel(pn, strings_kind(rtype, sub)) if isinstance(val, int) else None}
+                "string_id": val if is_int(val) else None,
+                "strings_path": _strings_rel(pn, strings_kind(rtype, sub)) if is_int(val) else None}
     def add_surf_gap(t_row, mod, surface, rel, formid, rec_t, sub_t, txt, cls, n=0):
         t_row.count(surface, cls)
         if cls in _QT24:
@@ -1442,7 +1442,7 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, p
         for fields in plugin["record"]["texts"]:
             origin, oid, rtype, sub, n, val = fields
             rkey, key, spos, sfile, srel = (origin, oid), (origin, oid, sub, n), sc.fill_source_positions.get((origin, oid)), None, None
-            if isinstance(val, int):
+            if is_int(val):
                 skind = strings_kind(rtype, sub)
                 srel = _strings_rel(pname, skind)
                 raw, sfile = sc.strings.lookup(pname, val, skind)
@@ -1457,11 +1457,11 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, p
             if srel is not None: pair = gmap(validated_targets, "localized_strings").get((srel, val), pair)
             is_ja = (pname.casefold() in ja_plugins or cf(origin) in ja_plugins) and not is_fill
             cls = scan_class(txt, pair, japanese_plugin=is_ja)
-            if (cls == "ID" and not isinstance(val, int) and _CAMEL_NAME.fullmatch(txt)
+            if (cls == "ID" and not is_int(val) and _CAMEL_NAME.fullmatch(txt)
                     and ((sub == "FULL" and rtype in _CAMEL_NAME_RECORDS)
                          or (sub == "VMAD" and (origin, oid, n) in gseq(plugin["record"], "tabs")))):
                 cls = "EN"
-            raw_bad = not is_fill and not isinstance(val, int) and _decode_utf8(val) is None and _is_corrupted_string(val)
+            raw_bad = not is_fill and not is_int(val) and _decode_utf8(val) is None and _is_corrupted_string(val)
             txt_moj = not is_fill and is_mojibake_text(txt)
             moj = txt_moj or raw_bad
             clean = last_clean.get(key)
@@ -1484,7 +1484,7 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, p
                         last_clean[key] = (ocls, otxt)
                         if edid: clean_by_edid[(rtype, edid.lower(), sub, n)] = (ocls, otxt)
                     if ocls in _QT19: sc.occurrences[key].append((ocls, otxt))
-            if cls == "CHT" and not is_fill and not isinstance(val, int) and sc.original_winners.get(rkey) == pos:
+            if cls == "CHT" and not is_fill and not is_int(val) and sc.original_winners.get(rkey) == pos:
                 sc.cht_winners.append(source_gap(plugin, pos, *fields, txt, cls, sfile))
             heal = {"corrupted_source": True, "clean": clean, "raw_corrupt": raw_bad, "raw_ambig": raw_amb} if moj else ({"unified": uni} if uni != txt else None)
             if final[rkey] != pos:
@@ -1664,7 +1664,7 @@ def _decoded_copy(sc, copy):
         counts = defaultdict(int)
         meta = {}
         for origin, oid, rtype, sub, n, val in rec["texts"]:
-            if (raw := sc.strings.lookup(copy["name"], val, strings_kind(rtype, sub), owner)[0] if isinstance(val, int) else val) is not None:
+            if (raw := sc.strings.lookup(copy["name"], val, strings_kind(rtype, sub), owner)[0] if is_int(val) else val) is not None:
                 txt = decode_text(raw)
                 if _raw_untrusted(raw, txt): continue
                 cls, key = source_class(txt), (origin, oid, sub, n)
@@ -2080,7 +2080,7 @@ def _fill_one(plugin, items, record_winners, *, load_order=(), winning_cache=Non
     def skip(formid, kind, reason): out["skipped"].append({"formid": formid, "record": kind.decode(), "reason": reason})
     if plugin["record"]["localized"]:
         for origin, oid, k, sub, n, val in plugin["record"]["texts"]:
-            if isinstance(val, int): loc_fields[(origin, oid, k)][(sub, n)] = val
+            if is_int(val): loc_fields[(origin, oid, k)][(sub, n)] = val
     def parent_text(path, kind, tag, sid):
         kind_s = strings_kind(kind.decode(), tag.decode())
         raw = localized_lookup(path.name, sid, kind_s)[0] if localized_lookup else None
@@ -2466,7 +2466,7 @@ def _plugin_field_text(sc, plugin, identity, *, original=False, with_corrupt=Fal
     if (idx := rec.get("_tidx")) is None or idx[0] != len(rec["texts"]): idx = rec["_tidx"] = (len(rec["texts"]), {(o, i, s, n): (rt, v) for o, i, rt, s, n, v in reversed(rec["texts"])})
     if (hit := idx[1].get(identity)) is not None:
         rtype, val = hit
-        if isinstance(val, int):
+        if is_int(val):
             kind = strings_kind(rtype, identity[2])
             owner = None
             if original and (owner := (_original(sc, _strings_rel(plugin["name"], kind)) or (None,))[0]) is None: return (None, None, None) if with_raw else ((None, False) if with_corrupt else None)
@@ -2559,7 +2559,7 @@ def _read_source_receipts(sc, *, by_fill=False):
         if not isinstance(rows := entry.get("entries", ()), list):
             if "entries" in entry: stats["rejected"]["malformed row"] += 1
             continue
-        cur = {(o, i, s, n): decode_text(v) for o, i, _r, s, n, v in fill["record"]["texts"] if not isinstance(v, int)}
+        cur = {(o, i, s, n): decode_text(v) for o, i, _r, s, n, v in fill["record"]["texts"] if not is_int(v)}
         owners = [s for s in srcs.values() if _fill_source_prefix_matches(fill, s)]
         recs = _ids(fill)
         owner_cf = {exact[0]} if (exact := [sn for s in owners if recs <= _ids(s) and any(orig.get(k) == (sn := _low(s)) for k in recs)] or [sn for s in owners if recs <= _ids(s) and any(base_w.get(k) == (sn := _low(s)) for k in recs)]) else ({owners[0]["name"].casefold()} if len(owners) == 1 and recs <= owners[0]["record"]["records"] else set())
@@ -2789,7 +2789,7 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None, japanese_source=None):
         target = out_path if len(built) == 1 else out_path.with_name(f"{out_path.stem} - {label}{out_path.suffix}")
         target.write_bytes(b["data"])
         parsed_fill = read_plugin_text(target, all_groups=True, data=b["data"])
-        actual = {(o, i, s, n): decode_text(v) for o, i, _r, s, n, v in parsed_fill["texts"] if not isinstance(v, int)}
+        actual = {(o, i, s, n): decode_text(v) for o, i, _r, s, n, v in parsed_fill["texts"] if not is_int(v)}
         for ident, pair in b["validated_targets"].items():
             if actual.get(ident) != pair[1]: raise ValueError(f"fill replacement did not round-trip: {plugin['name']} {ident[0]}:{ident[1]:06X} {ident[2]}.{ident[3]}")
         return plugin, b, target, parsed_fill

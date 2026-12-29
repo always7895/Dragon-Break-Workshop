@@ -91,8 +91,8 @@ def provenance_rows(path, data=None): return [dict(zip(d.get("fields", []), r)) 
 def provenance_index(src):  # repo seed + runtime overlay, indexed per exact key
     idx = {}
     by = {}
-    for r in (() if isinstance(src, list) else (r for p in (REPO_PROVENANCE, prov_path(src)) for r in provenance_rows(p))): by[k] = {**by.get(k := (r.get("uid"), r.get("name")), {}), **{f: v for f, v in r.items() if v not in (None, "")}}
-    for r, keys in ((r, keys) for r in (src if isinstance(src, list) else by.values()) for keys in PROV_KEYS if all(r.get(k) not in (None, "") for k in keys)): idx.setdefault((keys, *(str(r[k]).casefold() for k in keys)), []).append(r)
+    for r in (() if is_list(src) else (r for p in (REPO_PROVENANCE, prov_path(src)) for r in provenance_rows(p))): by[k] = {**by.get(k := (r.get("uid"), r.get("name")), {}), **{f: v for f, v in r.items() if v not in (None, "")}}
+    for r, keys in ((r, keys) for r in (src if is_list(src) else by.values()) for keys in PROV_KEYS if all(r.get(k) not in (None, "") for k in keys)): idx.setdefault((keys, *(cf(r[k]) for k in keys)), []).append(r)
     return idx
 @contextmanager
 def batch_provenance():
@@ -870,7 +870,7 @@ def assemble_fomod(extracted, target, rules, entry, active_file=None, installed_
             if (lock := locks.get(f"{step_idx}:{step_name}/{group_name}", locks.get(f"{step_name}/{group_name}", locks.get(group_name)))) is not None:  # bound to the full candidate set it saw
                 _req(isinstance(lock, dict) and lock.get("candidates_sha256") == fomod_candidates_sha256(c.get("name", "") for c in choices), f"{entry['name']}: FOMOD_CHOICE_UNMAPPED PRESET_STALE {step_name}/{group_name}")
                 raw = lock.get("choice")
-                _req(isinstance(raw, list) and all(isinstance(x, str) for x in raw) and len(set(raw)) == len(raw), f"{entry['name']}: FOMOD_CHOICE_UNMAPPED PRESET_INVALID {step_name}/{group_name}")
+                _req(is_list(raw) and all(isinstance(x, str) for x in raw) and len(set(raw)) == len(raw), f"{entry['name']}: FOMOD_CHOICE_UNMAPPED PRESET_INVALID {step_name}/{group_name}")
                 matched = [c for c in usable if c.get("name") in (pick := set(raw))]
                 size_ok = {"SelectExactlyOne": len(pick) == 1, "SelectAtMostOne": len(pick) <= 1, "SelectAtLeastOne": len(pick) >= 1, "SelectAll": len(pick) == len(usable)}.get(kind, True)
                 _req(len(matched) == len(pick) and all(c in matched for c in required) and size_ok, f"{entry['name']}: FOMOD_CHOICE_UNMAPPED PRESET_INVALID {step_name}/{group_name}")
@@ -1118,7 +1118,7 @@ def repair_mod_acls(ctx):
     print("[acl] reset inheritance under mods (one time)")
 def apply_declared_esl_flag_clears(staged, rules, entry):
     names = gmap(rules, "clear_esl_flags").get(f"{entry.get('modid')}:{entry.get('fileid')}", [])
-    _req(isinstance(names, list) and all(isinstance(n, str) and n == Path(n).name and n.casefold().endswith(".esp") and "/" not in n and "\\" not in n for n in names), f"{entry['name']}: invalid clear_esl_flags rule")
+    _req(is_list(names) and all(isinstance(n, str) and n == Path(n).name and n.casefold().endswith(".esp") and "/" not in n and "\\" not in n for n in names), f"{entry['name']}: invalid clear_esl_flags rule")
     changed = []
     for name in names:
         _req((path := safe_target(staged, name, source=True)).is_file(), f"{entry['name']}: declared ESL flag target missing: {name}")
@@ -1242,7 +1242,7 @@ def exact_nexus_file(entry, lookup=None):
     title = (gstr(entry, "file_name")).casefold()
     if "source" not in (labels := " ".join(str(entry.get(k) or "") for k in ("archive", "name")).casefold()): rows = [r for r in rows if "source" not in str(r.get("name", "")).casefold()]
     rname = lambda r: cf(gstr(r, "name"))
-    pool, want = (named := ([r for r in rows if rname(r) == title] or [r for r in rows if title in rname(r)] if title else [r for r in rows if rname(r) and rname(r) in labels])) or rows, str(expected or "").casefold()
+    pool, want = (named := ([r for r in rows if rname(r) == title] or [r for r in rows if title in rname(r)] if title else [r for r in rows if rname(r) and rname(r) in labels])) or rows, cf(expected or "")
     if not (choices := [r for r in pool if not want or str(r.get("version", "")).casefold() == want]) and want: choices = [r for r in pool if (v := str(r.get("version", "")).casefold()) and want.startswith(v)]
     if len(choices) != 1 and named:
         newest = max(([r for r in named if str(gstr(r, "category")).upper() not in _QT74] or named), key=lambda r: int(r.get("date") or 0))
@@ -1685,14 +1685,15 @@ def offer_late_files(ctx, entries, show):
     if rows == (owner_click.load_state(ctx.downloads).get("reinstalls") or []): return
     owner_click.save_optional(ctx.downloads, "reinstalls", rows)
     if show: write_owner_click_page(ctx, [])
+def _is_local_rec(r): return r.get("kind") == "local" or str(r.get("uid", "")).startswith("local:")
 def record_spent(ctx, spent):
     ready, rows, pruning = [], [], {a.resolve() for a, _ in spent}
     for arc, known in spent:
         with suppress(OSError):
             facts = {"archive": arc.name, "size_bytes": arc.stat().st_size, "sha256": sha256(arc), "md5": md5(arc)}
-            if all(r.get("modid") and r.get("fileid") or r.get("url") or r.get("repo")
+            if known and all(not _is_local_rec(r) and (r.get("modid") and r.get("fileid") or r.get("url") or r.get("repo")
                    or (r.get("kind") == "duplicate_archive" and r.get("duplicate_of")
-                       and (orig := arc.parent / r["duplicate_of"]).is_file() and orig.resolve() not in pruning)
+                       and (orig := arc.parent / r["duplicate_of"]).is_file() and orig.resolve() not in pruning))
                    for r in known):
                 rows += [{**r, **facts} for r in known]
                 ready.append(arc)
@@ -1758,11 +1759,12 @@ def archive_victims(ctx, entries):
                 victims.append((x, [{"kind": "duplicate_archive", "name": x.name, "sha256": dg, "duplicate_of": dups[0].name}]))
     inst_sha, inst_nm, inst_sz = {}, set(), set()
     for e in on.values():
-        if e.get("kind") == "local" or str(e.get("uid", "")).startswith("local:"): continue
+        if _is_local_rec(e): continue
         if not ((e.get("url") or e.get("repo") or e.get("modid") and e.get("fileid")) and (ms := (mt := installed_meta(ctx, e)).get("sha256"))):
             continue
-        if (any(e.get(k) not in _QT101 and mt.get(k) not in _QT101 and cf(mt[k]) != cf(e[k])
-                for k in ("kind", "modid", "fileid", "url", "repo", "sha256", "version"))
+        if (_is_local_rec(mt)
+                or any(e.get(k) not in _QT101 and (((mv := mt.get(k)) in _QT101 and k in ("url", "repo")) or (mv not in _QT101 and cf(mv) != cf(e[k])))
+                       for k in ("kind", "modid", "fileid", "url", "repo", "sha256", "version"))
                 or e.get("modid") and e.get("fileid") and (mt.get("modid") != e["modid"] or mt.get("fileid") != e["fileid"])):
             continue
         inst_sha.setdefault(ms, []).append(e)
@@ -1770,9 +1772,9 @@ def archive_victims(ctx, entries):
         if is_int(sz := mt.get("size_bytes")): inst_sz.add(sz)
     for arc in all_arcs:
         if arc in deduped: continue
-        st, ar = stats[arc], [r for r in gseq(pidx, (("archive",), _low(arc))) if not str(r.get("uid")).startswith("local:")]
+        st, ar = stats[arc], [r for r in gseq(pidx, (("archive",), _low(arc))) if not _is_local_rec(r)]
         dg = dig(arc) if st.st_size in sizes or st.st_size in inst_sz or ar or _low(arc) in inst_nm else None
-        rows = [r for r in (gseq(pidx, (("sha256",), dg)) if dg else ()) if not str(r.get("uid")).startswith("local:")]
+        rows = [r for r in (gseq(pidx, (("sha256",), dg)) if dg else ()) if not _is_local_rec(r)]
         rows = rows or [
             {"kind": "nexus", "name": m.get("name") or arc.name, "modid": k[0], "fileid": k[1], "version": m.get("version")}
             for m in gseq(gmap(seen, f"{arc}|{st.st_size}|{st.st_mtime_ns}"), "matches")
@@ -1784,11 +1786,16 @@ def archive_victims(ctx, entries):
             unknown += [arc] if not rows and arc.parent == ctx.downloads else []
             continue
         ids = {(r["modid"], r["fileid"]) for r in rows if r.get("modid") and r.get("fileid")}
+        urls = {cf(u) for r in rows if (u := r.get("url")) not in _QT101}
+        repos = {cf(p) for r in rows if (p := r.get("repo")) not in _QT101}
         digest = rows[0].get("sha256") or dg or dig(arc)
         users = [e for e in on.values()
                  if (e.get("modid"), e.get("fileid")) in ids or e.get("sha256") == digest or e in gseq(inst_sha, digest)
+                 or (u := e.get("url")) not in _QT101 and cf(u) in urls
+                 or (p := e.get("repo")) not in _QT101 and cf(p) in repos
                  or e.get("modid") in {m for m, _ in ids} and not e.get("fileid") and e.get("kind") == "nexus"]
-        waits = (last := _last_copy(rows, checked)) or any(not whole(e) for e in users) or ids & asked or any(r.get("status") == "queued" for r in rows) and any(e.get("modid") in {m for m, _ in ids - have} for e in on.values())
+        waits = (last := _last_copy(rows, checked)) or any(not whole(e) for e in users) or ids & asked or any(r.get("status") == "queued" for r in rows) and (
+            any(e.get("modid") in {m for m, _ in ids - have} for e in on.values()) or any(not whole(e) for e in users))
         if not waits or digest in held:
             victims.append((arc, rows))
             for i in gseq(dup_idx, arc): victims[i] = (victims[i][0], rows)
@@ -2302,7 +2309,7 @@ def write_profile(ctx, entries, *, keep_plugin_order=None):
     grass_enabled = grass_index is not None and old_rows[grass_index].startswith("+")
     _req(isinstance((quarantine := load_json(quarantine_path) if (quarantine_path := ctx.profile_dir / "modops-quarantine.json").is_file() else {}), dict), "invalid startup-dialog quarantine")
     blocked = __import__("modops_sources").blocked_fn()
-    forced_off = {e["name"].casefold() for e in entries if e.get("profile_disabled") is True or blocked(e) and not e.get("save_held")} | {str(m).casefold() for m in getattr(ctx, "_go_disable", ())}
+    forced_off = {e["name"].casefold() for e in entries if e.get("profile_disabled") is True or blocked(e) and not e.get("save_held")} | {cf(m) for m in getattr(ctx, "_go_disable", ())}
     disabled = {n for n in available if n.casefold() in forced_off or n.casefold() == stale_overwrite_mod.casefold()}
     disabled.update(n for n in lod_extra if (lr := old_row_for(n)) is not None and lr.startswith("-"))
     if len((extra_resources := _autogen._dyndolod_resources_folders(_mod(ctx), entries))) > 1:
@@ -3388,7 +3395,7 @@ def xedit_executable(ctx):
     present = [p for p in candidates if p.is_file()]
     return next((p for p in present if toolpins.matches("xedit", p)), None) or (pinned_tool("xedit", present[0]) if present else None)
 def run_quick_auto_clean(ctx, dirty, active, *, allowlist=None):
-    allowed, paths, exe, outcome = qac_allowlist() if allowlist is None else {str(p).casefold() for p in allowlist}, plugin_paths(ctx.mo2, ctx.game, active), xedit_executable(ctx), []
+    allowed, paths, exe, outcome = qac_allowlist() if allowlist is None else {cf(p) for p in allowlist}, plugin_paths(ctx.mo2, ctx.game, active), xedit_executable(ctx), []
     skipped = lambda reason, **kw: outcome.append({"plugin": plugin, "status": "SKIP", "reason": reason, **kw})
     for plugin in dirty:
         _req(is_text(plugin) and plugin.lower().endswith(_PLUGIN_EXTS), "dirty_plugins must name ESP/ESM/ESL files")
@@ -3485,7 +3492,7 @@ def run_conflicts(ctx, entries, *, fix=False, wait_seconds=None):
     _req(is_list(dirty := load_json(ctx.catalogue).get("dirty_plugins", [])), "catalogue dirty_plugins must be a list")
     if is_list(loot_dirties := _json_dict(_pf(ctx, "modops-loot.json")).get("dirty_plugins")): dirty = _ul([*dirty, *loot_dirties])
     locations = plugin_paths(ctx.mo2, ctx.game, ordered_mods(profile))
-    (touched := [p["name"] for p in patches if not (_mod(ctx, p["name"])).is_dir()]).extend(prov for n in dirty if (prov := locations.get(str(n).casefold(), {}).get("provider")))
+    (touched := [p["name"] for p in patches if not (_mod(ctx, p["name"])).is_dir()]).extend(prov for n in dirty if (prov := locations.get(cf(n), {}).get("provider")))
     touched.append(CLEAN_MASTERS_MOD)
     snap = snapshot(ctx, mods=sorted(set(touched)))
     try:
@@ -3495,7 +3502,7 @@ def run_conflicts(ctx, entries, *, fix=False, wait_seconds=None):
             write_profile(ctx, all_entries)
         changed, _ = reapply_priority(ctx, all_entries, fix=True)
         official = {n.casefold() for n in OFFICIAL_CLEAN_MASTERS}
-        output = {"priority_reordered": changed, "clean_masters": clean_official_masters(ctx), "xedit": run_quick_auto_clean(ctx, [p for p in dirty if str(p).casefold() not in official], ordered_mods(profile)),}
+        output = {"priority_reordered": changed, "clean_masters": clean_official_masters(ctx), "xedit": run_quick_auto_clean(ctx, [p for p in dirty if cf(p) not in official], ordered_mods(profile)),}
         write_json(profile / "modops-conflicts.json", (report := conflicts_report(ctx, all_entries, fixed=True, patches=patches, skipped_patches=skipped, generators=output)))
         discard_spent(ctx)  # not before: the rollback below removes the patches again
         return _log_ret(f"[conflicts] {len(report['file_overrides'])} file overrides, {len(report['record_conflicts'])} record conflicts; {len(patches)} selected catalogue patches", (all_entries, report))
@@ -3787,7 +3794,7 @@ def generate_cht_fill(ctx):
         _req(not p.is_symlink() and (not p.exists() or p.is_file()), f"unsafe CHT report path: {p}")
     receipt = _owned_receipt(output, CHT_FILL_RECEIPT, schema, name, strict=True)
     originals = {n: (_pf(ctx, n)).read_bytes() if (_pf(ctx, n)).is_file() else None for n in _QT41}
-    old_names = ({p.name.casefold() for p in output.iterdir() if p.is_file() and p.suffix.casefold() in _PLUGIN_EXTS} if output.is_dir() else set()) | {str(p).casefold() for p in receipt.get("plugins", []) if isinstance(p, str)}
+    old_names = ({p.name.casefold() for p in output.iterdir() if p.is_file() and p.suffix.casefold() in _PLUGIN_EXTS} if output.is_dir() else set()) | {cf(p) for p in receipt.get("plugins", []) if isinstance(p, str)}
     raw_lines = lambda n: originals[n].decode("utf-8-sig").splitlines() if originals[n] is not None else []
     mod_lines = [l for l in raw_lines("modlist.txt") if _mod_key(l) != name.casefold()]
     strip_old = lambda rows: [l for l in rows if _row_key(l) not in old_names]
@@ -3845,7 +3852,7 @@ def generate_cht_fill(ctx):
             expected = rec.get("outputs")
             plgs = rec.get("plugins")
             rep_exp = rec.get("report_outputs")
-            if not (isinstance(expected, dict) and expected and isinstance(plgs, list) and isinstance(rep_exp, dict) and set(rep_exp) == set(CHT_FILL_REPORTS) and all(isinstance(k, str) for k in expected) and all(isinstance(p, str) for p in plgs) and _plain_dir(root) and _plain_dir(rep_root)): return False
+            if not (isinstance(expected, dict) and expected and is_list(plgs) and isinstance(rep_exp, dict) and set(rep_exp) == set(CHT_FILL_REPORTS) and all(isinstance(k, str) for k in expected) and all(isinstance(p, str) for p in plgs) and _plain_dir(root) and _plain_dir(rep_root)): return False
             if any(map(_is_link, (*(ents := list(root.rglob("*"))), *rep_root.rglob("*")))): return False
             keep = [(k, p) for p in ents if p.is_file() and (k := norm(p.relative_to(root).as_posix())) not in (CHT_FILL_RECEIPT, "meta.ini")]
             actual = dict(zip((k for k, _ in keep), _sha256_many(p for _, p in keep)))
@@ -4971,7 +4978,7 @@ def go_decide(go):
     if ctx._go_report["mode"] != "VERIFY": return None
     since = fastpath.stored_pipeline_started(ctx)
     size = _json_dict(_pf(ctx, "modops-size.json"))
-    if go.progressive and since and size.get("deferred_names") and not size.get("deferred_retry") and getattr(ctx, "downloads", None) and ctx.downloads.is_dir() and not any(a.stat().st_mtime >= since and _archive_ext(a) for a in _nexus_watch_files(ctx)): entries = [e for e in entries if e["name"].casefold() not in {str(x).casefold() for x in size["deferred_names"]}]  # no new archive since the seal
+    if go.progressive and since and size.get("deferred_names") and not size.get("deferred_retry") and getattr(ctx, "downloads", None) and ctx.downloads.is_dir() and not any(a.stat().st_mtime >= since and _archive_ext(a) for a in _nexus_watch_files(ctx)): entries = [e for e in entries if e["name"].casefold() not in {cf(x) for x in size["deferred_names"]}]  # no new archive since the seal
     if not fastpath.current(ctx, entries, requires_install=requires_install):
         go.rebuild, go.pipeline_started = _QT178
         return None
@@ -5107,11 +5114,11 @@ def go_install(go):
     except ModopsError as exc:
         if (refusal is None and not go.progressive) or not str(exc).startswith("waiting for ") or "manually clicked Nexus downloads" not in str(exc): raise
         outstanding = [e for e in entries if e.get("kind") == "nexus" and e["name"] not in getattr(ctx, "verified_nexus_md5", {}) and requires_install(ctx, e)]
-        if not go.progressive and not (outstanding and refused_names and all(e.get("auto_requirement_of") and all(str(p).casefold() in refused_names for p in e["auto_requirement_of"]) for e in outstanding)): raise
+        if not go.progressive and not (outstanding and refused_names and all(e.get("auto_requirement_of") and all(cf(p) in refused_names for p in e["auto_requirement_of"]) for e in outstanding)): raise
         incoming = {}
         print("[requirements] WARNING: " + str(exc))
     if go.progressive and (unready := {e["name"].casefold() for e in entries if e["name"] in go.deferred or e["name"] in waiting or (e.get("kind") in REMOTE_KINDS and e["name"] not in installed and e["name"] not in getattr(ctx, "verified_nexus_md5", {}) and requires_install(ctx, e))}):
-        while (more := {e["name"].casefold() for e in entries if e["name"].casefold() not in unready and unready & {str(r).casefold() for r in e.get("requires", ())}}): unready |= more
+        while (more := {e["name"].casefold() for e in entries if e["name"].casefold() not in unready and unready & {cf(r) for r in e.get("requires", ())}}): unready |= more
         ctx._go_deferred, entries = sorted(e["name"] for e in entries if e["name"].casefold() in unready), [e for e in entries if e["name"].casefold() not in unready]
         waiting = _log_ret(f"[acquire] DEFERRED {len(unready)} entry(s) pending download/FOMOD; size {ctx._size_selected} continues with {len(entries)} ready mods", {})
     if waiting:
@@ -6472,7 +6479,7 @@ def run_renew_command(args):
     bad = args.execute and bool(rep.get("blocked") or any(r.get("status") != "PROMOTED" for r in gseq(rep, "results")))  # nothing to promote is clean
     if args.prune_retired:
         on = {m.casefold() for m in ordered_mods(ctx.profile_dir)}
-        old = [e["name"] for e in load_json(ctx.catalogue).get("entries", ()) if isinstance(e, dict) and e.get("name") and isinstance(e.get("superseded_by"), list) and any(str(s).casefold() in on for s in e["superseded_by"])]
+        old = [e["name"] for e in load_json(ctx.catalogue).get("entries", ()) if isinstance(e, dict) and e.get("name") and isinstance(e.get("superseded_by"), list) and any(cf(s) in on for s in e["superseded_by"])]
         rep["reclaim"] = size.reclaim_retired_mods(ctx, old, dry_run=not args.execute or bad)
         if rep["executed"] or not rep["reclaim"].get("dry_run", True): write_json(ctx.profile_dir / "modops-renew-receipt.json", rep)  # the receipt keeps the reclaim snapshot
     if args.output: write_json(Path(args.output), rep)

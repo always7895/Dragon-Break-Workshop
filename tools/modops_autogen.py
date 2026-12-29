@@ -4,7 +4,7 @@ from pathlib import Path
 from modops_gui_run import COMPLETION_DIALOGS, AutogenError, Hooks, check_terrain, guard, install_output, read_state, run_gui_tool, sha256_text, write_state
 from modops_lod import _matches, _os_or, _plugins as _plugin_files, _read_json
 from modops_shared import (
-    _err, _unverified, active_plugins_list, atomic_replace_bytes, hash_file, is_dict, is_text, mkdirs, read_json, read_json_or, rtext, run_hidden,
+    _err, _unverified, active_plugins_list, atomic_replace_bytes, hash_file, cf, is_list, text_of, is_dict, is_text, mkdirs, read_json, read_json_or, rtext, run_hidden,
     unlink_ok, write_json, write_profile_text,
 )
 import modops_hardware, modops_rules, modops_toolpins as toolpins
@@ -138,11 +138,11 @@ def register_fresh_output(ctx, mod, kind, state_path, fingerprint):
         rows = []
         try: ctx._autogen_fresh = rows
         except AttributeError: return
-    rows[:] = [r for r in rows if str(r.get("mod", "")).casefold() != str(mod).casefold()]
+    rows[:] = [r for r in rows if str(r.get("mod", "")).casefold() != cf(mod)]
     rows.append({"mod": mod, "kind": kind, "state_path": str(state_path), "fingerprint": fingerprint})
 def disable_output(ctx, mod):
     text = _os_or(lambda: (Path(ctx.profile_dir) / "modlist.txt").read_text("utf-8-sig"), "")
-    return bool(_disable_rows(Path(ctx.profile_dir) / "modlist.txt", text, {str(mod).casefold()}))
+    return bool(_disable_rows(Path(ctx.profile_dir) / "modlist.txt", text, {cf(mod)}))
 def quarantine_digest(folder):
     folder = Path(folder)
     if hit := next((hashlib_sha256(r) for name in _QT14 if (r := folder / name).is_file()), ""): return hit
@@ -161,9 +161,9 @@ def quarantine_outputs(ctx, mods):
     digests = {mod: quarantine_digest(Path(ctx.mo2) / "mods" / mod) for mod in mods}
     update_quarantine_file(Path(ctx.profile_dir) / "modops-quarantine.json", lambda data: data.update(digests))
 def unquarantine_outputs(ctx, mods):
-    keys = {str(m).casefold() for m in mods}
+    keys = {cf(m) for m in mods}
     def drop(data):
-        for key in [k for k in data if str(k).casefold() in keys]: del data[key]
+        for key in [k for k in data if cf(k) in keys]: del data[key]
     update_quarantine_file(Path(ctx.profile_dir) / "modops-quarantine.json", drop)
 _BSOD_QUERY = ("*[System[Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] and (EventID=1001 or EventID=1019)"
     " and TimeCreated[timediff(@SystemTime) <= %d]]]")
@@ -245,8 +245,8 @@ def load_pending_lod(ctx):
 def rollback_fresh_outputs(ctx, reason, *, keep=()):
     rows = list(getattr(ctx, "_autogen_fresh", None) or [])
     done = []
-    kept = {str(m).casefold() for m in (keep or ()) if str(m).strip()}
-    bad = [r for r in rows if str(r["mod"]).casefold() not in kept]
+    kept = {cf(m) for m in (keep or ()) if str(m).strip()}
+    bad = [r for r in rows if cf(r["mod"]) not in kept]
     for row in bad: disable_output(ctx, row["mod"])  # first, so a failed quarantine write still leaves every bad output off
     if bad: quarantine_outputs(ctx, [r["mod"] for r in bad])
     for row in bad:
@@ -255,7 +255,7 @@ def rollback_fresh_outputs(ctx, reason, *, keep=()):
         st = read_state(sp)
         write_state(sp, {**st, "status": "ROLLED_BACK", "reason": reason, "input_fingerprint": row.get("fingerprint") or st.get("input_fingerprint")})
         done.append({"mod": mod, "kind": row.get("kind"), "status": "ROLLED_BACK", "reason": reason})
-    if rows: ctx._autogen_fresh = [r for r in rows if str(r["mod"]).casefold() in kept]
+    if rows: ctx._autogen_fresh = [r for r in rows if cf(r["mod"]) in kept]
     if any(r.get("kind") == "lod" for r in done): clear_pending_lod(ctx)
     return done
 def lod_fingerprint(ctx, trees=None):
@@ -267,7 +267,7 @@ def resolve_output_mod(mods_dir, base):
 def _read_install_receipt(folder): return _read_json(folder / ".modops-install.json")
 def _catalogue_entries(ctx):
     entries = _read_json(cat).get("entries") if (cat := getattr(ctx, "catalogue", None)) else None
-    return entries if isinstance(entries, list) else []
+    return entries if is_list(entries) else []
 def _entry_name(entry): return str(entry.get("name", "")).casefold()
 def _entry_version(entry): return _version_key(entry.get("version", ""), entry.get("name", ""))
 def _entry_on(entry): return entry.get("enabled", True) is not False and not entry.get("profile_disabled")
@@ -277,7 +277,7 @@ def _mod_dirs(mods_dir): return [p for p in mods_dir.iterdir() if p.is_dir() and
 def _is_dyndolod_standalone_entry(entry): return entry.get("modid") == DYNDOLOD_STANDALONE_MODID or all(w in _entry_name(entry) for w in _QT13)
 def _is_dyndolod_resources_entry(entry): return entry.get("modid") == DYNDOLOD_RESOURCES_MODID or "dyndolod resources" in _entry_name(entry)
 def _version_key(version_str, name_str=""):
-    text = str(version_str or "").strip()
+    text = text_of(version_str)
     name = str(name_str or "")
     if not text: text = m[1] if (m := _QR102.search(name.strip())) else name
     rank = lambda s: (1, int(s), "") if s.isdigit() else (-1 if s in _QT12 else 0, 0, s)
@@ -423,7 +423,7 @@ def autogen_lod(ctx, spec, hooks, *, snapshot, restore, free_ram_gb=None, execut
     all_entries = _catalogue_entries(ctx)
     pref_standalone = _match_mod_folders(mods, [e for e in all_entries if _entry_on(e)], modid=DYNDOLOD_STANDALONE_MODID, name_pred=_is_dyndolod_standalone_entry)
     forced_mod, tool_ov, paths, missing = automation.get("standalone_mod"), automation.get("tools") or {}, {}, []
-    if forced_mod and (mods / forced_mod).is_dir(): pref_standalone = [mods / forced_mod] + [p for p in pref_standalone if p.name.casefold() != str(forced_mod).casefold()]
+    if forced_mod and (mods / forced_mod).is_dir(): pref_standalone = [mods / forced_mod] + [p for p in pref_standalone if p.name.casefold() != cf(forced_mod)]
     for key in _QT8:
         ov_exe = (tool_ov.get(key) or {}).get("exe")
         if (found := find_tool(mods, (ov_exe,) if ov_exe else TOOL_EXE_CANDIDATES[key], preferred_mods=pref_standalone, strict=bool(all_entries or forced_mod))): paths[key] = toolpins.require(key, found)
@@ -468,7 +468,7 @@ def autogen_lod(ctx, spec, hooks, *, snapshot, restore, free_ram_gb=None, execut
                 if "reused" in skipped[key]:
                     act = {p.casefold() for p in active_plugins_list(ctx.profile_dir)}
                     prev_ok = (state.get("status") == "CURRENT" and state.get("input_fingerprint") == fingerprint
-                               and str(((state.get("tools") or {}).get(key) or {}).get("mod") or "").casefold() == str(mod_name or "").casefold())
+                               and str(((state.get("tools") or {}).get(key) or {}).get("mod") or "").casefold() == cf(mod_name or ""))
                     if results[key].get("was_disabled") or not prev_ok or any(p.name.casefold() not in act for p in _plugins(mods / mod_name)):
                         register_fresh_output(ctx, mod_name, "lod", state_path, fingerprint)
                 continue
@@ -714,14 +714,14 @@ def _himbo_candidate_mods(ctx, body):
     if (ctx.profile_dir / "modlist.txt").is_file():
         from modops_conflicts import ordered_mods
         ordered = ordered_mods(ctx.profile_dir)
-        sources = [n for n in sources if str(n).casefold() not in {m.casefold() for m in ordered}]
+        sources = [n for n in sources if cf(n) not in {m.casefold() for m in ordered}]
     else: ordered = [p.name for p in sorted(p for p in mods_dir.iterdir() if p.is_dir() and not p.is_symlink())] if mods_dir.is_dir() else []
     skip = ("", str(body.get("output_mod", "")).casefold())
     for name in sources + [n for n in ordered if _bodyslide_dir(ctx, n).is_dir()]:
-        if (key := str(name).casefold()) not in skip and not OUTPUT_RE.match(name) and (mods_dir / name).is_dir(): cands.setdefault(key, name)
+        if (key := cf(name)) not in skip and not OUTPUT_RE.match(name) and (mods_dir / name).is_dir(): cands.setdefault(key, name)
     return list(cands.values())
 def resolve_himbo(ctx, body, himbo):
-    presets, groups, discovered, base_keys = [], [], [], {str(s).casefold() for s in body.get("source_mods", ())}
+    presets, groups, discovered, base_keys = [], [], [], {cf(s) for s in body.get("source_mods", ())}
     is_himbo = lambda *names: any("himbo" in n.casefold() for n in names)
     for mod in _himbo_candidate_mods(ctx, body):
         root = _bodyslide_dir(ctx, mod)
@@ -741,11 +741,11 @@ def resolve_himbo(ctx, body, himbo):
         for rec in sorted((ctx.mo2 / "mods" / body["output_mod"]).glob(".modops-bodyslide-*.json")):
             if is_dict(val := read_json_or(rec, None)) and val.get("preset") in h_presets: yield val["preset"], "output-metadata"
         for wanted in himbo.get("preset_preferences", ["HIMBO"]):
-            yield from ((n, "documented-default") for n in h_presets if n.casefold() == str(wanted).casefold())
+            yield from ((n, "documented-default") for n in h_presets if n.casefold() == cf(wanted))
         yield from ((n, "first-himbo-preset") for n in h_presets)
     chosen, source = next(choices(), _QT108)
     wanted_groups = sorted({n for _, n in groups if is_himbo(n)})
-    named = {str(n).casefold() for n in himbo.get("groups", ())}
+    named = {cf(n) for n in himbo.get("groups", ())}
     if himbo.get("ksa_only") and not (wanted_groups := [n for n in wanted_groups if re.search(r"(?i)\bksa\b", n) or n.casefold() in named]): return {"status": "NOT_APPLICABLE", "reason": "HIMBO ships no KSA or named group"}
     if not chosen or not wanted_groups: return {"status": "UNRESOLVED", "reason": "no HIMBO preset or group in the source mods"}
     return {"status": "OK", "preset": chosen, "groups": wanted_groups, "source": source, "source_mods": discovered}

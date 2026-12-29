@@ -2,7 +2,7 @@ from modops_stability import _try
 import math, os, re
 from datetime import datetime, timezone
 from pathlib import Path
-from modops_shared import _err, _unverified, active_plugins_list, as_dict, enabled_mods, file_mtime as _mtime, is_dict, is_text, read_json, write_json
+from modops_shared import _err, _unverified, active_plugins_list, as_dict, enabled_mods, file_mtime as _mtime, is_dict, is_int, is_list, is_text, read_json, write_json
 from modops_shared import load_consts
 load_consts(globals(), "done_c")
 PGPATCHER_RECEIPT = Path("PGPatcher Output") / ".modops-generate.json"
@@ -199,7 +199,7 @@ def _check_skse_inactive(run):  # never stops the launch: such a DLL is harmless
     scan = _object(_profile(run.ctx) / "modops-skse-scan.json").get("dlls")
     world = _object(_profile(run.ctx) / "modops-world.json").get("log_gates") or {}
     if row["status"] == MISSING or STALE in row["reason"] or not world.get("e4"): return row
-    if not isinstance(scan, list): return _row(rid, crit, MISSING, "modops-skse-scan.json", "沒有 DLL 清單")
+    if not is_list(scan): return _row(rid, crit, MISSING, "modops-skse-scan.json", "沒有 DLL 清單")
     dlls = [r for r in scan if is_dict(r) and r.get("effective")]
     works = {r.get("mod") for r in dlls if r.get("status") in SKSE_OK}
     idle = [f"{r.get('mod')} 的 {r.get('dll')} 不是 SKSE 外掛" for r in dlls if _no_plugin(r) and r.get("mod") not in works] + [f"{Path(x['log']).stem} 自己停用：{x['line']}" for x in world["e4"]["skse_inactive"].get("inactive") or ()]
@@ -213,7 +213,7 @@ def _check_refcount(run):
     if bad: return bad
     spec = data.get("spec_count")
     uncounted = len(data.get("missing") or []) + len(data.get("unreadable") or [])
-    return _gate("refcount", crit, ev, ((bool(data.get("error")), NOT_DONE, f"計算失敗：{data.get('error')}"), (not isinstance(spec, int) or isinstance(spec, bool), MISSING, "沒有 spec_count"), (bool(uncounted), NOT_DONE, f"{uncounted} 個啟用的外掛沒有算到"), ((isinstance(spec, int) and not isinstance(spec, bool) and spec >= FAIL_THRESHOLD) or data.get("status") == "FAIL", NOT_DONE, f"放置參照 {spec}，超過上限 {FAIL_THRESHOLD}")), f"放置參照 {spec}，上限 {FAIL_THRESHOLD}")
+    return _gate("refcount", crit, ev, ((bool(data.get("error")), NOT_DONE, f"計算失敗：{data.get('error')}"), (not is_int(spec) or isinstance(spec, bool), MISSING, "沒有 spec_count"), (bool(uncounted), NOT_DONE, f"{uncounted} 個啟用的外掛沒有算到"), ((is_int(spec) and not isinstance(spec, bool) and spec >= FAIL_THRESHOLD) or data.get("status") == "FAIL", NOT_DONE, f"放置參照 {spec}，超過上限 {FAIL_THRESHOLD}")), f"放置參照 {spec}，上限 {FAIL_THRESHOLD}")
 def _check_masters(run):
     crit = "no plugin of the load order lost to a missing master"
     ev = "modops-masters.json"
@@ -325,7 +325,7 @@ def _check_allowlists(run):
     for rel in files:
         data = _read(REPO_ROOT / rel)
         if data is None or isinstance(data, _Unreadable): return _row("allowlists", crit, MISSING if data is None else NOT_DONE, ev, f"缺少 {rel}" if data is None else f"{rel}：{data.error}")
-        for entries in (v for v in (data.values() if is_dict(data) else []) if isinstance(v, list)):
+        for entries in (v for v in (data.values() if is_dict(data) else []) if is_list(v)):
             for entry in entries:
                 seen += 1
                 if not is_dict(entry): bad.append(f"{rel}：格式錯誤的例外")

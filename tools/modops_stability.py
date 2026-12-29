@@ -24,7 +24,7 @@ from ctypes.wintypes import BOOL, DWORD, HANDLE, HWND
 from pathlib import Path
 from modops_shared import (
     DesktopLeaseError, _err, active_plugins_list, atomic_replace_bytes, cf, cfo, ga, gmap, gseq, gstr, hash_file, inherited_temp_dir,
-    is_dict, is_int, is_list, is_text, load_consts, mkdirs, qa_table, read_json, read_json_or, require_desktop_lease, rtext,
+    is_int, is_list, is_dict, is_int, is_list, is_text, load_consts, mkdirs, qa_table, read_json, read_json_or, require_desktop_lease, rtext,
     run_hidden, terminate_tree, text_of, try_or as _try, unlink_ok, wapi, write_json,
 )
 load_consts(globals(), "stability_rx")
@@ -461,7 +461,7 @@ def planning_hardware(ctx):
         if dev and dev.description.strip().casefold() == gpu.strip().casefold() and dev.device_key.casefold().startswith(prefix.casefold()):
             with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, dev.device_key[len(prefix):]) as key: value, _ = winreg.QueryValueEx(key, "HardwareInformation.qwMemorySize")
             if isinstance(value, bytes) and len(value) == 8: value = int.from_bytes(value, "little")
-            if isinstance(value, int) and value > 0: facts["vram_bytes"] = value
+            if is_int(value) and value > 0: facts["vram_bytes"] = value
     return facts
 CS_FEATURE_SETTINGS, PROXY_DLL_NAMES = {(s, k): v for s, k, v in _CS_C1["feature_settings"]}, tuple(_CS_C1["proxy_dll_names"])
 def dxgi_proxy_report(ctx, allowlist=None, root_receipt=None):
@@ -504,7 +504,7 @@ def _norm(value):
 def readback(ctx, presets=None, *, hardware=None):
     diffs = []
     try:
-        diffs.extend(f"{e['path']} [{r['section']}] {r['key']}: expected {r['new']!r}, got {r['old']!r}" for e in tune(ctx, dry_run=True, hardware=hardware)["files"] for r in e["settings"] if (r["old"] != r["new"] if isinstance(r["new"], (list, dict)) else not (old := r["old"] if isinstance(r["old"], list) else [r["old"]]) or any(_norm(v) != _norm(r["new"]) for v in old)))
+        diffs.extend(f"{e['path']} [{r['section']}] {r['key']}: expected {r['new']!r}, got {r['old']!r}" for e in tune(ctx, dry_run=True, hardware=hardware)["files"] for r in e["settings"] if (r["old"] != r["new"] if isinstance(r["new"], (list, dict)) else not (old := r["old"] if is_list(r["old"]) else [r["old"]]) or any(_norm(v) != _norm(r["new"]) for v in old)))
         diffs += [d for d in __import__("modops_mcm").verify_applied(ctx, presets)["differences"] if d != "no applicable preset to verify"]
     except Exception as exc: return {"status": "UNVERIFIED", "differences": diffs, "error": _err(exc)}
     return {"status": "FAIL" if diffs else "PASS", "differences": diffs}
@@ -1278,7 +1278,7 @@ def _grass_config(ctx):
     if config.get("backend") != "fasterngio": raise ValueError("grass_generator requires FasterNGIO")
     if config.get("output_mod") != "Grass Cache" or config.get("reject") != "cpu" or config.get("placement") != "vanilla" or config.get("empty_cells") != "write" or config.get("seasons") not in ("auto", "on", "off"): raise ValueError("grass_generator requires Grass Cache, CPU, vanilla and explicit empty/season policy")
     worlds = config.get("worlds")
-    if not isinstance(worlds, list) or not worlds or (worlds != ["all"] and (any(not isinstance(w, str) or not re.fullmatch(r"0x[0-9a-fA-F]{1,8}", w) for w in worlds) or len({int(w, 16) for w in worlds}) != len(worlds))): raise ValueError("grass_generator worlds must be ['all'] or unique hex FormIDs")
+    if not is_list(worlds) or not worlds or (worlds != ["all"] and (any(not isinstance(w, str) or not re.fullmatch(r"0x[0-9a-fA-F]{1,8}", w) for w in worlds) or len({int(w, 16) for w in worlds}) != len(worlds))): raise ValueError("grass_generator worlds must be ['all'] or unique hex FormIDs")
     return config
 def _grass_roots(ctx, *, replacement=None):
     roots = [("<game>", ctx.game / "Data")]
@@ -1847,7 +1847,7 @@ def _tasklist_pids(names, *, runner=None, windows=None):
 def skyrim_pids(*, runner=None, windows=None):
     return _tasklist_pids(("SkyrimSE.exe",), runner=runner, windows=windows)
 def skyrim_process_details(pids, *, runner=None, windows=None):
-    wanted = sorted({int(p) for p in pids if isinstance(p, int) and p > 0})
+    wanted = sorted({int(p) for p in pids if is_int(p) and p > 0})
     if not ((os.name == "nt") if windows is None else windows) or not wanted: return []
     if (rows := _ps_json("Get-CimInstance Win32_Process | Where-Object {@(" + ",".join(map(str, wanted)) + ") -contains $_.ProcessId} | Select-Object ProcessId,ParentProcessId,CreationDate,ExecutablePath,CommandLine | ConvertTo-Json -Compress", runner=runner, timeout=20)) is None: return [{"ProcessId": p, "detail": "UNAVAILABLE"} for p in wanted]
     found = {r.get("ProcessId"): r for r in ([rows] if is_dict(rows) else rows) if is_dict(r)}
@@ -1948,7 +1948,7 @@ def _window_pid(hwnd):
 def _foreground_hwnd():
     return (wapi(_u32(), "GetForegroundWindow", HWND)() or None) if os.name == "nt" else None
 def _skyrim_hwnd(pid):
-    if os.name != "nt" or not isinstance(pid, int) or pid <= 0: return None
+    if os.name != "nt" or not is_int(pid) or pid <= 0: return None
     found = []
     def visit(u, hwnd):
         if _window_pid(hwnd) == pid and wapi(u, "IsWindowVisible", BOOL, HWND)(hwnd):
@@ -1972,7 +1972,7 @@ def _process_table(): return {pid: (ppid, exe.casefold()) for pid, (ppid, exe) i
 def process_ancestry(pid, *, table=None, depth=3, limit=12):
     live, table = table is None, (_process_table() if table is None else table)
     info = {"pid": pid, "ppid": None, "exe": None, "parent_exe": None, "children": []}
-    if not isinstance(pid, int) or pid not in table: return info
+    if not is_int(pid) or pid not in table: return info
     ppid, exe = table[pid]
     info.update(ppid=ppid, exe=exe, parent_exe=(table.get(ppid) or _QT165)[1])
     frontier = [(pid, 0)]
@@ -1991,7 +1991,7 @@ def process_ancestry(pid, *, table=None, depth=3, limit=12):
         for child in info["children"]: child["cmdline"] = lines.get(child["pid"])
     return info
 def _process_cmdlines(pids, timeout=6.0):
-    if not (pids := [p for p in pids if isinstance(p, int)]): return {}
+    if not (pids := [p for p in pids if is_int(p)]): return {}
     script = "Get-CimInstance Win32_Process -Filter '" + " OR ".join(f"ProcessId={p}" for p in pids) + "' | ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }"
     r = _try(lambda: run_hidden(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], timeout=timeout), None, (OSError, subprocess.SubprocessError, ValueError))
     return {int(pid): text.strip()[:500] for line in (r.stdout or "").splitlines() for pid, _, text in (line.partition("\t"),) if pid.strip().isdigit()} if r else {}
