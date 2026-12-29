@@ -330,11 +330,10 @@ class CanonicalOrderRenewalAndTexconv(FakeMO2, unittest.TestCase):
     def test_dds_dx10_parse_sepalpha_format_preservation_and_manifest_prune(self):
         u_dds, srgb = _p_dds(dxgi_fmt=98), _p_dds(dxgi_fmt=99)
         p1 = size.classify_dds_target("textures/architecture/wall.dds", u_dds, "2K")
-        ae(((4096, 4096, "BC7_UNORM", False, False, False), ("CONVERT", "BC7_UNORM", 2048, 2048), "BC7_UNORM_SRGB"), (
-            (u_dds["width"], u_dds["height"], u_dds["format_name"], u_dds["is_srgb"], u_dds["is_cubemap"], u_dds["is_volume"]),
-            (p1["action"], p1["format"], p1["target_w"], p1["target_h"]),
-            size.classify_dds_target("textures/clutter/cup.dds", srgb, "2K")["format"],
-        ))
+        ae(jl('[[4096,4096,"BC7_UNORM",false,false,false],["CONVERT","BC7_UNORM",2048,2048],"BC7_UNORM_SRGB"]'), [
+            [u_dds["width"], u_dds["height"], u_dds["format_name"], u_dds["is_srgb"], u_dds["is_cubemap"], u_dds["is_volume"]],
+            [p1["action"], p1["format"], p1["target_w"], p1["target_h"]],
+            size.classify_dds_target("textures/clutter/cup.dds", srgb, "2K")["format"]])
         for suf in "_msn _sk _e _em _g _b _n _p _rmaos _m _s".split():
             ae("BC7_UNORM", size.classify_dds_target(f"textures/clutter/x{suf}.dds", srgb, "2K")["format"])
         for sp, d in (("textures/Interface/hud.dds", u_dds), ("textures/Terrain/tamriel.dds", u_dds), ("textures/dyndolod/lod.dds", u_dds),
@@ -355,10 +354,9 @@ class CanonicalOrderRenewalAndTexconv(FakeMO2, unittest.TestCase):
         r2 = run_b(["LowMod", "HighMod"])
         c2 = len(calls)
         r3 = run_b(["LowMod"])
-        ae(((0, 2, 0), (["textures/clutter/extra.dds"], ["textures/wall/stone.dds"]), False), (
-            (len(r2["converted"]), len(r2["reused"]), c2), (r3["pruned"], r3["converted"]),
-            self.mp("DBW_VRAM_Optimized_2K/textures/clutter/extra.dds").exists(),
-        ))
+        ae(jl('[[0,2,0],[["textures/clutter/extra.dds"],["textures/wall/stone.dds"]],false]'), [
+            [len(r2["converted"]), len(r2["reused"]), c2], [r3["pruned"], r3["converted"]],
+            self.mp("DBW_VRAM_Optimized_2K/textures/clutter/extra.dds").exists()])
 
 
 class V1112cR2AdversarialRegressions(FakeMO2, unittest.TestCase):
@@ -409,15 +407,14 @@ class V1112cR2AdversarialRegressions(FakeMO2, unittest.TestCase):
             ptr._obj.val, ptr._obj.mode = 1, 1
             return 0
         acm2 = w32.display_advanced_color_info((0, 1), 1, info_fn=fv2, use_v2=True)
-        ae(((220, 168, 172, 176, 180, 184), ("4K", None), ("turing", 2), ("ada", 4), 0, (True, True, False), False, None), (
-            (ctypes.sizeof(w32._DEVMODEW), w32._DEVMODEW.bits.offset, w32._DEVMODEW.w.offset, w32._DEVMODEW.h.offset, w32._DEVMODEW.flags.offset, w32._DEVMODEW.hz.offset),
-            (pol64["texture_tier"], pol64["frame_cap"]),
-            hw.gpu_arch(jl('{"description":"NVIDIA Quadro RTX 5000","vendor":"nvidia"}')),
-            hw.gpu_arch(jl('{"description":"NVIDIA RTX 5000 Ada Generation","vendor":"nvidia"}')),
-            w32.reparse_tag("C:\\"), (acm2["advanced_color_enabled"], acm2["wide_color_enforced"], acm2["hdr10_active"]),
+        ae(jl('[[220,168,172,176,180,184],["4K",null],["turing",2],["ada",4],0,[true,true,false],false,null]'), [
+            [ctypes.sizeof(w32._DEVMODEW), w32._DEVMODEW.bits.offset, w32._DEVMODEW.w.offset, w32._DEVMODEW.h.offset, w32._DEVMODEW.flags.offset, w32._DEVMODEW.hz.offset],
+            [pol64["texture_tier"], pol64["frame_cap"]],
+            list(hw.gpu_arch(jl('{"description":"NVIDIA Quadro RTX 5000","vendor":"nvidia"}'))),
+            list(hw.gpu_arch(jl('{"description":"NVIDIA RTX 5000 Ada Generation","vendor":"nvidia"}'))),
+            w32.reparse_tag("C:\\"), [acm2["advanced_color_enabled"], acm2["wide_color_enforced"], acm2["hdr10_active"]],
             bool(su.has_healthy_third_party_av([_D("displayName instanceGuid productState", "ExpiredAV", "{999}", 0x43000)])),
-            su.query_defender_status(run=lambda *a, **k: _NS(returncode=0, stdout='{"service":"Running","has_status":false,"mode":"","enabled":false}')),
-        ))
+            su.query_defender_status(run=lambda *a, **k: _NS(returncode=0, stdout='{"service":"Running","has_status":false,"mode":"","enabled":false}'))])
         at("refuse" in ref and ref["refuse"] and ("VRAM" in ref["refuse"].upper() or "6" in ref["refuse"]))
         with _T_D() as td:
             pl, sc = put(Path(td, "x.exe"), b"bin"), put(Path(td, "MpCmdRun.exe"), b"MZ")
@@ -544,8 +541,8 @@ class V1112cR2AdversarialRegressions(FakeMO2, unittest.TestCase):
         pol_px = hw.hardware_policy({"adapters": [_D("description vendor_id device_id vram_bytes", "NVIDIA GeForce RTX 4090", 0x10DE, 0x2684, 24 * GIB)],
                                      "proxy_report": {"status": "FAIL"}, "display": _D("width height refresh_hz", 2560, 1440, 144)})
         pol_sw = hw.hardware_policy({"adapters": [], "gpu": {"vendor": "amd", "vram_bytes": 8 * GIB}, "display": _D("width height refresh_hz", 1920, 1080, 60)})
-        ae(((True, False), (False, False), (True, True), (False, False), "amd"), (
-            _run_ccd(0, 10, 2), _run_ccd(2, 8, 0), _run_ccd(1, 10, 1), (pol_px["trp_enabled"], pol_px["fg_enabled"]), pol_sw["vendor"]))
+        ae(jl('[[true,false],[false,false],[true,true],[false,false],"amd"]'), [
+            list(_run_ccd(0, 10, 2)), list(_run_ccd(2, 8, 0)), list(_run_ccd(1, 10, 1)), [pol_px["trp_enabled"], pol_px["fg_enabled"]], pol_sw["vendor"]])
         with _T_D() as td:
             fdir = Path(td, "drop")
             ex = put(fdir / "tool.exe", b"MZ")

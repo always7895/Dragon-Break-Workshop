@@ -92,8 +92,8 @@ class Page(FakeMO2, unittest.TestCase):
         disk = put(self.ctx.downloads / "Tex-61.7z", "x")
         cache = wjson(self.ctx.downloads / ".modops-nexus-cache.json", {f"{disk}|1|1": {"md5": "0" * 32, "matches": [{"modId": 61, "fileId": 610}]}})
         for old in ("downloads/modops-nexus-click-4k.html", "downloads/modops-nexus-click-4000.json", "modops/modops-nexus-click-tier2000.html"): put(self.mo2 / old, "old")
-        oc.save_optional(self.ctx.downloads, "repicks", [{"name": f"T{m}", "modid": m, "fileid": m * 10, "file_name": "T 4K", "kind": k, "gain": g, "purpose": "提高材質解析度：2K → 4K"} for m, g, k in ((60, 9, "fix"), (61, 9, "fix"), (62, 2, "repick"), (63, 4, "fix"))])
-        page = oc.write_page_with_state(self.ctx, rows, compat=[{"status": "MASTERLIST_URL_ONLY", "nexus_modid": 30885, "trigger_plugin": "C.esp", "patch_for": []}], pins=[{"modid": 30885, "fileid": 1, "name": "Collection"}])
+        oc.save_optional(self.ctx.downloads, "repicks", [{"name": f"T{m}", "modid": m, "fileid": m * 10, "file_name": "T 4K", "kind": k, "gain": g, "purpose": "提高材質解析度：2K → 4K"} for m, g, k in jl('[[60,9,"fix"],[61,9,"fix"],[62,2,"repick"],[63,4,"fix"]]')])
+        page = oc.write_page_with_state(self.ctx, rows, compat=jl('[{"status":"MASTERLIST_URL_ONLY","nexus_modid":30885,"trigger_plugin":"C.esp","patch_for":[]}]'), pins=jl('[{"modid":30885,"fileid":1,"name":"Collection"}]'))
         text = rtxt(page)
         cards = re.findall(r"<li data-group.*?</li>", text)
         ae([1, 2, 4, 5, 63, 62], [int(re.search(r"mods/(\d+)",
@@ -127,7 +127,7 @@ class Patches(unittest.TestCase):
         files = [F(1, "Target - Other Patch A", "OPTIONAL"), F(2, "Target - Other Patch B", "OPTIONAL")]
         pick = lambda local: cpp.choose_patch_file(9, ["Other.esp"], files, lambda _m, _f: ["Other.esp"], local=local)[0]["fileId"]
         ae((1, 2), (pick(()), pick({2})))
-        group = [(f, {"P.esp": {}}) for f in ({"fileId": 1, "name": "x", "plugins": []}, {"fileId": 2, "name": "x", "plugins": []})]
+        group = [(f, {"P.esp": {}}) for f in jl('[{"fileId":1,"name":"x","plugins":[]},{"fileId":2,"name":"x","plugins":[]}]')]
         own = {}
         ae(([], [2]), (cpp._hub_pick(group, own), [g[0]["fileId"] for g in cpp._hub_pick(group, own, {2})]))
         hub = lambda: jl('{"candidates":[{"id":"h","status":"MASTERLIST_URL_ONLY","nexus_modid":19348,"trigger_plugin":"Lantern.esp","patch_plugins":[]}]}')
@@ -142,7 +142,7 @@ class Plan(FakeMO2, unittest.TestCase):
         md(self.ctx.downloads)
     def test_downloaded_files_are_named_by_md5_and_take_their_row(self):
         for name in ("Rug 4K 2 1.0.7z", "Base-1-1.7z", "Private 7 photo.7z"): put(self.ctx.downloads / name, name)
-        md5 = {modops.md5(self.ctx.downloads / n): [{"modId": m, "fileId": f}] for n, m, f in (("Rug 4K 2 1.0.7z", 2, 21), ("Base-1-1.7z", 1, 11))}
+        md5 = {modops.md5(self.ctx.downloads / n): [{"modId": m, "fileId": f}] for n, m, f in jl('[["Rug 4K 2 1.0.7z",2,21],["Base-1-1.7z",1,11]]')}
         pick = {"file_version": "2.0", "plugins": []}
         oc.save_optional(self.ctx.downloads, "repicks", [{**pick, "name": "Rug", "modid": 2, "fileid": 21, "old_fileid": 20, "code": "LOWRES", "file_name": "Rug 4K"}, {**pick, "name": "Voices", "modid": 1, "fileid": 11, "old_fileid": 10, "code": "ADDON_ONLY", "file_name": "Base"}])
         with po(modops, "nexus_hash_batch", se=lambda ds: {d: md5[d] for d in ds}) as net:  # a private file is never sent
@@ -164,7 +164,7 @@ class Plan(FakeMO2, unittest.TestCase):
         with pn(modops, "nexus_query", NET), pn(modops, "nexus_hash_batch", NET): ae(4, len(cpp.plan_review(self.ctx, self.rows)["repicks"]))
     def test_every_row_with_the_file_moves_and_an_unlisted_archive_is_read(self):
         twin = {**self.rows[1], "name": "Rug - Settings", "priority": 9}
-        for inside, want in (("rug.esp", [21, 21]), ("other.esp", [20, 20])):
+        for inside, want in jl('[["rug.esp",[21,21]],["other.esp",[20,20]]]'):
             self.catalog([{**self.rows[1], "plugins": ["rug.esp"], "variants": {"2K": 20}}, twin])
             arc = zip_file(self.ctx.downloads / "Rug-2-1.zip", {inside: "x"})
             oc.save_optional(self.ctx.downloads, "repicks", jl('[{"name":"Rug","modid":2,"fileid":21,"old_fileid":20,"code":"OUTDATED","file_name":"Rug","file_version":"2","plugins":null}]'))
@@ -192,7 +192,7 @@ class Plan(FakeMO2, unittest.TestCase):
         with MPM(src, _batch_mod_files=lambda mids, **kw: files(mids, **kw) if 1 in mids else asked.append(list(mids)),
             _resolve_texture_tier=lambda _c: "1K"), po(src, "discover_renewal_spec", se=modops.ModopsError("offline")):
             cpp.plan_review(self.ctx, self.rows), cpp.plan_review(self.ctx, self.rows)
-        at([[1, 2, 3, 4], [3, 4]] == asked[2:] and "大小：1.0 MB" in oc.write_page_with_state(self.ctx, self.rows[:1]).read_text("utf-8"))
+        at(jl('[[1,2,3,4],[3,4]]') == asked[2:] and "大小：1.0 MB" in oc.write_page_with_state(self.ctx, self.rows[:1]).read_text("utf-8"))
     def test_a_cut_off_renewal_asks_the_unfinished_again_and_keeps_the_page(self):
         self.catalog([{**r, "file_date_epoch": 1} for r in self.rows]), oc.save_optional(self.ctx.downloads, "renewals", [{"modid": 9, "fileid": 9, "name": "Kept"}])
         hit = searches(lambda text, _v: {"mods": {"nodes": [{"modId": 90, "name": "Better Rug", "endorsements": 9 * 10**5}] if '"rug"' in text else []}})

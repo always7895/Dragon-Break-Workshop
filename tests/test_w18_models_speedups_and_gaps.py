@@ -1,7 +1,7 @@
 import contextlib, json, os, types, unittest
 from pathlib import Path
 from unittest import mock
-from fixture import FakeMO2, ModelSettings, modops, put, zip_file, pm, pn, po, rjson, wjson, ae, af
+from fixture import FakeMO2, ModelSettings, modops, put, zip_file, pm, pn, po, rjson, wjson, ae, af, ain, at
 import modops_audit as audit, modops_bashtags as bashtags, modops_loggates as lg, modops_models as models, modops_ready, modops_stability as st, modops_uiqa as ui, modops_vision as vision, modops_worldqa as wq
 import test_save_load_check as _slc, test_smoke_tune as _tune, test_smoke_worldqa as _wqs
 NANO, BASALT, GUARD, jl = "local-basalt/mistral-5-nano-uncensored", "provider:basalt", "GPU_RESERVED_CPU_ONLY_UNVERIFIED", json.loads
@@ -46,10 +46,10 @@ class PiIsolation(ModelCase):
             ({'id', 'name', 'reasoning', 'input', 'contextWindow'}, ['text', 'image'])),
             ({k: v for k, v in basalt.items() if k != 'models'}, (set(basalt['models'][0]), basalt['models'][0]['input'])))
         af([bad for bad in ("!", "$", "sk-secret", "headers", "example.com") if bad in json.dumps(doc)])
-        at = args.index("-p")
-        self.assertTrue(
-            ((["models.json"], [*self.pi, "-p"], "--agent-dir", "--offline")) == ((files, args[:3], args[at + 1], args[at + 3]))
-            and not (Path(args[at + 2]).is_relative_to(self.root / "home") or Path(args[at + 2]).exists())
+        at_ = args.index("-p")
+        at(
+            ((["models.json"], [*self.pi, "-p"], "--agent-dir", "--offline")) == ((files, args[:3], args[at_ + 1], args[at_ + 3]))
+            and not (Path(args[at_ + 2]).is_relative_to(self.root / "home") or Path(args[at_ + 2]).exists())
         )  # per call, removed after it
     def test_no_usable_pi_config_gives_no_provider(self):
         for text in ("{", '{"providers": []}', json.dumps({"providers": {"cloud": PROVIDERS["cloud"]}})):
@@ -77,10 +77,8 @@ class PiIsolation(ModelCase):
             res = self.judge("pi", bad)
             ae(("UNVERIFIED", "VISION_ATTACHMENT_UNSUPPORTED", []), (res["status"], res["attempts"][0]["reason"], self.calls), bad)
 class HarnessExtensions(ModelCase):
-    STRICT = {"claude-cli": models._CLAUDE_LOCK[:3], "omp": ("--no-extensions", "--no-skills", "--no-rules", "--no-lsp"), "agy": ("--disable-slash-commands",),
-              "harness:pi": ("--no-tools", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--offline"), "harness:mine": ("--no-extensions", "--no-mcp", "--no-skills")}
-    KEPT = {"claude-cli": ("--permission-mode", "plan", "--no-session-persistence", "--tools"), "omp": ("--no-tools", "--no-context-files", "--no-pty"), "agy": ("--sandbox", models._AGY_READONLY_SETTINGS),
-            "harness:pi": ("--no-session", "--no-context-files", "--no-approve"), "harness:mine": ("--no-tools",)}
+    STRICT = {"claude-cli": models._CLAUDE_LOCK[:3], **{k: tuple(v) for k, v in jl('{"omp":["--no-extensions","--no-skills","--no-rules","--no-lsp"],"agy":["--disable-slash-commands"],"harness:pi":["--no-tools","--no-extensions","--no-mcp","--no-skills","--no-prompt-templates","--no-themes","--offline"],"harness:mine":["--no-extensions","--no-mcp","--no-skills"]}').items()}}
+    KEPT = {"agy": ("--sandbox", models._AGY_READONLY_SETTINGS), **{k: tuple(v) for k, v in jl('{"claude-cli":["--permission-mode","plan","--no-session-persistence","--tools"],"omp":["--no-tools","--no-context-files","--no-pty"],"harness:pi":["--no-session","--no-context-files","--no-approve"],"harness:mine":["--no-tools"]}').items()}}
     def runner(self, args, **kw):
         if "--agent-dir" in args: return super().runner(args, **kw)
         overlay = Path(args[args.index("--config") + 1]).read_text("utf-8") if "--config" in args else ""
@@ -105,9 +103,9 @@ class HarnessExtensions(ModelCase):
                 if name == "harness:mine": listing["backends"][0]["harness_config"] = mine
                 for call in (lambda: models.run("translate", "hi", backend=name, model=model, settings=self.cfg, listing=listing, runner=self.runner), lambda: vision.judge(self.root / "frame.png", "Q?", CHOICES, "yes", settings=self.cfg, listing=listing)):
                     with self.subTest(name=name, value=value), po(models, "detect", listing):
-                        self.assertIn((res := call())["status"], ("OK", "PASS"), res)
+                        ain((res := call())["status"], ("OK", "PASS"), res)
                         args, *seen = self.calls.pop()
-                        self.assertTrue(
+                        at(
                             (([] if value is True else list(flags), [])) == (([f for f in flags if f in args], [f for f in self.KEPT[name] if f not in args]))
                             and not (set(models.DANGEROUS_FLAGS) & set(args))
                         )
@@ -115,11 +113,11 @@ class HarnessExtensions(ModelCase):
                         if name == "harness:pi":  # never auth.json, a key, a !command or a cloud provider
                             ae(
                                 ((value is True, {"local-basalt", "local-text"}),
-                                 sorted(["models.json"] + ["mcp.json", "settings.json", "npm", "git", "extensions", "skills", "pi-web"] * (value is True)),),
+                                 sorted(["models.json"] + "mcp.json settings.json npm git extensions skills pi-web".split() * (value is True)),),
                                 (("--no-builtin-tools" in args, set(seen[0]["providers"])), seen[1],),
                             )
                             af([bad for bad in ("!", "$", "sk-secret") if bad in json.dumps(seen[0])])
-        self.assertTrue(all(p.is_file() for p in keep))  # removing the temp dir never follows a junction
+        at(all(p.is_file() for p in keep))  # removing the temp dir never follows a junction
         ae(
             ((False, "PROVIDER_MISMATCH"), "VISION_ATTACHMENT_UNSUPPORTED",),
             (((res := self.run_job("pi", "cloud/paid"))["ok"], res["error"]), self.judge("pi", "local-text/plain")["attempts"][0]["reason"],),
@@ -137,7 +135,7 @@ class AgyCanary(ModelCase):
                 self.record(self.prof, *own), self.record(None, *shared)
                 ae(want, models._agy_verified(self.prof))
         models._agy_canary_file(self.prof).unlink(), self.record(None, 3)
-        self.assertTrue(models._agy_verified(self.prof))  # the shared record alone is enough
+        at(models._agy_verified(self.prof))  # the shared record alone is enough
     def test_a_record_counts_only_for_its_extension_mode(self):
         verified = lambda: tuple(models._agy_verified(self.prof, config=c) for c in (None, {}, {"allow_harness_extensions": True}))
         for own, shared, want in jl('[[[1,"PASS",{}],[1,"PASS",{"extensions":false}],[true,true,false]],[[2,"PASS",{"extensions":true}],[1,"FAIL",{}],[false,false,true]],[[1,"PASS",{"extensions":true}],[2,"FAIL",{"extensions":true}],[false,false,false]],[[5,"PASS",{"extensions":true}],[5,"FAIL",{"extensions":true}],[false,false,false]],[[1,"PASS",{"extensions":false}],[9,"FAIL",{"extensions":true}],[true,true,false]],[[1,"PASS",{"extensions":true}],[9,"PASS",{"extensions":false}],[true,true,true]]]'):
@@ -177,9 +175,9 @@ class SpeedupsAndGates(FakeMO2, unittest.TestCase):
         ini, over = self.mo2 / "ModOrganizer.ini", put(self.mo2 / "overwrite/SKSE/Plugins/a.ini", "x=1")
         text = "[General]\r\ngameName=Skyrim\r\n[Geometry]\r\nw=1\r\n[Widgets]\r\nv=1\r\n[PluginPersistance]\r\np=1\r\n[Settings]\r\ns=1\r\n"
         fp = lambda data=text: (put(ini, data, newline=""), modops.modops_rules.decide(self.ctx, "install", None)[0])[1]
-        self.assertTrue((base := fp()) is not None and (base) == (fp(text.replace("w=1", "w=2\r\nextra=3").replace("v=1", "v=9"))))
+        at((base := fp()) is not None and (base) == (fp(text.replace("w=1", "w=2\r\nextra=3").replace("v=1", "v=9"))))
         for old, new in (("gameName=Skyrim", "gameName=Other"), ("p=1", "p=0"), ("s=1", "s=2")): self.assertNotEqual(base, fp(text.replace(old, new)), old)
-        self.assertTrue((base) == ((os.utime(over, (5, 5)), fp())[1]) and (base) != ((put(over, "x=2"), fp())[1]))  # same size, new content
+        at((base) == ((os.utime(over, (5, 5)), fp())[1]) and (base) != ((put(over, "x=2"), fp())[1]))  # same size, new content
     def test_data_resolver_maps_every_file_and_skips_linked_folders(self):
         low = self.base / "low"
         high = self.base / "high"
@@ -204,7 +202,7 @@ class SpeedupsAndGates(FakeMO2, unittest.TestCase):
             with self.subTest(name), (contextlib.nullcontext() if ok else self.assertRaisesRegex(modops.ModopsError, "FOMOD_CHOICE_UNMAPPED")): modops.install_one(self.ctx, row, arc)
             ae(ok, (self.mp(name)).exists())
     def test_probable_frames_and_thread_dumps(self):
-        rows = [("P", "Cool.dll", "+0001234"), ("S", "Noise.dll", "+0000010"), ("P", "SkyrimSE.exe", "+0D2B8D8"), ("P", "Third.dll", "+000AAAA")]
+        rows = jl('[["P","Cool.dll","+0001234"],["S","Noise.dll","+0000010"],["P","SkyrimSE.exe","+0D2B8D8"],["P","Third.dll","+000AAAA"]]')
         stack = "CALL STACK ([P]robable / [S]tack scan):\n" + _wqs.frames(rows) + "\nRECONSTRUCTED CALL STACK (STACK SCAN):\n" + _wqs.frames([(None, "Ghost.dll", "+0000020")], tagged=False)
         log = put(self.ini / "SKSE/crash-1.log", _wqs.crash_log(stack))
         ae(
@@ -231,15 +229,15 @@ class SpeedupsAndGates(FakeMO2, unittest.TestCase):
             ((dll.unlink(), status("Cool.dll"))[1], [status("SkyrimSE.exe", "SkyrimSE.exe"), status("Cool.dll", "Other.dll")],),
         )  # game code, injected DLL
     def test_baseline_reads_the_selected_catalogue_version(self):
-        modops.write_json(self.ctx.catalogue, {"stability_baseline": [{"name": "Core", "version": "1", "source_page": "https://example.org/", "verification": "VERIFIED", "install_kind": "mod"}]})
-        for selected, installed, want in (({"version": "2"}, "2", ("READY", "2")), ({"version": "2"}, "1", ("VERSION_MISMATCH", "2")), ({}, "1", ("READY", "1"))):
+        modops.write_json(self.ctx.catalogue, jl('{"stability_baseline":[{"name":"Core","version":"1","source_page":"https://example.org/","verification":"VERIFIED","install_kind":"mod"}]}'))
+        for selected, installed, want in jl('[[{"version":"2"},"2",["READY","2"]],[{"version":"2"},"1",["VERSION_MISMATCH","2"]],[{},"1",["READY","1"]]]'):
             put(self.mp('Core/meta.ini'), f"[General]\nversion={installed}\n")
             row, = st.baseline_status(self.ctx, [{"name": "Core", **selected}])["items"]
-            with self.subTest(selected=selected, installed=installed): ae(want, (row["status"], row["version"]))
+            with self.subTest(selected=selected, installed=installed): ae(tuple(want), (row["status"], row["version"]))
     def test_requested_fps_respects_the_frame_generation_cap(self):
         t = _tune.TuneSmoke("test_c1_fg_off_winner_caps_vrr_at_refresh_minus_5_with_nvidia_reflex")
         t.setUp(), self.addCleanup(t.doCleanups)
-        for fg, fps, want in ((1, 90, 90), (1, 200, 120), (0, 200, 200), (0, 300, 240)):
+        for fg, fps, want in jl('[[1,90,90],[1,200,120],[0,200,200],[0,300,240]]'):
             res = st.tune(t.ctx, fps=fps, vrr="off", dry_run=True, hardware=t.hardware, preset={"cs": {"Upscaling": {"frameGenerationMode": fg}}})
             with self.subTest(fg=fg, fps=fps): ae((bool(fg), want), (res["frame_generation"], res["framerate_limit"]))
 class WorldQaGaps(unittest.TestCase):
@@ -266,7 +264,7 @@ class WorldQaGaps(unittest.TestCase):
             with self.subTest(cosave=cosave): ae((*want, want[0] == "PASS"), ((res := t.run_check())["status"], res["reason"],
                 any(c.startswith("load") for c in t.sender.commands)))
     def test_missing_vision_backend_is_reported_as_unverified_coverage(self):
-        absent = {"status": "UNVERIFIED", "reason": "VISION_NO_VERIFIED_BACKEND:omp=UNAVAILABLE", "answer": None, "attempts": [{"backend": "omp", "status": "UNAVAILABLE"}]}
+        absent = jl('{"status":"UNVERIFIED","reason":"VISION_NO_VERIFIED_BACKEND:omp=UNAVAILABLE","answer":null,"attempts":[{"backend":"omp","status":"UNAVAILABLE"}]}')
         for camera, want in ((absent, [("UNVERIFIED", "VISION_BACKEND_UNAVAILABLE")]), ({"status": "PASS"}, [])):
             rows = self.world(camera=camera, visits=False).get("camera_warnings") or []
             with self.subTest(want=want): ae(want, [(r["status"], r["reason"]) for r in rows if r.get("group") == "camera_coverage"])

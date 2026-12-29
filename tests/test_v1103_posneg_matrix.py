@@ -14,7 +14,7 @@ from modops_shared import hash_file, md5_and_sha256
 import modops_size as size, modops_sources as src, modops_translate as tr, modops_uiqa as uiqa, modops_vfs_engine as vfs, modops_worldqa as wq
 from test_smoke_compat import OLD_RUNTIME, RUNTIME, pe_dll
 
-FREE_CC = ("ccBGSSSE001-Fish.esm", "ccBGSSSE025-AdvDSGS.esm", "ccBGSSSE037-Curios.esl", "ccQDRSSE001-SurvivalMode.esl")
+FREE_CC = tuple("ccBGSSSE001-Fish.esm ccBGSSSE025-AdvDSGS.esm ccBGSSSE037-Curios.esl ccQDRSSE001-SurvivalMode.esl".split())
 CAT3 = "3 Textures: landscape, architecture, clutter"
 _CAT_S = "modops.modlist-catalog.v1"
 _D = lambda ks, *vs: dict(zip(ks.split(), vs))
@@ -233,10 +233,7 @@ class Category2PipelineOrderingMatrix(FakeMO2, unittest.TestCase):
         ich_u = self.entry("Improved Closedfaced Helmets Patches - USSEP patch 2", modid=12405)
         self.catalog([sent, ia, ia_dep, ich_ia, ich_u])
         put(self.ctx.game / "Data/Skyrim.esm", _pb([]))
-        rows_i = (("Sentinel - An Equipment Overhaul", "Sentinel.esp", "sent.7z"), ("Immersive Armors 8.1", "Hothtrooper44_ArmorCompilation.esp", "ia81.7z"),
-                  ("IA Dependent Patch", "IADep.esp", "iadep.7z"),
-                  ("Improved Closedfaced Helmets Patches - Immersive Armors Patch 2", "ICH-IA.esp", "ich-ia.7z"),
-                  ("Improved Closedfaced Helmets Patches - USSEP patch 2", "ICH-USSEP.esp", "ich-ussep.7z"))
+        rows_i = jl('[["Sentinel - An Equipment Overhaul","Sentinel.esp","sent.7z"],["Immersive Armors 8.1","Hothtrooper44_ArmorCompilation.esp","ia81.7z"],["IA Dependent Patch","IADep.esp","iadep.7z"],["Improved Closedfaced Helmets Patches - Immersive Armors Patch 2","ICH-IA.esp","ich-ia.7z"],["Improved Closedfaced Helmets Patches - USSEP patch 2","ICH-USSEP.esp","ich-ussep.7z"]]')
         for nm, plg, arc in rows_i:
             put(self.mp(nm) / plg, _pb([], masters=["Skyrim.esm"]))
             wjson(self.mp(nm) / ".modops-install.json", {"name": nm, "archive": arc})
@@ -301,8 +298,8 @@ class Category2PipelineOrderingMatrix(FakeMO2, unittest.TestCase):
         for i in range(240): put(self.mp(f"LightMod{i:03d}") / f"Light{i:03d}.esp", fb)
         with self.assertRaises(modops.ModopsError): modops.grow_plan(doc, {"entries": [cand]}, ctx=self.ctx)
         bm = _D("assumed unreadable safe_esl_candidates errors", 0, 0, 0, [])
-        for bad_m in ({**bm, "full": 245, "light": 0, "measured": 245, "projected_full": 245, "projected_light": 0},
-                      {**bm, "full": 10, "light": 3801, "measured": 3811, "projected_full": 10, "projected_light": 3801}):
+        for bad_m in ({**bm, **jl('{"full":245,"light":0,"measured":245,"projected_full":245,"projected_light":0}')},
+                      {**bm, **jl('{"full":10,"light":3801,"measured":3811,"projected_full":10,"projected_light":3801}')}):
             with self.assertRaises(modops.ModopsError): modops.grow_plan({"schema": _CAT_S, "entries": []}, {"entries": [cand]}, measured=bad_m)
         put(self.mo2 / "ModOrganizer.exe", b"x")
         repo, settings = self.base / "shipped.json", {"mo2_root": str(self.mo2)}
@@ -326,7 +323,7 @@ class Category2PipelineOrderingMatrix(FakeMO2, unittest.TestCase):
             out_p = cat.own_list(repo, self.mo2, settings)
             res = {e["name"]: e for e in modops.load_json(out_p)["entries"]}
             ch_r = modops.load_json(out_p.with_name(cat.CHANGES))["changes"]["rows"]
-            ae(({"M1", "M2", "M_gh", "M_retire", "M_down", "M3", "LocalOnlyMod"}, "owner-local-note", (25, 1500), ("v2.0", "bb" * 32), False, 0), (
+            ae((set("M1 M2 M_gh M_retire M_down M3 LocalOnlyMod".split()), "owner-local-note", (25, 1500), ("v2.0", "bb" * 32), False, 0), (
                 set(res), res["M1"]["why"], (res["M2"]["fileid"], res["M2"]["tier"]), (res["M_gh"]["tag"], res["M_gh"]["sha256"]),
                 res["M_retire"]["enabled"], res["M_down"]["fileid"]))
             at("M_gh" not in ch_r and "M_retire" not in ch_r)
@@ -471,7 +468,7 @@ class Category3RuntimePackagingMatrix(FakeMO2, unittest.TestCase):
             at(len(bp["url_only"]) == 1 and "還找不到確定的檔案" in oc.render_owner_download_html(bp, lang="zh"), bf)
         md(self.ctx.profile_dir)
         self.catalog([self.entry("ExistingHub", kind="nexus", modid=30885, fileid=1)])
-        pg = oc.write_page_with_state(self.ctx, [], compat=[{"status": "MASTERLIST_URL_ONLY", "nexus_modid": 30885, "trigger_plugin": "C.esp", "patch_for": []}])
+        pg = oc.write_page_with_state(self.ctx, [], compat=jl('[{"status":"MASTERLIST_URL_ONLY","nexus_modid":30885,"trigger_plugin":"C.esp","patch_for":[]}]'))
         af("還找不到確定的檔案" in rtxt(pg))
 
     def test_pn3f_patch_edges_facegen_whole_head_vs_tint_only(self):
@@ -493,8 +490,7 @@ class V1104VramAndLocalAiMatrix(unittest.TestCase):
     def test_pn4a_cross_engine_dynamic_vram_handoff_and_telemetry(self):
         import modops_hostlock as hl, modops_models as mm
         lock, fake_l = self.base / "hl/host.lock", put(self.base / "bin/llama-server.exe", b"MZ")
-        listing = "".join(f'"{e}","{p}","Console","1","10 K"\n' for e, p in (
-            ("basalt.exe", 101), ("llama-server.exe", 202), ("llama-server.exe", 303), ("llama-server.exe", 404)))
+        listing = "".join(f'"{e}","{p}","Console","1","10 K"\n' for e, p in jl('[["basalt.exe",101],["llama-server.exe",202],["llama-server.exe",303],["llama-server.exe",404]]'))
         cim = (f'101 D:\\LLM\\basalt.exe serve --port 8001\n202 "{fake_l}" --model="D:\\My Models\\m.gguf" -ngl 99 --port=8080\n'
                f'303 llama-server.exe -m nemotron-decision.gguf -ngl=0 --port 9931\n404 "{fake_l}" -m nemotron-decision-bf16.gguf -ngl 99 --port 8081\n')
         with _MPD(os.environ, {hl.LOCK_ENV: str(lock)}), pn(hl.os, "name", "nt"), \
@@ -612,10 +608,10 @@ class V1104VramAndLocalAiMatrix(unittest.TestCase):
         with _MPD(os.environ, jl('{"MODOPS_SYSTEMONE_URLS":"http://127.0.0.1:9936","MODOPS_NO_MODEL_CONFIG":"0"}')), \
              _MPM(mm, discover_launchers=lambda **_: [], _port_open=lambda p, **_: p == 9936), _MPM(s1, _OFF=set(), decide=f_dec):
             votes = s1._votes({"x": 1}, jl('{"type":"choice","criteria":{"yes":"Y","no":"N"}}'), None, ("nemotron-decision", "piccolo-vl"))
-        ae(("NOT_OWNED", True, 8844, [8844], "UNEXPECTED_PROCESS", False, ("executor", False, False), False, True, {"custom-guard-4b": ["yes", 0.94]}), (
+        ae(jl('["NOT_OWNED",true,8844,[8844],"UNEXPECTED_PROCESS",false,["executor",false,false],false,true,{"custom-guard-4b":["yes",0.94]}]'), [
             nf["reason"], fc["stopped"], fc["pid"], stopped, ref["reason"], "basalt" in dyn,
-            (dyn["gpurunner"]["role"], dyn["gpurunner"]["cpu_only"], dyn["gpurunner"]["supports_vision"]),
-            mm._model_has_vision("gemma-3-1b-it"), mm._model_has_vision("Llama 4 Scout"), votes))
+            [dyn["gpurunner"]["role"], dyn["gpurunner"]["cpu_only"], dyn["gpurunner"]["supports_vision"]],
+            mm._model_has_vision("gemma-3-1b-it"), mm._model_has_vision("Llama 4 Scout"), votes])
 
 
 class Category6V1106Invariants(FakeMO2, unittest.TestCase):
@@ -675,7 +671,7 @@ class Category6V1106Invariants(FakeMO2, unittest.TestCase):
             at(ms.quality_vfs_rank(neg) >= 3 and ms.quality_vfs_rank(neg) > pbr_r, neg)
         for n in ("Base", "Vanilla PBR AIO", "Whiterun - Non-PBR", "TruePBR Whiterun"): md(mods / n)
         _puts(mods, (("Base/textures/base.dds", b"0"), ("Vanilla PBR AIO/textures/base.dds", b"1")))
-        places = {"Base": (0, ""), "Whiterun - Non-PBR": (0, ""), "Vanilla PBR AIO": (1, ""), "TruePBR Whiterun": (0, "")}
+        places = {k: tuple(v) for k, v in jl('{"Base":[0,""],"Whiterun - Non-PBR":[0,""],"Vanilla PBR AIO":[1,""],"TruePBR Whiterun":[0,""]}').items()}
         flat = [m for _, r in ms.group_mods(mods, ["TruePBR Whiterun", "Whiterun - Non-PBR", "Vanilla PBR AIO", "Base"], set(), places) for m in r]
         mk_p = lambda m, n, ml=("Skyrim.esm",): put(mods / f"{m}/{n}", _pb([], masters=list(ml)))
         p_a, p_d, p_b, p_c = mk_p("A", "A.esp"), mk_p("LOD", "DynDOLOD.esm"), mk_p("B", "B.esp"), mk_p("C", "C.esp", ("Skyrim.esm", "DynDOLOD.esm"))
@@ -732,11 +728,10 @@ class Category6V1106Invariants(FakeMO2, unittest.TestCase):
                   write_grass_options=lambda *_a: None, lod_chain_state=lambda *_a: jl('{"complete":true,"missing":[],"present":[]}')), \
              po(ag.toolpins, "require", se=lambda _k, p, **_: p):
             ag.autogen_lod(self.ctx, {"automation": {"enabled": True}}, ag.Hooks(launch=lambda *_a: None, uia=object()), snapshot=snap, restore=lambda _s: None)
-        ae((["Full.esp"], {"full": 1, "light": 1}, ["Corrupt.esp"], True, False, False, 1, True, [], 1_700_000_000, 1_760_000_000,
-            True, False, 1, [True], False, True), (
+        ae(jl('[["Full.esp"],{"full":1,"light":1},["Corrupt.esp"],true,false,false,1,true,[],1700000000,1760000000,true,false,1,[true],false,true]'), [
             scanned, cap["counts"], [x["plugin"] for x in cap["issues"]], "tamrielx0y0.cgid" in got, s1 in saved, s2 in saved, len(saved),
             p1.is_dir(), list(p1.iterdir()), mt1, mt2, (p4 / "meshes/a.nif").is_file(), (p4 / ".modops-autogen.json").exists(),
-            len(rest), r_seen, (p5 / ".modops-autogen.json").exists(), "DynDOLOD Output" in [r["mod"] for r in getattr(self.ctx, "_autogen_fresh", ())]))
+            len(rest), r_seen, (p5 / ".modops-autogen.json").exists(), "DynDOLOD Output" in [r["mod"] for r in getattr(self.ctx, "_autogen_fresh", ())]])
 
     def test_pn6d_zero_payload_and_optional_plugin_exclusions(self):
         import modops_sort as ms
@@ -750,8 +745,8 @@ class Category6V1106Invariants(FakeMO2, unittest.TestCase):
             wjson(mods / nm / ".modops-install.json", {"fileid": 7, "plugins": []})
         rep = {r["name"]: r["status"] for r in modops.payload_report(self.ctx, [self.entry(n, fileid=7, plugins=[f"{n}.esp"]) for n in ("EmptyPlug", "TexPlug")])}
         ent = self.entry("OptMod", kind="nexus", plugins=["Main.esp"], exclude_files=["Optional.esp", "Shared.esp", "optional/Nested.esp"])
-        ae(({"EmptyPlug": "INCOMPLETE", "TexPlug": "COMPLETE"}, ["Optional.esp", "Shared.esp", "optional/Nested.esp"]), (rep, modops.normalized_exclusions(ent)))
-        for bx in (["Main.esp"], ["Base.esm"], ["Light.esl"]):
+        ae(jl('[{"EmptyPlug":"INCOMPLETE","TexPlug":"COMPLETE"},["Optional.esp","Shared.esp","optional/Nested.esp"]]'), [rep, modops.normalized_exclusions(ent)])
+        for bx in jl('[["Main.esp"],["Base.esm"],["Light.esl"]]'):
             with self.assertRaisesRegex(modops.ModopsError, "INVALID_EXCLUDE_FILES"): modops.normalized_exclusions({**ent, "exclude_files": bx})
         _puts(mods, (("OptMod/Main.esp", b"m"), ("OptMod/Optional.esp", b"o"), ("OptMod/Shared.esp", b"s"), ("OptMod/optional/Nested.esp", b"n"),
                      ("OptMod/.modops-install.json", '{"excluded":[],"plugins":["Main.esp","Optional.esp","Shared.esp"]}'), ("ModB/Shared.esp", b"b")))
@@ -800,13 +795,11 @@ class Category6V1106Invariants(FakeMO2, unittest.TestCase):
         u, _ = tr._usable_fill_dictionary(object(), {"Iron Sword": "鐵劍"})
         r0 = (u._cache_token is not None, tr._ci_lookup("IRON SWORD", u), tr._ci_lookup("No Match Here", u))
         u["Silver Bow"] = "銀弓"
-        ae((True, False, "NOT_LOCAL", False, "NOT_LOCAL", True, ["9937"], [443, 80, None, None, None], (False, False),
-            ["p2", "p3", "p4"], {"m4": ["a", 0.9]}, [False, False, False, True], True, [False, False, False], ["piccolo-vl"], ((True, "鐵劍", None), None, "銀弓")), (
+        ae(jl('[true,false,"NOT_LOCAL",false,"NOT_LOCAL",true,["9937"],[443,80,null,null,null],[false,false],["p2","p3","p4"],{"m4":["a",0.9]},[false,false,false,true],true,[false,false,false],["piccolo-vl"],[[true,"鐵劍",null],null,"銀弓"]]'), [
             all_r["ok"] and any(r["id"] == "remote-s1" and r.get("skipped") and r["reason"] == "NOT_LOCAL" for r in all_r["servers"]),
             one_r["ok"], one_r["reason"], stop_r["ok"], stop_r["servers"][0]["reason"], st_r["ok"], started,
-            [mm._port(u_) for u_ in ("https://example.invalid/api", "http://127.0.0.1", "http://127.0.0.1:0", "http://", "http://127.0.0.1:abc")],
-            open_r, calls, votes, [mm._model_has_vision(m) for m in ("Gemma 3 1B", "gemma_3_1b", "gemma3:1b", "Gemma 3 4B")],
+            [mm._port(u_) for u_ in "https://example.invalid/api http://127.0.0.1 http://127.0.0.1:0 http:// http://127.0.0.1:abc".split()],
+            list(open_r), calls, votes, [mm._model_has_vision(m) for m in jl('["Gemma 3 1B","gemma_3_1b","gemma3:1b","Gemma 3 4B"]')],
             s1._probe_vision("http://127.0.0.1:9955/", http_get=g_l),
-            [rp._is_stdlib_non_unittest(e, {a: (a, None)}) for e, a in (
-                ("doctest.DocTestCase", "doctest"), ("test.support.B", "test"), ("importlib.import_module('x').B", "importlib"))],
-            ens, (r0, u._cache_token, tr._ci_lookup("SILVER BOW", u))))
+            [rp._is_stdlib_non_unittest(e, {a: (a, None)}) for e, a in jl('[["doctest.DocTestCase","doctest"],["test.support.B","test"],["importlib.import_module(\'x\').B","importlib"]]')],
+            ens, [list(r0), u._cache_token, tr._ci_lookup("SILVER BOW", u)]])

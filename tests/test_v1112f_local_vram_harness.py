@@ -14,10 +14,10 @@ _TD, _MPM, jl = tempfile.TemporaryDirectory, mock.patch.multiple, json.loads
 
 
 @contextlib.contextmanager
-def _ho_env(exe, *, fv=(10000, True), sv=(6000, {601: 100}), tree=None, pp=None, cwd=(None, {}), tw="TERMINATED", cmd=None):
+def _ho_env(exe, *, fv=(10000, True), sv=None, tree=None, pp=None, cwd=(None, {}), tw="TERMINATED", cmd=None):
     fv_fn = (lambda _l=None, it=iter(fv): next(it)) if isinstance(fv, list) else (lambda _l=None: fv)
     tw_fn = (lambda *a, it=iter(tw): next(it)) if isinstance(tw, list) else (lambda *a: tw)
-    with _MPM(hl, global_vram_free_mib=fv_fn, _subtree_vram_mib=lambda _p, _l=None: sv), \
+    with _MPM(hl, global_vram_free_mib=fv_fn, _subtree_vram_mib=lambda p, _l=None: sv if sv is not None else (6000, tree or {p: 100})), \
          _MPM(w32, process_memory_mib=lambda _p: (1500, 2500), _toolhelp_ppid_map=lambda: pp or {},
               process_tree_pids=lambda p: tree or {p: 100}, send_tree_wm_close=lambda _ps: 0, send_ctrl_break=lambda _p: False,
               process_cmdline_and_times=cmd or (lambda _p: {"argv": [exe], "cmdline": exe}),
@@ -523,3 +523,75 @@ class T52ToT55UniversalModelsAndVisionTests(unittest.TestCase):
             [[r_rec["ok"], r_rec["error"], det_c], [r_ch["ok"], r_ch["error"]], [r_iso["ok"], r_iso["error"]], [r_pcr["ok"], r_pcr["error"]], http_fb, det_pi["models"]],
             [cpu_unr, d_gpu["ok"], [st_unx["reason"], tk_s1], [e_nl["ok"], e_nl["reason"]], [e_pre["ok"], e_pre["reason"]], e_ord],
             [btxt in st_b, sg_b[0] in st_b], [[v["status"], v["reason"]] for v in (vq, vc)]])
+
+    def test_r4_final_6_review_fixes(self):
+        ns, k0, exe = self.base / "none.json", lambda *_: None, str(put(self.base / "llama-server.exe", b"MZ"))
+        # S2B: no double-decay of pd/pv after failed admission + WEIGHTS_EVICTED rejects started=False no-op
+        mk_e = lambda eid, v: {**jl('{"kind":"cmdline","port":9100,"pre_ws_ram_mib":100,"pre_commit_mib":100}'), "id": eid, "pre_vram_mib": v}
+        wjson(hl.basalt_resume_path(), {"schema": hl.V2_SCHEMA, "stopped_at": time.time(), "engines": [mk_e("e1", 10000), mk_e("e2", 12000), mk_e("e3", 13000)]})
+        f_it, r_it = iter(jl('[[20000,true],[19000,true],[14000,true],[14000,true]]')), iter(jl('[{"ok":true,"id":"e1","started":true}]'))
+        with _MPM(hl, skyrim_live=lambda: False, global_vram_free_mib=lambda _l=None: tuple(next(f_it)), _resume_cmdline_engine=lambda _e, _t=30: next(r_it), _dxgi_free_mib=lambda: 20000), po(w32, "global_memory_mib", (64000, 64000)):
+            r_dd = hl.resume_llm_servers(timeout=2, env={"MODOPS_NO_MODEL_CONFIG": "0"})
+        wjson(hl.basalt_resume_path(), {"schema": hl.V2_SCHEMA, "stopped_at": time.time(), "engines": jl('[{"id":"ol","kind":"cmdline","port":11434,"stop_mode":"WEIGHTS_EVICTED"}]')})
+        with _MPM(hl, skyrim_live=lambda: False, _restore_evicted_engine=lambda _e, _t=30: jl('{"ok":false,"id":"ol","reason":"RELOAD_FAILED:OSError"}'),
+                  _resume_cmdline_engine=lambda _e, _t=30: jl('{"ok":true,"id":"ol","started":false}'), _dxgi_free_mib=lambda: 20000):
+            r_ev = hl.resume_llm_servers(timeout=2, env={"MODOPS_NO_MODEL_CONFIG": "0"})
+        ev_kept = hl.basalt_resume_path().is_file()
+        # S3: PID-reuse TOCTOU never kills new_ct/victim + orphaned grandchild still terminated + tree[pid]=None preserves orig_ct
+        seen_r, seen_o = [], []
+        with _ho_env(exe, fv=[(2000, True), (9000, True)], sv=(5000, {901: None, 902: 200}), tree={901: 999, 904: 999},
+                     cmd=lambda p: {"argv": [exe], "cmdline": exe, "create_time_100ns": 100 if p == 901 else 200}), \
+             _MPM(w32, process_create_time_100ns=lambda _p: 999, terminate_and_wait=lambda p, ct, _t=10000: seen_r.append((p, ct)) or "TERMINATED"):
+            hl.handoff_all_gpu_engines(jl('[{"id":"llama","pid":901}]'), timeout_s=0.1)
+        with _ho_env(exe, fv=[(2000, True), (9000, True)], sv=(5000, {901: 100, 902: 200, 903: 300}), tree={901: 100},
+                     cmd=lambda p: {"argv": [exe], "cmdline": exe, "create_time_100ns": 100}), \
+             _MPM(w32, process_create_time_100ns=lambda _p: 100 if not seen_o else None, terminate_and_wait=lambda p, ct, _t=10000: seen_o.append((p, ct)) or "TERMINATED"):
+            hl.handoff_all_gpu_engines(jl('[{"id":"llama","pid":901}]'), timeout_s=0.1)
+        hl.basalt_resume_path().unlink(missing_ok=True)
+        # S4B: nested model baseUrl, reverse-order taint, multiline continuation, escape + per-model _gpu_guard in _harness_row
+        y_bad = [mm._omp_provider_urls(put(self.base / f"r4_{i}.yml", y)) for i, y in enumerate(jl(
+            '["providers:\\n  s-local:\\n    baseUrl: http://127.0.0.1:8000/v1\\n    models:\\n      - id: m1\\n        baseUrl: https://api.openai.com/v1\\n",'
+            '"providers:\\n  s-local:\\n    models:\\n      - id: m1\\n        baseUrl: https://api.openai.com/v1\\n    baseUrl: http://127.0.0.1:8000/v1\\n",'
+            '"providers:\\n  s-local:\\n    baseUrl: http://127.0.0.1:8000\\n      x@evil.com/v1\\n",'
+            '"providers:\\n  s-local:\\n    baseUrl: \\"http://127.0.0.1:8000\\\\x40evil\\"\\n"]'))]
+        y_ok = mm._omp_provider_urls(put(self.base / "r4_ok.yml", "providers:\n  s-local:\n    baseUrl: http://127.0.0.1:8000/v1\n    models:\n      - id: m1\n        baseUrl: http://127.0.0.1:8000/v1\n"))
+        with _MPM(mm, _pi_providers=dict, _resolve_cli_executable=lambda *a: "pi.exe", skyrim_live=lambda: True):
+            h_a = mm._harness_row("pi", {"cpu_only_models": ["sys/nem"]}, raw=[], local_ids=["sys/nem", "gpu/big"], ask=False, light=True, profile_dir=None, up=lambda _p: True)["models"]
+            h_b = mm._harness_row("pi", {"cpu_only_models": ["sys/nem"]}, raw=[], local_ids=["gpu/big", "sys/nem"], ask=False, light=True, profile_dir=None, up=lambda _p: True)["models"]
+        # S5A: PI_FALLBACK prepends over stale UNAVAILABLE provider row; _REST_S retry preserves req_thinking w/o redundant detect; custom runner never poisons _CIRCUIT
+        pi_v = jl('{"vllm":{"baseUrl":"http://127.0.0.1:9199/v1","api":"openai-completions","models":[{"id":"m1"}]}}')
+        lst_sh = jl('{"backends":[{"name":"provider:vllm","status":"UNAVAILABLE","reason":"LOCAL_PORT_CLOSED","billing":"http","models":[]},{"name":"harness:pi","status":"AVAILABLE","billing":"local","models":["vllm/m1"]}],"jobs":{"triage":[{"backend":"harness:pi"}]}}')
+        lst_sh["backends"][1]["harness_config"] = mm._PI_HARNESS
+        with _MPM(mm, _pi_providers=lambda: pi_v, skyrim_live=lambda: False, _resolve_cli_executable=k0):
+            r_sh = mm.run("triage", "hi", backend="harness:pi", model="vllm/m1", listing=lst_sh, settings=ns,
+                          http_post=lambda u, **k: jl('{"choices":[{"message":{"content":"{\\"ok\\":true}"}}]}'))
+            mm._CIRCUIT.clear()
+            mm.run("triage", "hi", backend="harness:pi", model="vllm/m1", listing=lst_sh, settings=ns,
+                   runner=lambda *a, **k: jl('{"status":"ERROR","reason":"FAIL","stdout":"","stderr":""}'),
+                   http_post=lambda u, **k: (_ for _ in ()).throw(mm.ModelGuardError("UNAVAILABLE", "RATE_LIMITED")))
+            cir_clean = not mm._CIRCUIT
+        lst_th = jl('{"backends":[{"name":"codex-cli","status":"AVAILABLE","billing":"subscription","models":["m"]},{"name":"claude-cli","status":"AVAILABLE","billing":"subscription","models":["opus"]}],"jobs":{"triage":[{"backend":"codex-cli","thinking":"minimal"},{"backend":"claude-cli"}]}}')
+        det_h, seq_r = [], iter([{"status": "ERROR", "reason": "NONZERO_EXIT", "stdout": b"", "stderr": b"usage limit"}, {"status": "OK", "reason": "", "stdout": b'{"ok":true}', "stderr": b""}])
+        with mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "0"}), _MPM(mm, _spr=lambda: self.base / "spr", _resolve_cli_executable=lambda b, e, c=None: e + ".exe",
+                  _process=lambda *a, **k: next(seq_r), detect=lambda **k: det_h.append(1) or lst_th):
+            r_th = mm.run("triage", "hi", listing=lst_th, settings=ns)
+        # S6A2: _queue_plan marks stale long-book segment when left is not None + go_model_translation skips nothing_new when rejected > 0
+        md(prof := self.base / "prof_r4")
+        btxt = ("Alpha tale of Skyrim. " * 220) + "[pagebreak]" + ("Beta tale of Riften. " * 220)
+        sg = mt._split_long_book(btxt)["segments"]
+        mt.tr.save_dictionary(prof / mt.LEARNED_FILE, {sg[0]: "天際省的第一段故事。", sg[1]: "這是視頻說明。"})
+        sc = _NS(gaps=[{**jl('{"class":"EN","mod":"M","surface":"plugin_text","record":"BOOK","subrecord":"DESC","plugin":"M.esp","parsed":0}'), "text": btxt}],
+                 parsed=jl('[{"record":{"localized":false}}]'), winners={}, harvested={})
+        qp = mt._queue_plan(_NS(profile_dir=prof, game=self.base, catalogue=self.base / "c.json"), prof, scan=sc, official_loader=lambda *a: jl('{"entries":{},"ambiguous":{},"sources":[]}'), live=True)
+        md(prof / "modops-translate")
+        wjson(prof / "modops-translate/modops-translate-todo.json", {"rejected": [{"text": "X", "class": "EN", "mod": "M", "context": {"surface": "plugin_text"}}], "mods": []})
+        wjson(prof / "modops-translate/modops-translate-harvest.json", {"entries": {}})
+        with po(mt, "translate_profile", jl('{"status":"PARTIAL","attempted_batches":0,"accepted_strings":0,"rejected":1,"remaining_strings":1,"breaker":null,"calls":0}')), \
+             po(mt, "_queue_current_rules", "r1"):
+            mt.go_model_translation(_NS(profile_dir=prof, game=self.base), state_dir=prof, refill=lambda: {})
+        nn_absent = "nothing_new" not in mt._read_state(prof)
+        ae(jl('[[true,false,false],[false,"RELOAD_FAILED:OSError",true],[[902,200],[901,100]],[true,true],[[{},{},{},{}],{"s-local":"http://127.0.0.1:8000/v1"}],'
+              '[["sys/nem"],["sys/nem"]],[[true,"provider:vllm"],true,[true,"claude-cli",[]]],[true,true]]'),
+           [[r["ok"] for r in r_dd["engines"]], [r_ev["ok"], r_ev["reason"], ev_kept], [list(x) for x in seen_r],
+            [(903, 300) in seen_o, (904, 999) not in seen_r], [y_bad, y_ok], [h_a, h_b],
+            [[r_sh["ok"], r_sh["backend"]], cir_clean, [r_th["ok"], r_th["backend"], det_h]], [sg[1] in qp["stale"], nn_absent]])

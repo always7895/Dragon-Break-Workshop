@@ -148,9 +148,9 @@ class V1112bCounterexamples21(FakeMO2, unittest.TestCase):
         put(self.mp("M/Dup.esp"), _tes4_plugin([group(b"REFR", b"".join(refrs))]))
         self.profile_files(modlist="+M\n", plugins="*Dup.esp\n*dup.esp\n")
         rd = vfs.count_refs(self.mo2, self.ctx.profile_dir)
-        ae((0, (2, 1), (False, "NEW_FORMID_OUT_OF_RANGE"), (True, "ELIGIBLE"), (5, 1)), (
-            c0, (tot_c.get("REFR", 0), tmp_c.get("REFR", 0)), st.eligibility(st.scan_formids(l70, strict=False))[:2],
-            st.eligibility(st.scan_formids(l71, strict=False))[:2], (rd["spec_count"], rd["plugins"])))
+        ae(jl('[0,[2,1],[false,"NEW_FORMID_OUT_OF_RANGE"],[true,"ELIGIBLE"],[5,1]]'), [
+            c0, [tot_c.get("REFR", 0), tmp_c.get("REFR", 0)], list(st.eligibility(st.scan_formids(l70, strict=False))[:2]),
+            list(st.eligibility(st.scan_formids(l71, strict=False))[:2]), [rd["spec_count"], rd["plugins"]]])
 
     def test_ce_cp_1_to_4_merge_items_and_leveled_multiset(self):
         b, l = [("s:1",), ("s:2",)], [("m:99",), ("s:1",), ("s:2",)]
@@ -264,12 +264,12 @@ class V1112bSpeedAndCacheInvariants(FakeMO2, unittest.TestCase):
         log = "\n".join(jl('["SKSE64 runtime: initialize","init complete","dispatch message (8) to plugin listeners","sending message type 8 to plugin 1","dispatch message (1) to plugin listeners","sending message type 1 to plugin 2","dispatched message.","dispatched message."]'))
         at(out_zz.index("zz - Output") < out_zz.index("BaseMod") and not ch.get("warnings") and not ch["rows"]["KeepMe"].get("_keep_file")
            and shared._safe_copy(ptup) is ptup and all(c in tr._TAG_CHARS for c in "<%${[&\\"))
-        ae((2, ["a.txt", "b.txt"], ["KeepMe"], ([], 0), [], 2, 0, "範圍 <area> 呎 <a href='x'>點此</a>", "OTHER", "OTHER", {}, (1, 1), ["NewMod"], (True, "1")), (
+        ae(jl('[2,["a.txt","b.txt"],["KeepMe"],[[],0],[],2,0,"範圍 <area> 呎 <a href=\'x\'>點此</a>","OTHER","OTHER",{},[1,1],["NewMod"],[true,"1"]]'), [
             len(ord_ab), sorted(p.relative_to(sd).as_posix() for p in sd.rglob("*") if p.is_file()), [e["name"] for e in cat.merged(sc, ch)["entries"]],
-            (sk2, len(r2[0]["entries"]) if r2 else 0), modops.provenance_rows(None), v_l, _tlru.cache_info().currsize,
+            [sk2, len(r2[0]["entries"]) if r2 else 0], modops.provenance_rows(None), v_l, _tlru.cache_info().currsize,
             tr._s2twp_output("范围 <area> 呎 <a href='x'>点此</a>"), tr.classify_source("<area>"), tr.classify_source("<a href='x'></a>"),
-            tr._id_exact_entries({123: "測試", "Bad Key": "測試"}), (sf["all_records"], sf["malformed_master_index"]),
-            sort.cht_safe_priority(self.ctx, ["NewMod"], [{"name": "NewMod"}])[0], st._dispatch8(log)))
+            tr._id_exact_entries({123: "測試", "Bad Key": "測試"}), [sf["all_records"], sf["malformed_master_index"]],
+            sort.cht_safe_priority(self.ctx, ["NewMod"], [{"name": "NewMod"}])[0], list(st._dispatch8(log))])
 
 
 class V1112bSeededPropertiesP1ToP19(unittest.TestCase):

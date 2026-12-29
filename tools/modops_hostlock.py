@@ -216,6 +216,7 @@ def resume_llm_servers(*, force=False, starter=None, env=None, max_age_s=21600, 
             pv = {}
             dec = lambda x, a, b: max(0, x - max(0, a - b)) if a is not None and b is not None else x
             gm = lambda: w32.global_memory_mib() or (None, None)
+            upd_pv = lambda xs: pv.update((k, v) for k, v in zip(ks, xs) if v is not None)
             mm = _mm()
             to = timeout or 30
             def _start():
@@ -238,10 +239,11 @@ def resume_llm_servers(*, force=False, starter=None, env=None, max_age_s=21600, 
                     cur = (fv, *gm())
                     pend = [dec(p, pv.get(k), c) for k, p, c in zip(ks, pend, cur)]
                     pd.update(zip(ks, pend))
+                    upd_pv(cur)
                 if skyrim_live(): r = _er(eid, "RESUME_GATED")
                 elif has_p and not (b := _restore_budget_ok(eng, rn, free_vram=fv, pdh_ok=pok, avail_phys=cur[1], avail_pf=cur[2], adapter_luid=luid, pend=pend))[0]: r = _er(eid, b[1])
                 elif geq(eng, "stop_mode", "WEIGHTS_EVICTED"):
-                    if ng(r := _restore_evicted_engine(eng, to), "ok") and gs_o(r, "reason").startswith("RELOAD_FAILED:") and (sr := _start()).get("ok"):
+                    if ng(r := _restore_evicted_engine(eng, to), "ok") and gs_o(r, "reason").startswith("RELOAD_FAILED:") and (sr := _start()).get("ok") and not gfl(sr, "started"):
                         r = _restore_evicted_engine(eng, to) if g("loaded_models") else sr
                 else: r = _start()
                 results.append(r)
@@ -250,7 +252,7 @@ def resume_llm_servers(*, force=False, starter=None, env=None, max_age_s=21600, 
                     if has_p:
                         aft = (global_vram_free_mib(luid)[0], *gm())
                         pd.update(zip(ks, (dec(p + pr, c, a) for p, pr, c, a in zip(pend, (0, 0, 0) if gfl(r, "started") else pre, cur, aft))))
-                        pv.update(zip(ks, aft))
+                        upd_pv(aft)
                 elif gnin(r, "reason", _TERMINAL_RESUME): failed.append(eng)
             if not failed: unlink_ok(marker)
             elif is_dict(rec) and nsym(marker): write_json(marker, {**rec, "engines": failed}, durable=True)
@@ -263,7 +265,7 @@ def _try_create(path, purpose, token):
     mkdirp(path)
     try:
         with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY), "w", encoding="utf-8") as h:
-            json.dump(mku(owner_record(), 'purpose token', purpose, token), h)
+            json.dump({**owner_record(), "purpose": purpose, "token": token}, h)
         return True
     except FileExistsError: return False
 def _boot_time():
@@ -277,11 +279,9 @@ _SecurityAttributes = _st("_SecurityAttributes", "length:D,descriptor:V,inherit:
 def _create_mutex(k32, name):
     sd = wintypes.LPVOID()
     create, free = _apis(k32, "CreateMutexExW:H V S D D,LocalFree:V V")
-    if not _apis(wdll("advapi32"), "ConvertStringSecurityDescriptorToSecurityDescriptorW:B S D PV V")[0](MUTEX_SDDL, 1, _byr(sd), None):
-        raise HostLockError(f"host lock guard: SDDL error {_gle()}")
+    chk(_apis(wdll("advapi32"), "ConvertStringSecurityDescriptorToSecurityDescriptorW:B S D PV V")[0](MUTEX_SDDL, 1, _byr(sd), None), f"host lock guard: SDDL error {_gle()}", HostLockError)
     try:
-        if not (h := create(_byr(_SecurityAttributes(ctypes.sizeof(_SecurityAttributes), sd, False)), name, 0, MUTEX_ACCESS)):
-            raise HostLockError(f"host lock guard: CreateMutexExW error {_gle()}")
+        chk(h := create(_byr(_SecurityAttributes(ctypes.sizeof(_SecurityAttributes), sd, False)), name, 0, MUTEX_ACCESS), f"host lock guard: CreateMutexExW error {_gle()}", HostLockError)
         return h
     finally: free(sd)
 @contextmanager
@@ -370,7 +370,9 @@ def _write_v2_manifest(entries, pids=(), vram_before=None, grace_s=60.0):
     return doc
 def handoff_all_gpu_engines(engines, *, adapter_luid=None, grace_s=60.0, timeout_s=8.0, clock=time.monotonic, sleep=time.sleep):
     lc = _lifecycle_cfg()
-    vram_0 = global_vram_free_mib(adapter_luid)[0]
+    vfree = lambda: global_vram_free_mib(adapter_luid)[0]
+    ct_of = w32.process_create_time_100ns
+    vram_0 = vfree()
     rec = []
     stopped = []
     pp_map = w32._toolhelp_ppid_map() if engines else {}
@@ -400,8 +402,8 @@ def handoff_all_gpu_engines(engines, *, adapter_luid=None, grace_s=60.0, timeout
                 continue
         if not live: continue
         info = w32.process_cmdline_and_times(pid) or {}
-        orig_ct = info.get("create_time_100ns") or tree.get(pid) or w32.process_create_time_100ns(pid)
-        tmap = tree or {pid: orig_ct}
+        orig_ct = info.get("create_time_100ns") or tree.get(pid) or ct_of(pid)
+        tmap = {pid: orig_ct, **tree, pid: orig_ct}
         cwd, aenv = w32.win32_proc_cwd_env(pid, gseq(spec, "env_allowlist"))
         av_r = info.get("argv") or g("argv") or []
         av_of = lambda p: av_r if p == pid else gseq(w32.process_cmdline_and_times(p) or {}, "argv")
@@ -409,22 +411,21 @@ def handoff_all_gpu_engines(engines, *, adapter_luid=None, grace_s=60.0, timeout
         pre_av = {tp: av_of(tp) for tp in tmap}
         ok_run = lambda tp, ta: _is_allowed_runner(ta[0] if ta else pp_map.get(tp, (0, ""))[1] or g("exe", ""), ta, lc)
         ok_tmap = {tp: tct for tp, tct in tmap.items() if ok_run(tp, pre_av[tp])}
-        if pid in ok_tmap and (_call_spec(url, gmap(spec, "shutdown_spec"), None, 3, True) or w32.send_tree_wm_close(ok_tmap) or w32.send_ctrl_break(pid)) and not _wait(lambda: w32.process_create_time_100ns(pid) != orig_ct, timeout_s, 0.25, clock, sleep):
+        if pid in ok_tmap and (_call_spec(url, gmap(spec, "shutdown_spec"), None, 3, True) or w32.send_tree_wm_close(ok_tmap) or w32.send_ctrl_break(pid)) and not _wait(lambda: ct_of(pid) != orig_ct, timeout_s, 0.25, clock, sleep):
             w32.send_ctrl_break(pid)
-        for tp, tct in reversed({pid: orig_ct, **(w32.process_tree_pids(pid) or tmap)}.items()):
-            ta = pre_av.get(tp) or av_of(tp)
-            if not ok_run(tp, ta):
-                if not ta and w32.probe_terminate_access(tp, tct) == "ACCESS_DENIED": _rb("ELEVATED_LLM_VRAM_LOCKED", True)
-                continue
-            if (rc := w32.terminate_and_wait(tp, tct, 10000)) == "ACCESS_DENIED": _rb("ELEVATED_LLM_VRAM_LOCKED", True)
-            if rc in ("TERMINATED", "GONE"): stopped.append(tp)
-        if (cur_ct := w32.process_create_time_100ns(pid)) is not None and orig_ct in (None, cur_ct): _rb("VRAM_HANDOFF_INCOMPLETE")
+        kmap = {pid: orig_ct, **lt, **tmap} if orig_ct is not None and (lt := w32.process_tree_pids(pid)) and (lt.get(pid) or ct_of(pid)) == orig_ct else tmap
+        for tp, tct in reversed(kmap.items()):
+            if not ok_run(tp, ta := pre_av.get(tp) or av_of(tp)):
+                rc = w32.probe_terminate_access(tp, tct) if not ta else ""
+            elif (rc := w32.terminate_and_wait(tp, tct, 10000)) in ("TERMINATED", "GONE"): stopped.append(tp)
+            if rc == "ACCESS_DENIED": _rb("ELEVATED_LLM_VRAM_LOCKED", True)
+        if (cur_ct := ct_of(pid)) is not None and orig_ct in (None, cur_ct): _rb("VRAM_HANDOFF_INCOMPLETE")
         rec.append(mku(row, "kind stop_mode exe_path raw_cmdline argv captured_cwd allowlisted_env launcher_bat",
                        "bat" if bat else "cmdline", "PROCESS_STOPPED", av_r[0] if av_r else g("exe", ""),
                        info.get("cmdline") or g("raw_cmdline", ""), av_r, cwd or g("captured_cwd"), aenv or gmap(eng, "allowlisted_env"), bat))
         save()
     if rec and vram_0 is not None and (need := sum_p(rec, "pre_vram_mib")) > 0 and not _wait(
-            lambda: (c := global_vram_free_mib(adapter_luid)[0]) is None or c >= vram_0 + max(1, need // 2), timeout_s, 0.25, clock, sleep): _rb("VRAM_HANDOFF_INCOMPLETE")
+            lambda: (c := vfree()) is None or c >= vram_0 + max(1, need // 2), timeout_s, 0.25, clock, sleep): _rb("VRAM_HANDOFF_INCOMPLETE")
     return mk("ok engines stopped_pids", True, rec, stopped)
 _REAL = (terminate_tree, run_hidden, subprocess.run)
 def _under_test(): return "unittest" in sys.modules and (terminate_tree, run_hidden, subprocess.run) == _REAL  # a test that replaces none of them never stops a real program
@@ -440,7 +441,7 @@ def _engine_records(listing, stopped, cmdlines):
         else:
             seen = set()
             for _, p in pairs:
-                if p in cmdlines and (parsed := _parse_safe_cmdline(cmdlines[p], stem)) and (key := (stem, parsed[1], vt(parsed, 0))) not in seen:
+                if p in cmdlines and (parsed := _parse_safe_cmdline(cmdlines[p], stem)) and (key := (parsed[1], vt(parsed, 0))) not in seen:
                     seen.add(key)
                     ap_d(out, 'id kind exe pids argv port', stem, "cmdline", exe0, [p], *parsed)
     return out
@@ -457,7 +458,7 @@ def stop_llm_servers(*, spare_refusing=False):
         remaining = llm_pids_from_tasklist(_tasklist_csv())
     else: remaining = pids
     if spare_refusing:
-        keep |= {*remaining} - ({p for e in _engine_records(listing, remaining, cmds) for p in e["pids"]} | {*_basalt_pids(listing)})
+        keep |= set(remaining) - ({p for e in _engine_records(listing, remaining, cmds) for p in e["pids"]} | set(_basalt_pids(listing)))
     for pid in excl(remaining, keep): terminate_tree(pid, timeout=30)
     if engines := _engine_records(listing, stopped := excl(pids, keep), cmds):
         _write_v2_manifest(engines, excl(_basalt_pids(listing), keep) or stopped, vram_0)
@@ -476,18 +477,14 @@ def launch_floor(ram=None, vram=None):  # what must be free: 64/24 GB, or the sh
 def hold(processes, disk, growing=False):
     import modops_hardware as hw, modops_stability as st
     pids = lambda exe: [pid for pid, (_, name) in processes.items() if cfeq(name, exe)]
-    if pids("skyrimse.exe"): return _QT102
-    if pids("modorganizer.exe"): return _QT103
-    if (cur_s := hw.session_of(_getpid())) is not None and any(hw.session_of(p) == cur_s for p in pids("logonui.exe")): return _QT104
-    if hw.on_battery(): return _QT105
-    if (last := st._last_input_tick()) is not None and (st._tick_ms() - last) % 4294967296 < IDLE_S * 1000 or hw.gamepad_used(): return _QT106
-    if hw.screen_taken(): return _QT107
-    if _live_lock(): return _QT108
-    if growing: return _QT109
-    if (free := shutil.disk_usage(disk).free) < MIN_FREE: return "DISK_SHORT", free >> 30
-    if free_vram_mib() >= launch_floor()[1]: return _QT110
-    servers = {pid for pid, (_, name) in processes.items() if vin(name.casefold().rsplit(".", 1), 0, LLM_NAMES)}
-    return _QT110 if servers - _cpu_only_llm_pids(servers) else _QT111
+    return (_QT102 if pids("skyrimse.exe") else _QT103 if pids("modorganizer.exe")
+            else _QT104 if (cur_s := hw.session_of(_getpid())) is not None and any(hw.session_of(p) == cur_s for p in pids("logonui.exe"))
+            else _QT105 if hw.on_battery()
+            else _QT106 if (last := st._last_input_tick()) is not None and (st._tick_ms() - last) % 4294967296 < IDLE_S * 1000 or hw.gamepad_used()
+            else _QT107 if hw.screen_taken() else _QT108 if _live_lock() else _QT109 if growing
+            else ("DISK_SHORT", free >> 30) if (free := shutil.disk_usage(disk).free) < MIN_FREE
+            else _QT110 if free_vram_mib() >= launch_floor()[1] or (servers := {pid for pid, (_, name) in processes.items() if vin(name.casefold().rsplit(".", 1), 0, LLM_NAMES)}) - _cpu_only_llm_pids(servers)
+            else _QT111)
 def _stop_studio_service(service, action="stop"):
     if _under_test(): return
     st = read_json_or(Path(env("MODOPS_LOCAL_SETTINGS") or REPO_ROOT / 'config/local-settings.json')) or {}
@@ -539,7 +536,7 @@ def guard_play(poll=15):
             stop_llm_servers(spare_refusing=True)
             with suppress(ModelGuardError, OSError, ValueError): handoff_gpu_to_skyrim(11434)
             busy = (stop_comfy() or "").startswith("comfy stop exit")
-            kept = {*llm_pids_from_tasklist(listing := _tasklist_csv())}
+            kept = set(llm_pids_from_tasklist(listing := _tasklist_csv()))
             kept -= _cpu_only_llm_pids(kept)
             write_json(lock_path().with_name("gpu-kept.json"), {"at": time.time(), "names": sorted({nm for nm, p in _csv_rows(listing) if p in kept})})
         time.sleep(poll)

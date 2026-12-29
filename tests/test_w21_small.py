@@ -1,6 +1,6 @@
 import json, struct, sys, tempfile, unittest
 from pathlib import Path
-from fixture import put, pn, po, rbytes, rjson, md, ae, af, at  # noqa: E402
+from fixture import put, pn, po, rbytes, rjson, md, ae, af, ain, at  # noqa: E402
 import modops_loggates as lg, modops_ngio as ngio
 
 WARN, FIRST, jl = "WARN : FNIS Parser > Scan FNIS Animations > SkyParkour in defaultmale > FAILED", "WARN : FNIS Parser > ProcessFNISAnimationsCreature > _1stperson/SkyParkour in firstperson > FAILED", json.loads
@@ -40,9 +40,9 @@ class Small(unittest.TestCase):
             ((carried, res["ui_qa"]["status"], res["combat_qa"]["status"]), night(**{menu: "UNVERIFIED"})[1],),
         )  # a failure takes the proof away
         night()
-        res = {"ui_qa": {"checks": [{"name": menu, "status": "UNVERIFIED"}], "phase": "all", "status": "DEFERRED"}, "combat_qa": {"groups": [{"name": "light_attack", "status": "UNVERIFIED", "reason": "DUMMY_HOLD"}]}}
+        res = {"ui_qa": {"checks": [{"name": menu, "status": "UNVERIFIED"}], "phase": "all", "status": "DEFERRED"}, "combat_qa": jl('{"groups":[{"name":"light_attack","status":"UNVERIFIED","reason":"DUMMY_HOLD"}]}')}
         cq.add_up(res["combat_qa"])
-        self.assertIn("LIGHT_ATTACK_DUMMY_HOLD", cq.world_gate(res))
+        ain("LIGHT_ATTACK_DUMMY_HOLD", cq.world_gate(res))
         ae((["combat_qa.light_attack"], "PASS", "DEFERRED"), (wq.carry_proofs(self.root, "list", res, "combat_qa."), res["combat_qa"]["status"],
             res["ui_qa"]["status"]))  # pictures still wait for their judge
         self.assertNotIn("COMBAT_QA", cq.world_gate(res))
@@ -63,8 +63,8 @@ class Small(unittest.TestCase):
                 return {"status": "PASS"}
         jobs = {"book": Job("book", 70), "map": Job("map", 55), "never": Job("never", 1e9), "done": {"status": "PASS"}}
         out = wq.settle_vision_jobs(jobs, 1000, clock=lambda: clock[0], cap_s=50)
-        ae(((list(jobs), ['PASS', 'PASS', 'UNVERIFIED', 'PASS']),
-            (['book', 'map', 'never', 'book', 'never'], 'JUDGE_TimeoutError:never', [False, False, True])),
+        ae(((list(jobs), "PASS PASS UNVERIFIED PASS".split()),
+            ("book map never book never".split(), 'JUDGE_TimeoutError:never', [False, False, True])),
             ((list(out), [v['status'] for v in out.values()]), (asked, out['never']['reason'], [j.cancelled for j in list(jobs.values())[:3]])))
         clock[0] = 990.0
         ae("JUDGE_NATIVE_SESSION_DEADLINE:x", wq.settle_vision_jobs({"x": Job("x", 2000)}, 1000, clock=lambda: clock[0], cap_s=50)["x"]["reason"])
@@ -241,12 +241,12 @@ class Small(unittest.TestCase):
                   po(st, "wapi")):
                 return st._foreground_skyrim(42, user32=u32, allow_alt=True), u32.keybd_event.call_count
         ae(((((True, None), 0), ((True, None), 2)), ((False, 'foreground/input changed; refusing Alt fallback'), 0)),
-            ((run_case([200, 200, 200, 200, 100]), run_case([200, 200, 200, None, None, None])), run_case([200, 200, 200, 300, 300, 300])))
+            ((run_case(jl('[200,200,200,200,100]')), run_case(jl('[200,200,200,null,null,null]'))), run_case(jl('[200,200,200,300,300,300]'))))
 
     def test_merge_ui_results_replaces_retried_check_row(self):
         import modops_uiqa as uiqa
-        a = {"status": "UNVERIFIED", "phase": "menus", "checks": [{"name": "crafting", "status": "FAIL"}, {"name": "inventory", "status": "PASS"}]}
-        b = {"status": "PASS", "phase": "mcm", "checks": [{"name": "crafting", "status": "PASS"}, {"name": "mcm_page", "status": "PASS"}]}
+        a = jl('{"status":"UNVERIFIED","phase":"menus","checks":[{"name":"crafting","status":"FAIL"},{"name":"inventory","status":"PASS"}]}')
+        b = jl('{"status":"PASS","phase":"mcm","checks":[{"name":"crafting","status":"PASS"},{"name":"mcm_page","status":"PASS"}]}')
         merged = uiqa.merge_ui_results(a, b)
         ae([("inventory", "PASS"), ("crafting", "PASS"), ("mcm_page", "PASS")], [(c["name"], c["status"]) for c in merged["checks"]])
 
@@ -278,8 +278,8 @@ class Small(unittest.TestCase):
             ae([], tour.attribute({"facts": {"cell_winner": "ModOps - CHT Fill - Lux.esp"}, "suspects": []}, "bad_light", inst, {"cell": None}))
             empty = put(root / "empty.dmp", b"") or (root / "empty.dmp")
             with self.assertRaises(ad.DumpError): ad.read_minidump(empty)
-            hi = ["Tomato's PBR Forts and Dungeons", "Static Mesh Improvement Mod - SMIM PBR 2.1", "Vanilla PBR AIO 1.33.1"]
+            hi = jl('["Tomato\'s PBR Forts and Dungeons","Static Mesh Improvement Mod - SMIM PBR 2.1","Vanilla PBR AIO 1.33.1"]')
             for m in hi: md(ctx.mo2 / "mods" / m)
-            places = {"Tomato's PBR Forts and Dungeons": (9, ""), "Static Mesh Improvement Mod - SMIM PBR 2.1": (3, ""), "Vanilla PBR AIO 1.33.1": (3, "")}
+            places = {k: tuple(v) for k, v in jl('{"Tomato\'s PBR Forts and Dungeons":[9,""],"Static Mesh Improvement Mod - SMIM PBR 2.1":[3,""],"Vanilla PBR AIO 1.33.1":[3,""]}').items()}
             grouped = [m for _, ms_ in ms.group_mods(ctx.mo2 / "mods", hi, set(), places) for m in ms_]
             self.assertLess(grouped.index("Vanilla PBR AIO 1.33.1"), grouped.index("Tomato's PBR Forts and Dungeons"))

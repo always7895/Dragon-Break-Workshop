@@ -5,19 +5,14 @@ from unittest import mock
 from fixture import FakeLod, FakeMO2, fake_xedit, put, pm, pn, po, rbytes, rjson, rtxt, md, wjson, ae, af, ain, at  # noqa: E402
 import modops, modops_autogen as ag, modops_fastpath as fp, modops_gui_run as gr, modops_rules as rules, modops_stability as st  # noqa: E402
 
+from json import loads as jl
 GAME = {"final_scan", "new_game"}  # every script and menu
 RECORD = GAME | {"loot", "conflict_patch", "cht_fill"}  # every plugin record
-GROUPS = {  # record group -> the generators that read it (A17 impact matrix)
-    "WRLD": {"dyndolod", "grass", "xlodgen"}, "STAT": {"pgpatcher", "texgen", "dyndolod", "grass"}, "GRAS": {"pgpatcher", "texgen", "dyndolod", "grass"}, "LTEX": {"dyndolod", "grass", "xlodgen"},
-    "WEAP": {"pgpatcher"}, "PERK": set(), "SPEL": set(), "QUST": set(), "NPC_": {"easynpc", "face_forward"}, "MATO": {"dyndolod", "pgpatcher"}, "CLFM": {"easynpc"}}
+GROUPS = {k: set(v) for k, v in jl('{"WRLD":["dyndolod","grass","xlodgen"],"STAT":["pgpatcher","texgen","dyndolod","grass"],"GRAS":["pgpatcher","texgen","dyndolod","grass"],"LTEX":["dyndolod","grass","xlodgen"],"WEAP":["pgpatcher"],"PERK":[],"SPEL":[],"QUST":[],"NPC_":["easynpc","face_forward"],"MATO":["dyndolod","pgpatcher"],"CLFM":["easynpc"]}').items()}
 FACE = "meshes/actors/character/facegendata/facegeom/n.esp/0{}.nif"
-FILES = {  # path -> what must start when the winning file changes; everything else must stay
-    "textures/armor/{}.dds": {"pgpatcher"}, "textures/landscape/{}.dds": {"pgpatcher", "texgen", "xlodgen"}, "meshes/armor/{}.nif": {"pgpatcher"}, "meshes/architecture/{}.nif": {"pgpatcher", "grass"},
-    "scripts/{}.pex": GAME | {"cht_fill"}, "skse/plugins/{}.dll": {"new_game", "loot"}, "meshes/actors/character/animations/{}/b.hkx": {"pandora", "new_game"},
-    "meshes/actors/character/animations/openanimationreplacer/{}/b.hkx": set(), "calientetools/bodyslide/slidersets/{}.osp": {"bodyslide"}, FACE: {"easynpc", "pgpatcher", "face_forward"},
-    "interface/{}.swf": GAME, "interface/translations/{}_chinese.txt": {"final_scan", "cht_fill"}, "mcm/settings/{}.ini": set(), "meshes/lod/{}_lod_0.nif": {"pgpatcher", "dyndolod", "grass"},
-    "seasons/{}_win.ini": {"grass", "dyndolod"}, "sound/fx/{}.wav": set(), "nemesis_engine/mod/{}/info.ini": {"pandora", "new_game"}}
-OWN = {"textures/armor/{}.dds": "PGPatcher Output", "meshes/armor/{}.nif": "PGPatcher Output", "textures/landscape/{}.dds": "TexGen Output - E114"}
+FILES = {**{k: set(v) for k, v in jl('{"textures/armor/{}.dds":["pgpatcher"],"textures/landscape/{}.dds":["pgpatcher","texgen","xlodgen"],"meshes/armor/{}.nif":["pgpatcher"],"meshes/architecture/{}.nif":["pgpatcher","grass"],"skse/plugins/{}.dll":["new_game","loot"],"meshes/actors/character/animations/{}/b.hkx":["pandora","new_game"],"meshes/actors/character/animations/openanimationreplacer/{}/b.hkx":[],"calientetools/bodyslide/slidersets/{}.osp":["bodyslide"],"interface/translations/{}_chinese.txt":["final_scan","cht_fill"],"mcm/settings/{}.ini":[],"meshes/lod/{}_lod_0.nif":["pgpatcher","dyndolod","grass"],"seasons/{}_win.ini":["grass","dyndolod"],"sound/fx/{}.wav":[],"nemesis_engine/mod/{}/info.ini":["pandora","new_game"]}').items()},
+         "scripts/{}.pex": GAME | {"cht_fill"}, FACE: {"easynpc", "pgpatcher", "face_forward"}, "interface/{}.swf": GAME}
+OWN = jl('{"textures/armor/{}.dds":"PGPatcher Output","meshes/armor/{}.nif":"PGPatcher Output","textures/landscape/{}.dds":"TexGen Output - E114"}')
 TOOLS = [t for t in rules.RULES if t != "cht_priority"]
 
 def plugin(groups, flags=0, masters=()):
@@ -210,14 +205,14 @@ class Generators(FakeLod, unittest.TestCase):
 class Settings(FakeMO2, unittest.TestCase):
     def test_frame_generation_c1_and_grass_distance_follow_the_facts(self):  # A11 #3 #6
         plugins = self.mp('CS/SKSE/Plugins')
-        for n in ("EngineFixes.toml", "SSEDisplayTweaks.ini", "TheosRenderPipeline.ini", "CommunityShaders.dll", "TheosRenderPipeline.dll"): put(plugins / n, "[Main]\nx=1\n")
+        for n in "EngineFixes.toml SSEDisplayTweaks.ini TheosRenderPipeline.ini CommunityShaders.dll TheosRenderPipeline.dll".split(): put(plugins / n, "[Main]\nx=1\n")
         put(self.pf("modlist.txt"), "+CS\n"), put(self.pf("plugins.txt"), "")
-        hw = {"width": 3840, "height": 2160, "refresh_hz": 240, "vrr": None, "gpu": "NVIDIA GeForce RTX 5090"}
+        hw = jl('{"width":3840,"height":2160,"refresh_hz":240,"vrr":null,"gpu":"NVIDIA GeForce RTX 5090"}')
         tune = lambda preset: st.tune(self.ctx, dry_run=True, hardware=hw, preset=preset)
-        for preset, on, want in (({"cs": {"Upscaling": {"frameGenerationMode": 0}}}, True, "true"), ({"trp_fg": False, "cs": {"Upscaling": {"frameGenerationMode": 0}}}, False, "false")):
+        for preset, on, want in jl('[[{"cs":{"Upscaling":{"frameGenerationMode":0}}},true,"true"],[{"trp_fg":false,"cs":{"Upscaling":{"frameGenerationMode":0}}},false,"false"]]'):
             got = {(r["section"], r["key"]): r["new"] for f in tune(preset)["files"] for r in f["settings"]}
             ae((on, want), (tune(preset)["frame_generation"], got[("FrameGeneration", "Enabled")]))
-            af({k for _, k in got} & {"iShadowMapResolutionPrimary", "iMaxAnisotropy", "bUseCombinedObjects", "fInteriorShadowDistance", "EnabledCreator"})
+            af({k for _, k in got} & set("iShadowMapResolutionPrimary iMaxAnisotropy bUseCombinedObjects fInteriorShadowDistance EnabledCreator".split()))
         ultra = next(p for p in rjson(modops.ROOT / "config/c1-presets.json")["presets"] if p["name"] == "ultra")
         c1 = wjson(self.pf("modops-c1.json"), {"status": "PASS", "winner": {"preset": ultra}})
         os.utime(c1, (c1.stat().st_mtime + 60,) * 2)

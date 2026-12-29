@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+from json import loads as jl
 from fixture import FakeCuration, github_release, put, tier_batch, pm, pn, po, rbytes, rjson, rtxt, wjson, ae, af, at
 import modops
 import modops_hardware as hw
@@ -97,8 +98,8 @@ class AutoHdr(unittest.TestCase):
             with self.subTest(write=args), self.assertRaises(ValueError):
                 hw._reg_write(*args)
         fake = m5b.FakeOS()
-        for bad in ({"value": r"C:\Evil\other.exe"}, {"hive": "HKLM"}, {"previous": 5}):
-            step = {"name": "auto_hdr", "kind": "reg", "hive": "HKCU", "key": hw.AUTOHDR_KEY, "value": EXE, "previous": "AutoHDREnable=1;", **bad}
+        for bad in jl('[{"value":"C:\\\\Evil\\\\other.exe"},{"hive":"HKLM"},{"previous":5}]'):
+            step = {**jl('{"name":"auto_hdr","kind":"reg","hive":"HKCU","previous":"AutoHDREnable=1;"}'), "key": hw.AUTOHDR_KEY, "value": EXE, **bad}
             (snap := self.tmp / "crafted.json").write_text(json.dumps({"schema": "modops.os-optimize-backup.v1", "steps": [step]}), "utf-8")
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 hw.restore_os_optimization(snap, runner=fake.run, reg_writer=fake.write)
@@ -181,15 +182,14 @@ class MultiWave(FakeCuration, unittest.TestCase):
         bad_args = SimpleNamespace(size=None, plan_ceiling=False, curate_to=2500, curate=True, promote=False, execute=False, apply=False, include_4k=False, no_discover=False, max_calls_per_wave=120, click_output=None, cache=None, no_global=False, global_sources=None, json=False, output=None, evidence=None)
         with po(modops, "Context", self.ctx), self.assertRaises(modops.ModopsError):
             modops.run_tier_expand_command(bad_args)
-        for bad_kw in ({"curate": False, "size": 2000}, {"curate": False, "output": "x.json"}, {"curate": False, "evidence": "e.json"}, {"curate_to": None, "curate": True, "no_discover": True}, {"curate_to": None, "curate": True, "include_4k": True}):
+        for bad_kw in jl('[{"curate":false,"size":2000},{"curate":false,"output":"x.json"},{"curate":false,"evidence":"e.json"},{"curate_to":null,"curate":true,"no_discover":true},{"curate_to":null,"curate":true,"include_4k":true}]'):
             with po(modops, "Context", self.ctx), self.assertRaises(modops.ModopsError):
                 modops.run_tier_expand_command(SimpleNamespace(**{**vars(bad_args), **bad_kw}))
         ok_args = SimpleNamespace(**{**vars(bad_args), "curate": False, "cache": str(self.base / "cdir")})
         captured = {}
         def stub_to(ctx, target, **kw):
             captured.update(kw)
-            return {"waves": [{"tier": 2500}], "total_curated": 1, "global_auto_direct": 7, "total_auto_direct": 9,
-                    "click_page": {"path": None, "count": 0}, "all_grow_ok": False}
+            return jl('{"waves":[{"tier":2500}],"total_curated":1,"global_auto_direct":7,"total_auto_direct":9,"click_page":{"path":null,"count":0},"all_grow_ok":false}')
         with po(modops, "Context", self.ctx), pn(src, "curate_to_tier", stub_to):
             rc = modops.run_tier_expand_command(ok_args)
         ae((1, str(self.base / "cdir")), (rc, captured["cache_dir"]))

@@ -64,7 +64,7 @@ class RegistrySecurity(unittest.TestCase):
             with self.subTest(name), self.assertRaises(ValueError): merge(**reg)
         with self.assertRaises(ValueError): build.topo_order({"a": (("b",), ()), "b": (("a",), ())})
     def test_supersedes_is_modid_only(self):
-        for bad in (["Nemesis"], ["3038"], [True], [0], [-1], 3038): self.rejects(entry(supersedes=bad))
+        for bad in jl('[["Nemesis"],["3038"],[true],[0],[-1],3038]'): self.rejects(entry(supersedes=bad))
         group = next(g for g in reqs._KNOWN_ALTERNATIVES if 60033 in g["modids"])
         name = "Nemesis Creature Behaviour Compatibility"
         ae([3038, 60033], group["modids"])
@@ -80,7 +80,7 @@ class ZeroToPlay(FakeMO2, unittest.TestCase):
         ae("10.0.16", pin["version"])
         self.assertRegex(pin["sha256"], r"\A[0-9a-f]{64}\Z")
         at(pin["url"].startswith("https://builds.dotnet.microsoft.com/") and pin["url"].endswith(pin["filename"]) and "10.0.16" in pin["filename"])
-        for ver, ok in (("10.0.16", True), ("8.0.1", False), ("11.0.0", False), ("10.0.0-rc.1", False), ("100.0.1", False)):
+        for ver, ok in jl('[["10.0.16",true],["8.0.1",false],["11.0.0",false],["10.0.0-rc.1",false],["100.0.1",false]]'):
             root = self.base / ver
             (root / 'shared/Microsoft.NETCore.App' / ver).mkdir(parents=True), (root / "dotnet.exe").write_bytes(b"x")
             run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, f"Microsoft.NETCore.App {ver} [{root}\\shared\\Microsoft.NETCore.App]\n"))
@@ -99,7 +99,7 @@ class ZeroToPlay(FakeMO2, unittest.TestCase):
                 ae(tuple(want), (r["policy"]["vrr"], r["framerate_limit"]))
     def test_hardware_report_names_driver_and_official_page(self):
         modops.write_json(self.ctx.catalogue, {"scale": _hw.SCALE})
-        for vid, dev, host in ((0x10DE, 0x2B85, "www.nvidia.com"), (0x1002, 0x744C, "www.amd.com"), (0x8086, 0xE20B, "www.intel.com")):
+        for vid, dev, host in jl('[[4318,11141,"www.nvidia.com"],[4098,29772,"www.amd.com"],[32902,57867,"www.intel.com"]]'):
             backend = _hw.FakeBackend([{**_hw.adapter(vid, dev, 16, "GPU"), "driver_version": "32.0.15.1"}], {"width": 1920, "height": 1080, "refresh_hz": 60})
             driver = hw.build_hardware_report(self.ctx, backend=backend, write=False)["driver"]
             ae(("32.0.15.1", True), (driver["version"], driver["url"].startswith(f"https://{host}/")), host)
@@ -107,7 +107,7 @@ class ZeroToPlay(FakeMO2, unittest.TestCase):
         rows = lambda raw: te.tool_registry_status(self.ctx) if put(self.mo2 / "modops/tool-updates.json", raw) else None
         for raw in (b"[]", b'{"updates":[null,5]}', b'{"updates":"bad"}', b"null", b"\xff\x00{bad"):
             with self.subTest(raw=raw): ae((16, set()), (len(got := rows(raw)), {r["available"] for r in got} - {None}))
-        for repo, want in (("nexus/30379", {"skse": "9"}), (30379, {"skse": "9"}), ("nexus/3037", {}), ("nexus/303790", {})):
+        for repo, want in jl('[["nexus/30379",{"skse":"9"}],[30379,{"skse":"9"}],["nexus/3037",{}],["nexus/303790",{}]]'):
             with self.subTest(repo=repo): ae(want, {r["id"]: r["available"] for r in rows(json.dumps({"updates": [{"name": "x", "repo": repo,
                 "available": "9"}]}).encode()) if r["available"]})
     def test_r6_fomod_none_may_lack_its_folder_but_a_real_option_may_not(self):
@@ -124,7 +124,7 @@ class ZeroToPlay(FakeMO2, unittest.TestCase):
         with self.assertRaisesRegex(modops.ModopsError, "missing or linked payload 02 B"): install("B")
 class QaResilience(FakeMO2, unittest.TestCase):
     def test_whereabouts_warning_needs_the_enabled_dll(self):
-        for mark, dll, warn in (("+", "WHEREABOUTS.DLL", True), ("-", "Whereabouts.dll", False), ("+", "WhereaboutsLite.dll", False), ("+", "whereabouts.dll.disabled", False)):
+        for mark, dll, warn in jl('[["+","WHEREABOUTS.DLL",true],["-","Whereabouts.dll",false],["+","WhereaboutsLite.dll",false],["+","whereabouts.dll.disabled",false]]'):
             mod = f"W{mark}{dll}"
             put(self.mp(mod) / "SKSE/Plugins" / dll, b"MZ"), self.profile_files(modlist=f"{mark}{mod}\n")
             with self.subTest(mark=mark, dll=dll): self.assertIs(warn, "KNOWN_CTD_DLL_WHEREABOUTS" in audit.holistic_qa(self.ctx)["dimensions"]["patches"].get("warnings", ()))

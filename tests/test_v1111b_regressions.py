@@ -49,14 +49,14 @@ class TuneTrpHardwareV1111bTests(unittest.TestCase):
         put(t3c.ctx.profile_dir / "modops-c1.json", "[]")
         t4, h4 = self._case(gpu="AMD Radeon RX 7900 XTX", trp_ini="[FrameGeneration]\nEnabled=true\n", trp_user="[FrameGeneration]\nEnabled=true\n")
         st.tune(t4.ctx, dry_run=False, hardware=h4)
-        ae((True, 0, True, False, None, True, False, True, False, True, True), (
+        ae(jl('[true,0,true,false,null,true,false,true,false,true,true]'), [
             res["frame_generation"], rjson(t.cs)["Upscaling"]["frameGenerationMode"],
             "Enabled = true" in rtxt(t.mo2 / ps / inis[0]), bool(re.search(r"(?m)^Enabled\s*=", rtxt(t.mo2 / ps / inis[1]))),
             re.search(r"(?m)^Enabled\s*=", u_rat), st.tune(tr_.ctx, dry_run=False, hardware=dict(hr, refresh_hz=240), preset=c1)["frame_generation"],
             r3["frame_generation"], "Enabled = false" in rtxt(t3.mo2 / ps / inis[1]),
             st.tune(t3b.ctx, dry_run=True, hardware=h3b)["frame_generation"],
             st.tune(t3c.ctx, dry_run=True, hardware=h3c)["frame_generation"],
-            all("Enabled = false" in rtxt(t4.mo2 / ps / fn) for fn in inis)))
+            all("Enabled = false" in rtxt(t4.mo2 / ps / fn) for fn in inis)])
         for tc in (t2, t2u): at(re.search(r"(?m)^Enabled\s*=\s*true\b", rtxt(tc.mo2 / ps / inis[1])))
 
     def test_non_rtx_cs_v1_v2_hdr_dof_fov_trp_stub_vrr_and_hw_helpers(self):
@@ -70,7 +70,7 @@ class TuneTrpHardwareV1111bTests(unittest.TestCase):
         t, h = self._case(gpu="AMD Radeon RX 7900 XTX", hz=144, trp=False, vrr=False,
                           display={"hdr_active": True, "peak_nits": 800.0, "sdr_white_nits": 240.0},
                           cs_extra={"Upscaling": {"upscaleMethod": 3, "presetDLSS": 4}})
-        ov = {"ini": {"SkyrimPrefs.ini": {"Imagespace": {"bDoDepthOfField": "1"}}, "Skyrim.ini": {"Display": {"fDefaultWorldFOV": "80"}}}}
+        ov = jl('{"ini":{"SkyrimPrefs.ini":{"Imagespace":{"bDoDepthOfField":"1"}},"Skyrim.ini":{"Display":{"fDefaultWorldFOV":"80"}}}}')
         with pm("modops_hardware.read_autohdr", False):
             res = st.tune(t.ctx, dry_run=False, hardware=dict(h, width=3440, height=1440), preset=ov)
             pws = [(st.tune(tc.ctx, dry_run=False, hardware=hc), rjson(tc.cs)["HDR Display"]["hdrPaperWhite"])[1]
@@ -125,14 +125,14 @@ class Embers4KAndWave6V1111bTests(FakeMO2, unittest.TestCase):
         with pm("modops.tool_engine.tool_registry_status", []):
             got = {r["name"]: r["fileid"] for r in modops.detect_updates(self.ctx, [ent, ent_v], nexus_lookup=lambda m: ft if m == 37086 else [fu, f2])}
         np = lambda pairs: {fid: [] for _, fid in pairs}
-        ae((([1001], [1001], [1003], [], [], [], [], [1002], [1003, 1002]), {"Embers XD": 1001, "Embers V": 1002}, ([1001], [1003], [], [])), (
-            tuple([f["fileId"] for f in nxapi.newer_files(*a, texture_tier=t)] for a, t in (
+        ae(jl('[[[1001],[1001],[1003],[],[],[],[],[1002],[1003,1002]],{"Embers XD":1001,"Embers V":1002},[[1001],[1003],[],[]]]'), [
+            [[f["fileId"] for f in nxapi.newer_files(*a, texture_tier=t)] for a, t in (
                 ((ef, [fu, f2], "3.0.0", 900), "4K"), ((e2, [fu, f2], "3.1.1", 1002), "4K"), ((e2, [fu, f2, f4], "3.1.1", 1002), "4K"),
                 ((e2, [fu, f2], "3.1.1", 1002), "2K"), ((e2, [dict(fu), dict(f2, sizeInBytes=0)], "3.1.1", 1002), "4K"),
                 ((e2, [dict(fu, version=""), f2], "3.1.1", 1002), "4K"), ((e2, [dict(fu, date=100), f2], "3.1.1", 1002), "4K"),
-                ((ef, ft, "3.0.0", 900), "2K"), ((ef, ft, "3.0.0", 900), None))),
-            got, tuple([r["fileid"] for r in size.repick([e2], {37085: fs}, np, t)] for fs, t in (
-                ([fu, f2], "4K"), ([dict(fu, date=3_000_000), f2, f4], "4K"), ([dict(fu, sizeInBytes=110_000_000), f2], "4K"), ([fu, f2], "2K")))))
+                ((ef, ft, "3.0.0", 900), "2K"), ((ef, ft, "3.0.0", 900), None))],
+            got, [[r["fileid"] for r in size.repick([e2], {37085: fs}, np, t)] for fs, t in (
+                ([fu, f2], "4K"), ([dict(fu, date=3_000_000), f2, f4], "4K"), ([dict(fu, sizeInBytes=110_000_000), f2], "4K"), ([fu, f2], "2K"))]])
 
     def test_wave6_gates_r1_fixes_and_curate_batch_forwarding(self):
         ex = [{"name": n, "enabled": True} for n in ("Nordic UI", "TrueHUD", "EasyNPC Output", "BFCO - Attack Behavior Framework", "Charmers of the Reach (COtR)")]
@@ -152,13 +152,13 @@ class Embers4KAndWave6V1111bTests(FakeMO2, unittest.TestCase):
                 files_fn=lambda m: [_D("fileId name version category sizeInBytes description", 7001, "Sneaky Font Mod", "1.0", "MAIN", 1024, "d" * 600)],
                 contents_fn=lambda m, f: [{"modId": m, "filePath": "interface/fontconfig.txt"}])
         saved = rjson(cache)["mods"]["90001"]
-        ae((("BLOCKED_MOD", "FOREIGN_TRANSLATION", "VR_ONLY", "VR_ONLY", "VR_ONLY", "FONT_FILE", "STANDALONE_FACEGEOM", "UI_CONFLICT", "CHEAT_BAT_FILE", "FONT_FILE", "OBSOLETE_OR_EXCLUDED"),
+        ae((jl('["BLOCKED_MOD","FOREIGN_TRANSLATION","VR_ONLY","VR_ONLY","VR_ONLY","FONT_FILE","STANDALONE_FACEGEOM","UI_CONFLICT","CHEAT_BAT_FILE","FONT_FILE","OBSOLETE_OR_EXCLUDED"]'),
             [None] * 15, (0, "FONT_FILE", 500)), (
-            (sc("QD Inventory SSE", modid=1970), sc("M", file_paths=["interface/translations/f_french.txt"]), sc("VR Bow Physics", dlls=False),
+            [sc("QD Inventory SSE", modid=1970), sc("M", file_paths=["interface/translations/f_french.txt"]), sc("VR Bow Physics", dlls=False),
              sc("Hand", nexus_category="VR"), sc("Mod", tags=[{"name": "Skyrim VR Required"}]), sc("Font", file_paths=["interface/fontconfig.txt"]),
              sc("Random Lydia Overhaul", file_paths=[fg_v]), sc("HUD", file_paths=["interface/skyhud/skyhud.txt"]), sc("Gold Helper", file_paths=["data/gold.bat"]),
              src.screen_candidate_quality({"name": "BHUNP Font", "file_paths": ["interface/fontconfig.txt"]}, ex, allow_foreign_body=True),
-             src.screen_candidate_quality({"name": "Skyrim is Luminous"}, ex, texture_tier="1K", has_pbr_stack=False)),
+             src.screen_candidate_quality({"name": "Skyrim is Luminous"}, ex, texture_tier="1K", has_pbr_stack=False)],
             [*[sc(nm, **kw) for nm, kw in (
                 ("Japanese Kimono", {"summary": "Armor"}), ("Quest - Traditional Chinese", {"tags": tr}), ("Quest - English Translation", {"tags": tr}),
                 ("Mod - English Translation", {"file_name": "Japanese Voice"}),
@@ -173,7 +173,7 @@ class Embers4KAndWave6V1111bTests(FakeMO2, unittest.TestCase):
             (rep["count"], saved["rejected_reason"], len(saved["file_description"]))))
         at(src._is_vr_only("YASTM", "YASTM VR (FOMOD)", "Also supports VR", "") and src._is_vr_only("Flat Lighting VR Only", "", "", "")
            and not src._is_vr_only("Mod", "", "Not compatible with Skyrim VR", "")
-           and all(t in src._ORS for t in (".swf", ".bat", ".pex", ".bsa", "fontconfig*", "fonts_*", "skyhud*", "*facegeom/*.nif", "*interface/translations/*.txt")))
+           and all(t in src._ORS for t in ".swf .bat .pex .bsa fontconfig* fonts_* skyhud* *facegeom/*.nif *interface/translations/*.txt".split()))
 
 
 class SmartFomodPickupBootstrapV1111bTests(FakeMO2, unittest.TestCase):
@@ -210,9 +210,8 @@ class SmartFomodPickupBootstrapV1111bTests(FakeMO2, unittest.TestCase):
                 grp("Res", "SelectExactlyOne", ("2K", "4K")) + grp("Color", "SelectExactlyOne", ("2K Blue", "4K Red"))
                 + grp("Body", "SelectExactlyOne", ("Armor (CBBE) 2K", "Armor (UNP) 4K")) + grp("Px", "SelectExactlyOne", ("Tex 2048x2048", "Tex 4096x4096"))))
             sha = modops.fomod_candidates_sha256
-            locks = {f"0:S/{k}": {"candidates_sha256": sha(cs), "choice": [ch]} for k, cs, ch in (
-                ("Res", ("2K", "4K"), "2K"), ("Color", ("2K Blue", "4K Red"), "2K Blue"),
-                ("Body", ("Armor (CBBE) 2K", "Armor (UNP) 4K"), "Armor (CBBE) 2K"), ("Px", ("Tex 2048x2048", "Tex 4096x4096"), "Tex 2048x2048"))}
+            locks = {f"0:S/{k}": {"candidates_sha256": sha(cs), "choice": [ch]} for k, cs, ch in jl(
+                '[["Res",["2K","4K"],"2K"],["Color",["2K Blue","4K Red"],"2K Blue"],["Body",["Armor (CBBE) 2K","Armor (UNP) 4K"],"Armor (CBBE) 2K"],["Px",["Tex 2048x2048","Tex 4096x4096"],"Tex 2048x2048"]]')}
             for o in ("1K", "2K", "4K", "SingleOpt"): put(s2 / o / f"{o}.txt", o)
             put(s2 / "fomod/ModuleConfig.xml", wrap(grp("Main", "SelectExactlyOne", ("1K", "2K", "4K")) + grp("Opt", "SelectAtMostOne", ("SingleOpt",))))
             seen_o, calls = [], []
@@ -220,14 +219,13 @@ class SmartFomodPickupBootstrapV1111bTests(FakeMO2, unittest.TestCase):
                 calls.append(p["group_name"])
                 if p["group_name"] == "Opt": seen_o.append(p.get("optional_group"))
                 return ["4K"] if p["group_name"] == "Main" else ["SingleOpt"]
-            ae((["Body / Armor (CBBE) 2K", "Color / 2K Blue", "Px / Tex 4096x4096", "Res / 4K"], ["Main / 2K"],
-                ["Main / 4K", "Opt / SingleOpt"], ([True], ["Main", "Opt"]), ["Main / 1K"]), (
+            ae(jl('[["Body / Armor (CBBE) 2K","Color / 2K Blue","Px / Tex 4096x4096","Res / 4K"],["Main / 2K"],["Main / 4K","Opt / SingleOpt"],[[true],["Main","Opt"]],["Main / 1K"]]'), [
                 modops.assemble_fomod(sd, tgt, {"fomod_locks": {"1:2": locks}}, {"name": "Tex", "modid": 1, "fileid": 2}, texture_tier="4K"),
                 modops.assemble_fomod(s2, t2, {"fomod_choices": {"1:3": ["$TEXTURE_TIER"]}}, {"name": "Tex2", "modid": 1, "fileid": 3}, texture_tier=None),
                 modops._assemble_decided(s2, t3, {}, {"name": "Cur"}, decide=dec, absent={"Fake.esp"}, active_file=lambda r: False, installed_file=lambda r: False),
-                (seen_o, calls),
+                [seen_o, calls],
                 modops._assemble_decided(s2, t4, {}, {"name": "Cur", "curated": True}, decide=lambda *_: (_ for _ in ()).throw(RuntimeError("boom")),
-                                         absent={"Fake.esp"}, active_file=lambda r: False, installed_file=lambda r: False)))
+                                         absent={"Fake.esp"}, active_file=lambda r: False, installed_file=lambda r: False)])
 
     def test_pickup_atomic_move_modid_browser_bootstrap_elevate_and_cs(self):
         with _TD() as td:
@@ -292,14 +290,14 @@ class SmartFomodPickupBootstrapV1111bTests(FakeMO2, unittest.TestCase):
             at(df.is_file() and not sf.exists() and any(c.endswith(".dbw-tmp") for c in calls) and Path(r"D:\New1") in bdirs and Path(r"D:\Old") not in bdirs
                and "function Has-Prop" in ps1 and r"[\uFF08(]" in ps1 and "ALREADY_COMPLIANT" in ps1
                and 'EndsWith(":",' in cs_b and "0xFFFF0FFFu" in cs_b and "0x80000021u" in cs_b)
-            ae(((df, False), ["37085", "12345", "2347", "9", "37085", "42032", "266", "12604", "266", "37085", "37085"],
+            ae(((df, False), "37085 12345 2347 9 37085 42032 266 12604 266 37085 37085".split(),
                 {(555, 666): ego, (777, 888): dl_m, (999, 1000): stub_m}, dl_m, f_pfx,
-                ("COMPLIANT", "UNVERIFIED", "NOT_APPLICABLE", "MISSING", "MISSING", "COMPLIANT", "D:", 0)), (
-                mv_r, [modops._arc_modid(d / nm) for nm in (
-                    "Embers XD 37085 3-1-1 2026-04-01T12-30Z abc (1).7z", "Cool Mod 12345 2-0 Final PBR 4K Update 2026-04-01T12-30Z abc.7z",
-                    "Skyrim-2020-8K-2347-8-0-1700000000.7z", "Small-9-1-0-1700000000.7z", "Embers XD-37085-3-1-1-1710000000 (1).7z",
-                    "Cathedral-42032-2021-2-1615000000.7z", "USSEP - Patch-1-266-4-3-2-1723456789.7z",
-                    "Part 1-10-12604-5-2SE-1507311377.7z", "Mod-2024-266-1-0-1712345678.7z",
-                    "Embers-37085-3-1-1-1710000000(1).7z", "Embers-37085-3-1-1-1710000000-abcdef012345-1.7z")],
+                jl('["COMPLIANT","UNVERIFIED","NOT_APPLICABLE","MISSING","MISSING","COMPLIANT","D:",0]')), (
+                mv_r, [modops._arc_modid(d / nm) for nm in jl(
+                    '["Embers XD 37085 3-1-1 2026-04-01T12-30Z abc (1).7z","Cool Mod 12345 2-0 Final PBR 4K Update 2026-04-01T12-30Z abc.7z",'
+                    '"Skyrim-2020-8K-2347-8-0-1700000000.7z","Small-9-1-0-1700000000.7z","Embers XD-37085-3-1-1-1710000000 (1).7z",'
+                    '"Cathedral-42032-2021-2-1615000000.7z","USSEP - Patch-1-266-4-3-2-1723456789.7z",'
+                    '"Part 1-10-12604-5-2SE-1507311377.7z","Mod-2024-266-1-0-1712345678.7z",'
+                    '"Embers-37085-3-1-1-1710000000(1).7z","Embers-37085-3-1-1-1710000000-abcdef012345-1.7z"]')],
                 got_a, idx["by_mod"].get(777), b.find_archive("skse"),
-                (nla1, nla2, n81, n82, miss, n83, el._carry_prior({"actions": {}}, ntfs)["actions"]["ntfs_8dot3"]["detail"], rjson(c_rb)["ntfs_8dot3"])))
+                [nla1, nla2, n81, n82, miss, n83, el._carry_prior({"actions": {}}, ntfs)["actions"]["ntfs_8dot3"]["detail"], rjson(c_rb)["ntfs_8dot3"]]))
