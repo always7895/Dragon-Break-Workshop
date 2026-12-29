@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 import modops_add as add
 from modops_shared import (
-    cf, cfo, ga, gmap, gseq, gstr, is_dict, is_int, is_list, is_text, load_consts, qa_table, read_json, read_json_or, rtext, text_of, try_or,
+    StatMemo, cf, cfo, ga, gmap, gseq, gstr, is_dict, is_int, is_list, is_text, load_consts, qa_table, read_json, read_json_or, rtext, text_of, try_or,
     write_json, glist, pf, uniq, REPO_ROOT, gl, gnum, gt, isd, isf, cf_end, cf_start, g0, gs, gt1, ncf, push, relp, extl, fmns, fsz, g2, is_num, rbytes,
     stemcf, strip_s,
 )
@@ -191,7 +191,12 @@ def _safe_name(raw, mid, seen):
     while out.casefold() in seen: out, n = f"{clean[:140].strip(' .')} ({mid}{f'-{n}' if n > 1 else ''})", n + 1
     seen.add(out.casefold())
     return out
-def _slots_cfg(path=None): return _typed(path or RENEWAL_SLOTS_FILE, "renewal-slots")
+_SLOTS_MEMO = StatMemo(64, copy_on_return=True)
+_SLOTS_RO = StatMemo(16, copy_on_return=False, small_sha_bytes=0)
+def _slots_cfg(path=None):
+    return _SLOTS_MEMO.get_or_compute(Path(path or RENEWAL_SLOTS_FILE), lambda p: _typed(p, "renewal-slots"))
+def _slots_ro(path=None):
+    return _SLOTS_RO.get_or_compute(Path(path or RENEWAL_SLOTS_FILE), lambda p: _typed(p, "renewal-slots"))
 def blocked_fn(cfg=None):
     cfg = cfg or _slots_cfg()
     key = lambda v: _nk(v) or cfo(v)

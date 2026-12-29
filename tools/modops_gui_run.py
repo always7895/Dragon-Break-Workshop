@@ -1,16 +1,16 @@
 from modops_stability import _process_image_path, _try, _windows_process_api, mo2_dialog_guard
 from modops_tool_engine import manifest
-import contextlib, ctypes, filecmp, json, os, re, shutil, stat, subprocess, tempfile, time
+import ctypes, filecmp, json, os, re, shutil, stat, subprocess, tempfile, time
 from pathlib import Path
 from modops_shared import (
     as_dict, aside_owner, hash_files_many, is_dict, is_seq, mkdirs, read_json_dict, require_desktop_lease, rtext, run_hidden, sha256_json,
-    terminate_tree, unlink_ok, wapi, write_json, ga, gmap, glist, load_consts, gl, gt, mp, scf, cf_start, exi, g0, gs, isd, isf, push, relp, fsz, g2,
+    terminate_tree, unlink_ok, wapi, write_json, ga, glist, load_consts, gl, gt, mp, scf, cf_start, exi, g0, gs, isd, isf, push, relp, fsz, g2,
 )
 from contextlib import suppress as _sup
 from modops_win32 import dll as wdll
 load_consts(globals(), "gui_run_c")
 class AutogenError(RuntimeError): ui_tree = None
-def sha256_text(value): return sha256_json(value)
+sha256_text = sha256_json
 def default_fetch_json(url, timeout=3):
     import modops_net  # S-1: loopback only, no proxy, no redirect
     return json.loads(modops_net.loopback_get(url, timeout=timeout).decode("utf-8"))

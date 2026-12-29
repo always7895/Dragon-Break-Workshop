@@ -1,6 +1,6 @@
 """The mod list in two files: config/modlist-catalog.json ships with the program, modlist-changes.json beside MO2's list holds what this PC changed.
 Run it to write the shipped list from the list this PC plays; --check fails when both differ."""
-import argparse, collections, json, os, re, sys
+import argparse, collections, json, os, sys
 from pathlib import Path
 import modops
 from modops_shared import (
@@ -62,32 +62,45 @@ def export(live, repo, sync, mods=None):
     scale = {k: v for k, v in repo["scale"].items() if k != "tier_status"}  # tested levels: tier-expansion.json, written from receipts
     size_policy({"scale": scale})
     return {k: scale if k == "scale" else in_order(on + off) if k == "entries" else (repo if k in OURS else live).get(k, repo[k]) for k in repo}, left
+_FILE_SIG = ("fileid", "sha256", "archive", "fomod_inputs")
+_FILE_ALL = tuple(dict.fromkeys((*FILE, "fomod_inputs")))
+def _fsig(row): return tuple(row.get(k) for k in _FILE_SIG)
 def changes_of(mine, shipped):
-    base = {e["name"]: e for e in shipped["entries"]}
+    base = {key(e): e for e in shipped["entries"]}
+    mine_by = {key(e): e for e in mine["entries"]}
     rows = {}
     last = None
-    seq = lambda entries, other: [e["name"] for e in in_order(entries) if e.get("enabled") is not False and other.get(e["name"], {}).get("enabled") is not False and e["name"] in other]
-    moved = seq(mine["entries"], base) != seq(shipped["entries"], {e["name"]: e for e in mine["entries"]})
+    seq = lambda entries, other: [
+        key(e) for e in in_order(entries)
+        if e.get("enabled") is not False and other.get(key(e), {}).get("enabled") is not False and key(e) in other
+    ]
+    moved = seq(mine["entries"], base) != seq(shipped["entries"], mine_by)
     for e in in_order(mine["entries"]):
-        was = base.pop(e["name"], None)
+        was = base.pop(key(e), None)
         row = {k: v for k, v in e.items() if v != (was or {}).get(k) and (k != "priority" or moved and was)} | {k: None for k in (was or {}).keys() - e.keys() - {"priority"}}
         if was is None: row["follows"] = last
         elif "fileid" in row: row["was"] = was.get("fileid")
         if row: rows[e["name"]] = row
         last = e["name"]
-    return {"rows": rows | dict.fromkeys(base), "top": {k: v for k, v in mine.items() if k not in (*OURS, "entries") and k in shipped and v != shipped[k]}}
+    return {
+        "rows": rows | {e["name"]: None for e in base.values()},
+        "top": {k: v for k, v in mine.items() if k not in (*OURS, "entries") and k in shipped and v != shipped[k]},
+    }
 def merged(shipped, changes):
-    own = dict(changes["rows"])
+    own_cf = {k.casefold(): (k, v) for k, v in changes["rows"].items()}
     out = []
     for e in in_order(shipped["entries"]):
-        if (row := own.pop(e["name"], {})) is None: continue
-        newer = "fileid" in row and row.get("was") != e.get("fileid") and (row["fileid"] or 0) <= (gnum(e, "fileid")) and not row.get("pinned")
-        out.append({k: v for k, v in {**e, **{k: v for k, v in row.items() if not (newer and k in FILE)}}.items() if v is not None and k != "was"})
+        _, row = own_cf.pop(key(e), (None, {}))
+        if row is None: continue
+        pinned = bool(row.get("pinned") or row.get("user_pinned_fileid") or row.get("_keep_file"))
+        newer = "fileid" in row and row.get("was") != e.get("fileid") and (row["fileid"] or 0) <= (gnum(e, "fileid")) and not pinned
+        merged_row = {**e, **{k: v for k, v in row.items() if not (newer and k in _FILE_ALL)}}
+        out.append({k: v for k, v in merged_row.items() if v is not None and k not in ("was", "_keep_file")})
     out = in_order(out)
-    for name, row in own.items():
-        if row and row.get("name") == name:  # else: a change to a mod that is no longer shipped
-            at = next((i for i, e in enumerate(out, 1) if e["name"] == row["follows"]), len(out)) if row["follows"] else 0
-            out.insert(at, {k: v for k, v in row.items() if k != "follows"})
+    for name, row in own_cf.values():
+        if row and (row.get("name") or "").casefold() == name.casefold():  # else: a change to a mod that is no longer shipped
+            at = next((i for i, e in enumerate(out, 1) if key(e) == row["follows"].casefold()), len(out)) if row.get("follows") else 0
+            out.insert(at, {k: v for k, v in row.items() if k not in ("follows", "_keep_file")})
     return {**shipped, **changes["top"], "entries": [{**e, "priority": i} for i, e in enumerate(out)]}
 def remember(path, catalogue, changes=None):
     if (at := path.with_name(CHANGES)).is_file() or changes:
@@ -95,21 +108,31 @@ def remember(path, catalogue, changes=None):
                         "changes": changes or changes_of(catalogue, read_json(REPO))})
         modops.atomic_replace_bytes(path.with_name(BASE), REPO.read_bytes(), make_parents=True)
 def _rebase_local(shipped, local, base_ch, old_shipped=None):
-    if is_dict(old_shipped) and is_list(old_shipped.get("entries")): return changes_of(local, old_shipped)
-    base_rows = gmap(base_ch, "rows")
-    ship_by = {e["name"]: e for e in shipped["entries"]}
-    diff = changes_of(local, shipped)
-    rows = {k: None for k, v in diff["rows"].items() if v is None}
-    for name, row in diff["rows"].items():
-        if row is None: continue
-        if name in ship_by:
-            prev = base_rows.get(name) if is_dict(base_rows.get(name)) else {}
-            row = {k: v for k, v in row.items() if v is not None or prev.get(k) is None and k in prev}
-            if ("fileid" in row and prev.get("was", row.get("fileid")) != ship_by[name].get("fileid")
-                    and (row["fileid"] or 0) < (gnum(ship_by[name], "fileid")) and not row.get("pinned")):
-                row = {k: v for k, v in row.items() if k not in FILE and k != "was"}
-        if row: rows[name] = row
-    return {"rows": rows, "top": {**(gmap(base_ch, "top")), **diff["top"]}}
+    ship_by, local_by = {key(e): e for e in shipped["entries"]}, {key(e): e for e in local["entries"]}
+    has_base = is_dict(old_shipped) and is_list(old_shipped.get("entries"))
+    base_by = {key(e): e for e in old_shipped["entries"]} if has_base else {}
+    base_rows = {} if has_base else {k.casefold(): v for k, v in gmap(base_ch, "rows").items()}
+    diff = changes_of(local, old_shipped if has_base else shipped)
+    rows = {k: (dict(v) if is_dict(v) else None) for k, v in diff["rows"].items()}
+    r_cf, warnings = {k.casefold(): k for k in rows}, []
+    fdict = lambda e: dict(zip(_FILE_SIG, _fsig(e))) if e else None
+    for k, loc_e in local_by.items():
+        if k not in ship_by: continue
+        ship_e, base_e, rk = ship_by[k], base_by.get(k), r_cf.get(k, loc_e["name"])
+        row = rows.get(rk) if is_dict(rows.get(rk)) else {}
+        prev = None if has_base else (base_rows.get(k) if is_dict(base_rows.get(k)) else None)
+        if not has_base: row = {fk: fv for fk, fv in row.items() if fv is not None or (prev is not None and prev.get(fk) is None and fk in prev)}
+        pinned = any(d and (d.get("user_pinned_fileid") or d.get("pinned")) for d in (loc_e, prev))
+        unedited = (base_e is not None and _fsig(loc_e) == _fsig(base_e)) if has_base else not (prev and any(fk in prev for fk in _FILE_ALL))
+        if (unedited and not pinned) or _fsig(loc_e) == _fsig(ship_e):
+            row = {fk: fv for fk, fv in row.items() if fk not in _FILE_ALL and fk not in ("was", "_keep_file", "follows")}
+        else:
+            row = {**row, **{fk: loc_e.get(fk) for fk in _FILE_ALL if fk in loc_e or fk in ship_e}, "_keep_file": True}
+            row.pop("follows", None)
+            warnings.append({"kind": "rebase_conflict", "name": loc_e["name"], "local": fdict(loc_e), "shipped": fdict(ship_e), "base": fdict(base_e)})
+        if row: rows[rk] = row
+        else: rows.pop(rk, None)
+    return {"rows": rows, "top": diff["top"] if has_base else {**gmap(base_ch, "top"), **diff["top"]}, **({"warnings": warnings} if warnings else {})}
 def own_list(path, mo2, s):
     same_mo2 = s.get("mo2_root") and os.path.normcase(os.path.abspath(mo2)) == os.path.normcase(os.path.abspath(s["mo2_root"]))
     if path.resolve() == REPO and same_mo2 and (mo2 / "ModOrganizer.exe").is_file():

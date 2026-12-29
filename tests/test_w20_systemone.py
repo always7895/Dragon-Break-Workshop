@@ -21,8 +21,15 @@ class SystemOneTests(unittest.TestCase):
                 probs = {k: p if k == pick else (1 - p) / (len(keys) - 1) for k in keys}
                 raw = json.dumps({"model": body["model"], "answers": {"q": {"type": "choice", "choice": pick, "confidence": p, "probabilities": probs}}}).encode()
                 self.send_response(200), self.send_header("Content-Length", str(len(raw))), self.end_headers(), self.wfile.write(raw)
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        class _FastSrv(http.server.ThreadingHTTPServer):
+            def get_request(self):
+                conn, addr = super().get_request()
+                from _helpers import set_so_linger_zero
+                try: set_so_linger_zero(conn)
+                except OSError: pass
+                return conn, addr
+        server = _FastSrv(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(server.server_close), self.addCleanup(server.shutdown)
         self.url, self.dir = f"http://127.0.0.1:{server.server_port}", Path(self.enterContext(tempfile.TemporaryDirectory()))
         env = {"MODOPS_NO_MODEL_CONFIG": "0", "LOCALAPPDATA": str(self.dir)}

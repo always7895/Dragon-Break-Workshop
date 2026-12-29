@@ -1,14 +1,14 @@
 from modops_shared import (
-    REPO_ROOT, gl, gnum, gt, isd, m2, mp, scf, DesktopLeaseError, _err, active_plugins_list, atomic_replace_bytes, cf, cfo, ga, gmap, gseq, gstr,
-    hash_file, inherited_temp_dir, is_int, is_list, is_dict, is_text, load_consts, mkdirs, qa_table, read_json, read_json_or, require_desktop_lease,
-    rtext, run_hidden, terminate_tree, text_of, try_or as _try, unlink_ok, wapi, write_json, pf, uniq, env, read_json_dict, suniq, cf_end, cf_start,
-    exi, extcf, g0, gs, gt1, isf, ncf, push, relp, extl, fmtime, fsz, g2, gaf, rbytes, stemcf, strip_s, upd_d,
+    REPO_ROOT, gl, gnum, gt, isd, m2, mp, scf, DesktopLeaseError, StatMemo, _err, active_plugins_list, atomic_replace_bytes, cf, cfo, ga, gmap, gseq,
+    gstr, hash_file, inherited_temp_dir, is_int, is_list, is_dict, is_text, load_consts, mkdirs, qa_table, read_json, read_json_or, register_cache,
+    require_desktop_lease, rtext, run_hidden, terminate_tree, text_of, try_or as _try, unlink_ok, wapi, win_err, write_json, pf, uniq, env, read_json_dict,
+    suniq, cf_end, cf_start, exi, extcf, g0, gs, gt1, isf, ncf, push, relp, extl, fmtime, fsz, g2, gaf, rbytes, stemcf, strip_s, upd_d,
 )
 from contextlib import suppress as _sup
 from ctypes import POINTER as _cptr, byref as _byr, create_unicode_buffer as _cub, sizeof as _csz
 from json import dumps as _jd
 from struct import unpack_from as _upf
-from modops_win32 import dll as wdll
+from modops_win32 import apis as _apis, dll as wdll
 def _k32(): return wdll("kernel32")
 def _u32(): return wdll("user32")
 def _ps_json(cmd, *, runner=None, timeout=12):
@@ -41,35 +41,38 @@ _SKSE_INI, _SKYRIM_INI, _CS_C1 = (manifest(n, "settings-surface") for n in _QT35
 from modops_hardware import GIB, TUNE_FG_MIN_HZ, build_hardware_report, vrr_frame_cap
 LOOT_PIN, LOOT_MASTERLIST_PIN, LOOT_PRELUDE_PIN = toolpins.SOURCES["loot"], *toolpins.LISTS.values()
 _plugin_list = active_plugins_list
-_HEADER_CACHE = {}
-def _read_header(path):  # keyed by path, mtime_ns, size; files under 2 s old are not cached
-    if (hit := _HEADER_CACHE.get(key := (str(path), (st := path.stat()).st_mtime_ns, st.st_size))) is not None: return hit
-    with path.open("rb") as f: header = read_tes4(f, st.st_size)
-    hit = header["start"] - 24, header["flags"]
-    if time.time_ns() - st.st_mtime_ns > 2_000_000_000:
-        if len(_HEADER_CACHE) >= 8192: _HEADER_CACHE.clear()
-        _HEADER_CACHE[key] = hit
-    return hit
-def scan_formids(path):
+_HEADER_MEMO = StatMemo(8192, copy_on_return=False)
+_HEADER_CACHE = _HEADER_MEMO._data
+def _read_header(path):
+    def _parse(p):
+        with Path(p).open("rb") as f: header = read_tes4(f, fsz(p))
+        return header["start"] - 24, header["flags"]
+    return _HEADER_MEMO.get_or_compute(path, _parse)
+def scan_formids(path, *, strict=True):
     size = fsz(path := Path(path))
-    formids = []
-    total_records = 0
+    formids, bad_idx, total_records = [], 0, 0
     with path.open("rb") as f:
         header = read_tes4(f, size)
         masters = header["masters"]
         for pos, _kind, _flags, formid, _end, _dial in iter_records(f, size, header["start"]):
             if not formid: continue
             index = formid >> 24
-            if index > len(masters): raise ValueError(f"cannot safely flag {Path(path).name}: unresolved FormID master index {index} at offset {pos}")
+            if index > len(masters):
+                if strict:
+                    raise ValueError(f"MALFORMED_MASTER_INDEX: cannot safely flag {Path(path).name}: unresolved FormID master index {index} at offset {pos}")
+                bad_idx += 1
+                continue
             total_records += 1
             if index == len(masters): formids.append(formid & 0x00ffffff)
-    return {"flags": header["flags"], "masters": masters, "new_records": len(formids), "new_ids": formids, "all_records": total_records, "hedr_version": header["version"]}
+    return {"flags": header["flags"], "masters": masters, "new_records": len(formids), "new_ids": formids, "all_records": total_records,
+            "hedr_version": header["version"], **({"malformed_master_index": bad_idx} if bad_idx else {})}
 def eligibility(info):
+    if info.get("malformed_master_index"): return False, "MALFORMED_MASTER_INDEX"
     flags = g0(info, "flags")
     if flags & 1: return _QT100
     if flags & LIGHT_FLAG: return _QT101
     if info["new_records"] >= 4096: return _QT102
-    low = 0 if (gnum(info, "hedr_version")) >= 1.705 else 0x800  # HEDR < 1.71 allows only 0x800-0xFFF, as modops_audit.ESL_LIMITS
+    low = 1 if (gnum(info, "hedr_version")) >= 1.705 else 0x800  # HEDR >= 1.71 allows 0x001-0xFFF; < 1.71 allows 0x800-0xFFF
     return _QT103 if any((not low <= fid <= 4095 for fid in info['new_ids'])) else _QT104
 def plugin_owner_id(entry):
     modid = entry.get("modid")
@@ -407,7 +410,7 @@ def _find_config(ctx, relative):
     roots = [m2(ctx, "overwrite")] + [mp(ctx, n) for n, on in profile_mods(ctx.profile_dir) if on]
     return next((r / rel for r in roots if isf(r / rel)), None)
 def _display_device_struct():
-    return type("DisplayDevice", (ctypes.Structure,), {"_fields_": [("cb", DWORD), ("name", W.WCHAR * 32), ("description", W.WCHAR * 128), ("flags", DWORD), ("device_id", W.WCHAR * 128), ("device_key", W.WCHAR * 128)]})
+    return __import__("modops_win32").struct_t("DisplayDevice", "cb:D,name:WC*32,description:WC*128,flags:D,device_id:WC*128,device_key:WC*128")
 def _primary_display_device():
     DisplayDevice = _display_device_struct()
     user32 = __import__("modops_win32").dll("user32")
@@ -422,7 +425,9 @@ def _tune_hardware():
     facts = dict.fromkeys(_QT28)
     if os.name != "nt": return facts
     facts["vrr"] = _hw.nvapi_vrr()
-    DevMode = type("DevMode", (ctypes.Structure,), {"_fields_": [("device", W.WCHAR * 32), ("spec", W.WORD * 2), ("size", W.WORD), ("extra", W.WORD), ("fields", DWORD * 5), ("print", W.SHORT * 5), ("form", W.WCHAR * 32), ("logpixels", W.WORD), ("bpp", DWORD), ("width", DWORD), ("height", DWORD), ("flags", DWORD), ("frequency", DWORD), ("tail", DWORD * 8)]})
+    DevMode = __import__("modops_win32").struct_t(
+        "DevMode", "device:WC*32,spec:W2*2,size:W2,extra:W2,fields:D*5,print:SH*5,form:WC*32,logpixels:W2,bpp:D,width:D,height:D,flags:D,frequency:D,tail:D*8",
+    )
     with _sup(AttributeError, OSError):
         if dev := _primary_display_device():
             mode = DevMode()
@@ -1018,10 +1023,12 @@ def close_mo2_error_dialogs(mo2_pid, *, mo2_start=None, user32=None, enum_fn=Non
     if not is_int(mo2_pid) or mo2_pid <= 0 or (os.name != "nt" and enum_fn is None): return 0
     closed = []
     def visit(u, hwnd):
-        if (pid_fn or _window_pid)(hwnd) != mo2_pid or not wapi(u := user32 or u, "IsWindowVisible", BOOL, HWND)(hwnd): return True
-        t = _hwnd_text(u, hwnd, "GetWindowTextW", 256)
-        c = _hwnd_text(u, hwnd, "GetClassNameW", 256)
-        if ((cl := c.casefold()) == "#32770" or ("qt" in cl and "qwindow" in cl)) and t.strip().casefold() in MO2_ERR_TITLES and wapi(u, "PostMessageW", BOOL, HWND, W.UINT, W.WPARAM, W.LPARAM)(hwnd, 0x0010, 0, 0): closed.append(hwnd)
+        u = user32 or u
+        if (pid_fn or _window_pid)(hwnd) != mo2_pid or not _apis(u, "IsWindowVisible:B H")[0](hwnd): return True
+        t, c = _hwnd_text(u, hwnd, "GetWindowTextW", 256), _hwnd_text(u, hwnd, "GetClassNameW", 256)
+        if (((cl := c.casefold()) == "#32770" or ("qt" in cl and "qwindow" in cl))
+                and t.strip().casefold() in MO2_ERR_TITLES and _apis(u, "PostMessageW:B H U Z Z")[0](hwnd, 0x0010, 0, 0)):
+            closed.append(hwnd)
         return True
     def scan():
         _try(lambda: (enum_fn or _enum_windows)(visit), None, Exception)
@@ -1057,12 +1064,13 @@ def _loot_windows(mo2_pid):
         watched, result = {pid for pid in owned if pid == int(mo2_pid) or processes.get(pid, _QT148)[1].casefold() == "loot.exe"}, []
         def visit(u, hwnd):
             pid = DWORD()
-            wapi(u, "GetWindowThreadProcessId", DWORD, HWND, _cptr(DWORD))(hwnd, _byr(pid))
+            get_pid, vis = _apis(u, "GetWindowThreadProcessId:D H P,IsWindowVisible:B H")
+            get_pid(hwnd, _byr(pid))
             if pid.value in watched:
-                title = _hwnd_text(u, hwnd, "GetWindowTextW", 512)
-                klass = _hwnd_text(u, hwnd, "GetClassNameW", 128)
+                title, klass = _hwnd_text(u, hwnd, "GetWindowTextW", 512), _hwnd_text(u, hwnd, "GetClassNameW", 128)
                 if title or klass == "#32770":
-                    win = {"pid": pid.value, "exe": processes.get(pid.value, (0, ""))[1], "title": title[:300], "class": klass, "modal": klass == "#32770", "visible": bool(wapi(u, "IsWindowVisible", BOOL, HWND)(hwnd))}
+                    win = {"pid": pid.value, "exe": processes.get(pid.value, (0, ""))[1], "title": title[:300],
+                           "class": klass, "modal": klass == "#32770", "visible": bool(vis(hwnd))}
                     win["modal"] = win["modal"] or _loot_qt_dialog(win)
                     result.append(win)
         _enum_windows(visit)
@@ -1401,6 +1409,7 @@ def _grass_inputs(ctx, config, stored=None, start="DUE"):
     settings = __import__("modops_ngio").settings(_grass_ini_values(_tune_text(control)[0]) if control else {}, policy)
     return (*modops_rules.decide(ctx, "grass", stored, start=start, generator=config, engine=engine, settings=settings), ini_dir)
 _CGID_MEMO = {}
+register_cache(_CGID_MEMO.clear)
 def _grass_files(root):
     cands = {}
     todo = [root := Path(root)]
@@ -1457,12 +1466,14 @@ def _grass_files(root):
                 del _CGID_MEMO[k]
                 dirty = True
             elif k != nk:
-                _CGID_MEMO.setdefault(nk, _CGID_MEMO.pop(k))
+                val = _CGID_MEMO.pop(k)
+                if nk not in _CGID_MEMO: _CGID_MEMO[nk] = val
                 dirty = True
-        elif os.path.splitdrive(d := os.path.dirname(kp))[0] == root_drv and not (
-                dir_ok[d] if d in dir_ok else dir_ok.setdefault(d, os.path.isdir(d))):
-            del _CGID_MEMO[k]
-            dirty = True
+        elif os.path.splitdrive(d := os.path.dirname(kp))[0] == root_drv:
+            if (ok := dir_ok.get(d)) is None: ok = dir_ok[d] = os.path.isdir(d)
+            if not ok:
+                del _CGID_MEMO[k]
+                dirty = True
     if dirty and store:
         with contextlib.suppress(OSError, ValueError): atomic_replace_bytes(store, __import__("marshal").dumps({k: v for k, v in _CGID_MEMO.items() if isinstance(k, tuple)}), make_parents=True)
     return {k: cached[k] for k in cands}
@@ -1511,12 +1522,15 @@ _GRASS_SHIM = 'import subprocess, sys\nlog, status, program = sys.argv[1:4]\ntry
 def _toolhelp_processes(*, strict=False):
     table = {}
     if os.name != "nt": return table
-    class PE(ctypes.Structure): _fields_ = [("dwSize", DWORD), ("cntUsage", DWORD), ("th32ProcessID", DWORD), ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", DWORD), ("cntThreads", DWORD), ("th32ParentProcessID", DWORD), ("pcPriClassBase", ctypes.c_long), ("dwFlags", DWORD), ("szExeFile", W.WCHAR * 260)]
+    PE = __import__("modops_win32").struct_t(
+        "PE", "dwSize:D,cntUsage:D,th32ProcessID:D,th32DefaultHeapID:Z,th32ModuleID:D,cntThreads:D,"
+        "th32ParentProcessID:D,pcPriClassBase:L,dwFlags:D,szExeFile:WC*260",
+    )
     try:
         k = _k32()
-        snap = wapi(k, "CreateToolhelp32Snapshot", HANDLE, DWORD, DWORD)(0x2, 0)
-        if not snap or snap == ctypes.c_void_p(-1).value:
-            if strict: raise ctypes.WinError(ctypes.get_last_error())
+        snap_fn, cl_fn = _apis(k, "CreateToolhelp32Snapshot:H D D,CloseHandle:B H")
+        if not (snap := snap_fn(0x2, 0)) or snap == ctypes.c_void_p(-1).value:
+            if strict: raise win_err()
             return table
         first, nxt = wapi(k, "Process32FirstW", BOOL, HANDLE, _cptr(PE)), wapi(k, "Process32NextW", BOOL, HANDLE, _cptr(PE))
         try:
@@ -1526,26 +1540,29 @@ def _toolhelp_processes(*, strict=False):
             while ok:
                 table[int(entry.th32ProcessID)] = (int(entry.th32ParentProcessID), str(entry.szExeFile))
                 ok = nxt(snap, _byr(entry))
-            if strict and ctypes.get_last_error() != 18: raise ctypes.WinError(ctypes.get_last_error())
-        finally: wapi(k, "CloseHandle", BOOL, HANDLE)(snap)
+            if strict and ctypes.get_last_error() != 18: raise win_err()
+        finally: cl_fn(snap)
     except (OSError, ValueError, AttributeError, TypeError):
         if strict: raise
     return table
 def _windows_process_parents(): return {pid: ppid for pid, (ppid, _) in _toolhelp_processes(strict=True).items()}
 def _windows_process_api():
-    k, h, dw, b = _k32(), HANDLE, DWORD, BOOL
-    for name, res, args in (("OpenProcess", h, (dw, b, dw)), ("CloseHandle", b, (h,)), ("WaitForSingleObject", dw, (h, dw)), ("TerminateProcess", b, (h, W.UINT)), ("GetProcessTimes", b, (h,) + (ctypes.POINTER(W.FILETIME),) * 4), ("QueryFullProcessImageNameW", b, (h, dw, W.LPWSTR, ctypes.POINTER(dw)))): wapi(k, name, res, *args)
+    k = _k32()
+    _apis(
+        k, "OpenProcess:H D B D,CloseHandle:B H,WaitForSingleObject:D H D,"
+        "TerminateProcess:B H U,GetProcessTimes:B H F F F F,QueryFullProcessImageNameW:B H D W P",
+    )
     return k
 def _process_times(kernel, handle):
     times = [W.FILETIME() for _ in range(4)]
-    if not kernel.GetProcessTimes(handle, *(_byr(t) for t in times)): raise ctypes.WinError(ctypes.get_last_error())
+    if not kernel.GetProcessTimes(handle, *(_byr(t) for t in times)): raise win_err()
     return tuple((s.dwHighDateTime << 32) | s.dwLowDateTime for s in times)
 def _process_lifetime(kernel, handle): return _process_times(kernel, handle)[:2]
 def _process_start_time(kernel, handle): return _process_lifetime(kernel, handle)[0]
 def _process_image_path(kernel, handle):
     name = _cub(32768)
     size = DWORD(len(name))
-    if not kernel.QueryFullProcessImageNameW(handle, 0, name, _byr(size)): raise ctypes.WinError(ctypes.get_last_error())
+    if not kernel.QueryFullProcessImageNameW(handle, 0, name, _byr(size)): raise win_err()
     return Path(name.value).resolve()
 class ManagedSkyrimProcess:
     def __init__(self, mo2, game_dir):
@@ -1968,17 +1985,20 @@ def _unsafe_fg(i, pid, exes=FOCUS_UNSAFE_EXES):
 def _window_pid(hwnd):
     if os.name != "nt" or not hwnd: return
     owner = DWORD()
-    return int(owner.value) if wapi(_u32(), "GetWindowThreadProcessId", DWORD, HWND, _cptr(DWORD))(hwnd, _byr(owner)) and owner.value else None
+    return int(owner.value) if _apis(_u32(), "GetWindowThreadProcessId:D H P")[0](hwnd, _byr(owner)) and owner.value else None
 def _foreground_hwnd():
-    return (wapi(_u32(), "GetForegroundWindow", HWND)() or None) if os.name == "nt" else None
+    return (_apis(_u32(), "GetForegroundWindow:H")[0]() or None) if os.name == "nt" else None
 def _skyrim_hwnd(pid):
     if os.name != "nt" or not is_int(pid) or pid <= 0: return
     found = []
     def visit(u, hwnd):
-        if _window_pid(hwnd) == pid and wapi(u, "IsWindowVisible", BOOL, HWND)(hwnd):
-            cls = _cub(64)
-            rect = W.RECT()
-            if wapi(u, "GetClassNameW", ctypes.c_int, HWND, W.LPWSTR, ctypes.c_int)(hwnd, cls, len(cls)) and cls.value != "#32770" and wapi(u, "GetWindowRect", BOOL, HWND, ctypes.POINTER(W.RECT))(hwnd, ctypes.byref(rect)) and (area := (rect.right - rect.left) * (rect.bottom - rect.top)) > 0: found.append((area, int(hwnd)))
+        vis, cls_fn = _apis(u, "IsWindowVisible:B H,GetClassNameW:I H W I")
+        if _window_pid(hwnd) == pid and vis(hwnd):
+            cls, rect = _cub(64), W.RECT()
+            if (cls_fn(hwnd, cls, len(cls)) and cls.value != "#32770"
+                    and wapi(u, "GetWindowRect", BOOL, HWND, _cptr(W.RECT))(hwnd, _byr(rect))
+                    and (area := (rect.right - rect.left) * (rect.bottom - rect.top)) > 0):
+                found.append((area, int(hwnd)))
     _enum_windows(visit)
     return max(found)[1] if found else None
 def _foreground_window_info():
@@ -2041,20 +2061,16 @@ def desktop_isolation_status(*, user32=None, kernel32=None):
     if os.name != "nt" and user32 is None and kernel32 is None: return {"thread_desktop": None, "input_desktop": None, "isolated": None}
     td, inp, inp_h = _QT169
     with _sup(OSError, AttributeError, TypeError, ValueError):
-        u = user32 if user32 is not None else _u32()
-        k = kernel32 if kernel32 is not None else _k32()
-        dw, h_t = DWORD, HANDLE
-        tid_fn = wapi(k, "GetCurrentThreadId", dw)
-        td_fn = wapi(u, "GetThreadDesktop", h_t, dw)
-        open_in, close_d = wapi(u, "OpenInputDesktop", h_t, dw, BOOL, dw), wapi(u, "CloseDesktop", BOOL, h_t)
-        query = wapi(u, "GetUserObjectInformationW", BOOL, h_t, ctypes.c_int, ctypes.c_void_p, dw, _cptr(dw))
+        (tid_fn,) = _apis(kernel32 if kernel32 is not None else _k32(), "GetCurrentThreadId:D")
+        td_fn, open_in, close_d, query = _apis(
+            user32 if user32 is not None else _u32(),
+            "GetThreadDesktop:H D,OpenInputDesktop:H D B D,CloseDesktop:B H,GetUserObjectInformationW:B H I V D P",
+        )
         def _name(handle):
             if not handle: return
-            buf = _cub(128)
-            needed = dw()
+            buf, needed = _cub(128), DWORD()
             return buf.value.strip("\x00") if query(handle, 2, buf, _csz(buf), _byr(needed)) else None
-        td = _name(td_fn(tid_fn()))
-        inp_h = open_in(0, False, 0x0001)
+        td, inp_h = _name(td_fn(tid_fn())), open_in(0, False, 0x0001)
         try: inp = _name(inp_h)
         finally:
             if inp_h: _try(lambda: close_d(inp_h), False, (OSError, AttributeError, TypeError, ValueError))
@@ -2066,7 +2082,7 @@ def _foreground_skyrim(pid, *, trace=None, user32=None, allow_alt=False):
         if not (hwnd := _skyrim_hwnd(pid)) or _window_pid(hwnd) != pid: return _QT171
         fg_before, tick_before, u = _foreground_hwnd(), _last_input_tick(), user32 if user32 is not None else _u32()
         is_mine = lambda h: h == hwnd and _window_pid(hwnd) == pid
-        for fn, res, args in (("ShowWindow", BOOL, (HWND, ctypes.c_int)), ("SetForegroundWindow", BOOL, (HWND,)), ("keybd_event", None, (W.BYTE, W.BYTE, DWORD, ctypes.c_size_t))): wapi(u, fn, res, *args)
+        _apis(u, "ShowWindow:B H I,SetForegroundWindow:B H,keybd_event:N Y Y D Z")
         if (managed := _try(lambda: require_desktop_lease("focus_activate") is not None, "LOST", DesktopLeaseError)) == "LOST": return _QT172
         if not is_mine(_skyrim_hwnd(pid)): return _QT173
         if managed and (_foreground_hwnd() != fg_before or _last_input_tick() != tick_before): return _QT174
@@ -2159,9 +2175,10 @@ def _write_minidump(ctx, pid, *, expected_start=None, authorize=None):
     if os.name != "nt": return {"error": "minidump requires Windows"}
     try:
         import msvcrt
-        k32, dbg = _k32(), wdll("dbghelp")
-        open_p, close_h, dump_fn = wapi(k32, "OpenProcess", HANDLE, DWORD, BOOL, DWORD), wapi(k32, "CloseHandle", BOOL, HANDLE), wapi(dbg, "MiniDumpWriteDump", BOOL, HANDLE, DWORD, HANDLE, DWORD, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
-        if not (handle := open_p(0x0410, False, pid)): raise ctypes.WinError(ctypes.get_last_error())
+        k32, dbg, vp = _k32(), wdll("dbghelp"), ctypes.c_void_p
+        open_p, close_h = wapi(k32, "OpenProcess", HANDLE, DWORD, BOOL, DWORD), wapi(k32, "CloseHandle", BOOL, HANDLE)
+        dump_fn = wapi(dbg, "MiniDumpWriteDump", BOOL, HANDLE, DWORD, HANDLE, DWORD, vp, vp, vp)
+        if not (handle := open_p(0x0410, False, pid)): raise win_err()
         try:
             if expected_start is not None:
                 if _process_start_time(_windows_process_api(), handle) != expected_start: raise SkyrimOwnershipError("Minidump process identity changed")
@@ -2169,7 +2186,7 @@ def _write_minidump(ctx, pid, *, expected_start=None, authorize=None):
             mkdirs(folder := Path(ctx.backup, "dumps"))
             path = folder / f"skyrim-{pid}-{time.time_ns()}-{os.urandom(3).hex()}.dmp"
             with path.open("xb") as output:
-                if not dump_fn(handle, pid, HANDLE(msvcrt.get_osfhandle(output.fileno())), 0x1000, None, None, None): raise ctypes.WinError(ctypes.get_last_error())
+                if not dump_fn(handle, pid, HANDLE(msvcrt.get_osfhandle(output.fileno())), 0x1000, None, None, None): raise win_err()
             return {"path": str(path), "size": fsz(path)}
         finally: close_h(handle)
     except (DesktopLeaseError, SkyrimOwnershipError): raise
@@ -2208,32 +2225,66 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
         if kind == 2: live.setdefault((t, arg[0]), rem_e), lvt.setdefault(t, rem_e)
         rem_e, nt = rem_e + (kind == 3), nt if kind == 4 else "*" if kind == 3 else t if kind == 2 else None
     # Slots: P (t, top8) pending; T (handles, seen) kDataLoaded; B (tag, has8, se8) buried; G (t, alts) runs (lo, hi, live, seen)
+    norm_memo, fs_ord, sm_c, c0_c = {}, {}, {}, {}
+    def _fso(fs):
+        if (s := fs_ord.get(fs)) is None: s = fs_ord[fs] = tuple(sorted(fs))
+        return s
+    def _sub_masks(ts, se):
+        if (res := sm_c.get(k := (ts, se))) is None:
+            subs = [E]
+            for h in _fso(ts): subs.extend([s | {h} for s in subs])
+            res = sm_c[k] = tuple((s, False) for s in subs) + (tuple((s, True) for s in subs) if se else ())
+        return res
     def norm(it):
-        if len(it := tuple(it)) == 1: return it
-        dead = []
-        by_p = {}
-        kd = {}
-        for a in it: push(by_p, a[:-1], a[-1][:2]) if a and not a[-1][2] and not a[-1][3] else dead.append(a)
+        if len(it := tuple(dict.fromkeys(it))) <= 1: return it
+        if (hit := norm_memo.get(it)) is not None: return hit
+        dead, by_p, kd, b1, kd2 = [], {}, {}, {}, []
+        for a in it:
+            if a and not a[-1][2] and not a[-1][3]: push(by_p, a[:-1], a[-1][:2])
+            else: dead.append(a)
         for p, ivs in by_p.items():
             (lo, hi), *ivs = sorted(ivs)
             for a, b in ivs:
                 if a > hi + 1: lo, hi, _ = a, b, dead.append(p + ((lo, hi, E, False),))
                 else: hi = max(hi, b)
             dead.append(p + ((lo, hi, E, False),))
-        for a in sorted(set(dead), key=lambda a: (len(a), sum(x[3] for x in a), sum(len(x[2]) for x in a), sum(x[0] - x[1] for x in a))):
-            if not (a and any(all(y[2] <= x[2] and y[3] <= x[3] and y[0] <= x[0] and x[1] <= y[1] for x, y in zip(a, b)) for b in kd.get(len(a), ()))): kd.setdefault(len(a), []).append(a)
+        for a in sorted(dict.fromkeys(dead), key=lambda a: (len(a), sum(x[3] for x in a), sum(len(x[2]) for x in a), sum(x[0] - x[1] for x in a))):
+            la = len(a)
+            if la == 1 and len(a[0][2]) <= 4:
+                lo0, hi0, ts0, se0 = a[0]
+                if any(blo <= lo0 and hi0 <= bhi for mk in _sub_masks(ts0, se0) for blo, bhi in b1.get(mk, ())): continue
+                b1.setdefault((ts0, se0), []).append((lo0, hi0))
+                kd.setdefault(1, []).append(a)
+                continue
+            if la == 2:
+                (lo0, hi0, ts0, se0), (lo1, hi1, ts1, se1) = a
+                if any(b0[0] <= lo0 and hi0 <= b0[1] and b1x[0] <= lo1 and hi1 <= b1x[1]
+                       and b0[3] <= se0 and b1x[3] <= se1 and b0[2] <= ts0 and b1x[2] <= ts1 for b0, b1x in kd2): continue
+                kd2.append(a)
+                continue
+            if not any(all(y[2] <= x[2] and y[3] <= x[3] and y[0] <= x[0] and x[1] <= y[1] for x, y in zip(a, b)) for b in kd.get(la, ())):
+                kd.setdefault(la, []).append(a)
+                if la == 1: b1.setdefault((a[0][2], a[0][3]), []).append((a[0][0], a[0][1]))
+        if kd2: kd[2] = kd2
         one = gl(kd, 0) + [a for a in gl(kd, 1) if len(a[0][2]) <= 1]
-        if len(mul := [a for k, v in kd.items() for a in v if k > 1 or (k and len(a[0][2]) > 1)]) > 512:  # shortcut: keeps 384 cleanest, 128 widest; widen if fuzz finds a loss
-            mul = (ms := sorted(mul, key=lambda a: (sum(x[3] for x in a), sum(len(x[2]) for x in a), sum(x[0] for x in a), tuple((x[0], x[1], sorted(x[2]), x[3]) for x in a))))[:384] + ms[-128:]
-        return tuple(sorted(one + mul, key=lambda a: (len(a), tuple((x[0], x[1], len(x[2]), sorted(x[2]), x[3]) for x in a))))
+        if len(mul := [a for k, v in kd.items() for a in v if k > 1 or (k and len(a[0][2]) > 1)]) > 512:
+            mul = (ms := sorted(mul, key=lambda a: (sum(x[3] for x in a), sum(len(x[2]) for x in a), sum(x[0] for x in a),
+                tuple((x[0], x[1], _fso(x[2]), x[3]) for x in a))))[:384] + ms[-128:]
+        res = tuple(sorted(one + mul, key=lambda a: (len(a), tuple((x[0], x[1], len(x[2]), _fso(x[2]), x[3]) for x in a))))
+        if len(norm_memo) < 65536: norm_memo[it] = res
+        return res
     amf = lambda a, lo, hi, ts, se: a[:-1] + ((a[-1][0] + lo, a[-1][1] + hi, E, False),) if not ts and not se and a and not a[-1][2] and not a[-1][3] else a + ((lo, hi, ts, se),)
-    lc, hc, slo, shi = {}, {}, (lambda s: lc[s] if s in lc else lc.setdefault(s, 1 if s[0] != "G" else 0 if () in s[2] else min(sum(x[0] for x in a) for a in s[2]))), (lambda s: hc[s] if s in hc else hc.setdefault(s, 1 if s[0] != "G" else max(sum(x[1] for x in a) for a in s[2])))
-    dlo, dhi, has8, se8 = (lambda sh: sum(map(slo, sh))), (lambda sh: sum(map(shi, sh))), (lambda sh: any(s[0] == "T" or (s[0] in "PB" and s[2]) for s in sh)), (lambda sh: any((s[0] == "T" and s[2]) or (s[0] == "B" and s[3]) for s in sh))
+    lc, hc, dlo_c, dhi_c = {}, {}, {}, {}
+    slo = lambda s: 1 if s[0] != "G" else (lc[s] if s in lc else lc.setdefault(s, 0 if () in s[2] else min(sum(x[0] for x in a) for a in s[2])))
+    shi = lambda s: 1 if s[0] != "G" else (hc[s] if s in hc else hc.setdefault(s, max(sum(x[1] for x in a) for a in s[2])))
+    dlo = lambda sh: dlo_c[sh] if sh in dlo_c else dlo_c.setdefault(sh, sum(slo(s) for s in sh))
+    dhi = lambda sh: dhi_c[sh] if sh in dhi_c else dhi_c.setdefault(sh, sum(shi(s) for s in sh))
+    has8 = lambda sh: any(s[0] == "T" or (s[0] in "PB" and s[2]) for s in sh)
+    se8 = lambda sh: any((s[0] == "T" and s[2]) or (s[0] == "B" and s[3]) for s in sh)
     def okq(sh, q):
         if not (rc := q and q[1]) or not sh or (sh[0][0] != "B" and ((len(sh) < q[3] and dhi(sh) < q[3]) or (q[0] is None and not q[2]))): return not q or (bool(sh) and (sh[0][0] == "B" or len(sh) >= q[3] or dhi(sh) >= q[3]))
         for s in reversed(sh[1:] if sh[0][0] == "B" else sh):
-            st = "8" if s[0] == "T" else s[1]
-            rem = shi(s)
+            st, rem = "8" if s[0] == "T" else s[1], shi(s)
             while rem and (q[0] is None or st in (q[0], ".")):
                 if not (rc := rc - (tk := min(rem, rc))) and not (q := q[2]): return True
                 rem, rc = rem - tk, rc or q[1]
@@ -2298,18 +2349,32 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
             if not na: return
             if na != [()]: out += (("G", s[1], norm(na)),)
         return out
-    def put(sh, meta):  # merge stacks differing only in the top G slot; drop dominated top8 slots
-        S, X = bk.setdefault(meta, ({}, {}))
+    def put(sh, meta):  # merge stacks differing only in the top G slot; defer norm() until step end
+        if (slot := bk.get(meta)) is None: slot = bk[meta] = ({}, {}, {})
+        S, X, G = slot
         if sh in S: return
         g = sh and sh[-1][0] == "G"
+        if g:
+            gk = (sh[:-1], sh[-1][1])
+            if gk in G:
+                G[gk].extend(sh[-1][2])
+                return
+            alts = list(sh[-1][2])
+            if sh[:-1] in S:
+                del S[sh[:-1]]
+                alts.append(())
+            G[gk] = alts
+            X[("p", sh[:-1])] = gk
+            return
+        if (gk := X.get(("p", sh))) is not None:
+            G[gk].append(())
+            return
         o = None
-        if g and (o := X.get(("G", sh[:-1], sh[-1][1]))) in S: sh = o[:-1] + (("G", sh[-1][1], norm(o[-1][2] + sh[-1][2])),)
-        elif g and (o := sh[:-1]) in S: sh = o + (("G", sh[-1][1], norm(sh[-1][2] + ((),))),)
-        elif (o := X.get(("p", sh))) in S: sh = sh + (("G", o[-1][1], norm(o[-1][2] + ((),))),)
-        elif sh and sh[0][0] == "T" and (o := X.get(("T", sh[1:]))) in S and ((le := o[0][1] <= sh[0][1] and o[0][2] <= sh[0][2]) or (sh[0][1] <= o[0][1] and sh[0][2] <= o[0][2])): sh = o if le else sh
+        if (sh and sh[0][0] == "T" and (o := X.get(("T", sh[1:]))) in S
+                and ((le := o[0][1] <= sh[0][1] and o[0][2] <= sh[0][2]) or (sh[0][1] <= o[0][1] and sh[0][2] <= o[0][2]))):
+            sh = o if le else sh
         else: o = None
         S[sh] = S.pop(o, None)
-        if sh and sh[-1][0] == "G": X[("G", sh[:-1], sh[-1][1])] = X[("p", sh[:-1])] = sh
         if sh and sh[0][0] == "T": X[("T", sh[1:])] = sh
     def emit(sh, d8, l8, wt, std, dp): put(sh, (d8, bur.setdefault((sh, d8, wt, std, dp), l8) if sh and sh[0][0] == "B" and sh[0][2] else l8, wt, std, dp))
     states = {_QT0: None}
@@ -2322,10 +2387,12 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
             states = nx or {_QT0: None}
             continue
         if kind == 4 and not any(sh and sh[-1][0] == "P" for (sh, *_) in states): continue
-        (cap, R), bk, bur = ((None, r_e) if has_rst else (max(r_e + 2, 8), None)), {}, {}
+        (cap, R), bk, bur, okc, rbc, clc = ((None, r_e) if has_rst else (max(r_e + 2, 8), None)), {}, {}, {}, {}, {}
+        _okq = lambda s: okc[s] if s in okc else okc.setdefault(s, okq(s, bq))
+        _clm = lambda s: s if R is None else (clc[s] if s in clc else clc.setdefault(s, clamp(s, R)))
         for (sh, d8, l8, wt, std, dp) in states:
             for sh2, er in [(sh, False)] + ([(sh[:-1], sh[-1][1])] if sh and sh[-1][0] == "P" and not sh[-1][2] else []):
-                if not okq(sh2, bq) or (kind in _QT185 and (sh2 := clamp(sh2, R)) is None): continue
+                if not _okq(sh2) or (kind in _QT185 and (sh2 := _clm(sh2)) is None): continue
                 std2 = std if er is False else 3 if std == 4 else 1 if std == 2 and er == "8" else std
                 if kind == 1 and not (sh2 and sh2[-1][0] == "P"):
                     if sh2 and dlo(sh2) == 0 and ((t == "8" and not d8) or wt == 1):
@@ -2340,7 +2407,8 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
                     if sh2[-1][0] == "P":
                         if sh2[-1][1] != t: continue
                         ns = frozenset({h}) if hl else E
-                        bsh = rebuild(sh2[:-1], lt, lv, r_e - 1, len(sh2) < 16 or (step & 15) == 0)
+                        p_sh, fl = sh2[:-1], len(sh2) < 16 or (step & 15) == 0
+                        bsh = rbc[rk] if (rk := (p_sh, fl)) in rbc else rbc.setdefault(rk, rebuild(p_sh, lt, lv, r_e - 1, fl))
                         std3 = ((2 if std2 > 1 and not se8(bsh[:1]) else 1) if std2 and (d8 or has8(bsh[:1])) else 0) if t == "8" else std2
                         f1 = (((1, 1, ns, False),),)
                         nl = l8
@@ -2348,7 +2416,10 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
                         elif bsh and bsh[-1][0] == "G" and bsh[-1][1] == t:
                             fit = [amf(a, 1, 1, ns, False) if a else f1[0] for a in bsh[-1][2] if len(a) < 2 or (not a[-1][2] and not a[-1][3] and not ns)]
                             over = tuple(a for a in bsh[-1][2] if len(a) >= 2 and (a[-1][2] or a[-1][3] or ns))
-                            outs = ([bsh[:-1] + (("G", t, norm(fit)),)] if fit else []) + ([bsh[:-1] + (("G", t, over), ("G", t, f1))] if over else [])
+                            outs = (
+                                ([bsh[:-1] + (("G", t, tuple(fit) if R is None else norm(fit)),)] if fit else [])
+                                + ([bsh[:-1] + (("G", t, over), ("G", t, f1))] if over else [])
+                            )
                         else: outs = [bsh + (("G", t, f1),)]
                         for sh3 in filter(lambda x: x is not None, (clamp(x, R) for x in outs)): emit(sh3, d8, nl, wt, std3, dp)
                         continue
@@ -2374,7 +2445,8 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
                                 if not ts and not ns and not se and not nse: g.append(a)
                                 else: g += [amf(a[:-1], 1, 1, ns, nse)] * (lo == 1) + [amf(amf(a[:-1], max(1, lo - 1), hi - 1, ts, se), 1, 1, ns, nse)] * (hi > 1)
                             for (dp2, nw, std3, only), al in grp.items():
-                                if (sh3 := clamp((pre[:1] if only else pre) + (("G", t, norm(al)),), R)) is not None: emit(sh3, d8, l8, nw, std3, dp2)
+                                sh_c = (pre[:1] if only else pre) + (("G", t, tuple(al) if R is None else norm(al)),)
+                                if R is None or (sh_c := clamp(sh_c, R)) is not None: emit(sh_c, d8, l8, nw, std3, dp2)
                         if not (sj[0] == "G" and () in sj[2]): break
                 elif kind == 3 and sh2:
                     if sh2[-1][0] == "P":
@@ -2390,12 +2462,23 @@ def _dispatch8(text):  # (closed, last kDataLoaded handle): SKSE64 stack automat
                                 g = grp.setdefault((((1 if se else 2) if std2 > 1 else 1) if std2 and (d8 or h8) else 0) if sj[1] == "8" else std2, [])
                                 if lo == 1: g.append(a[:-1])
                                 if hi > 1: g.append(amf(a[:-1], max(1, lo - 1), hi - 1, ts, se))
-                            for std3, al in grp.items(): emit(pre if (na := norm(al)) == ((),) else pre + (("G", sj[1], na),), d8, l8, max(wt, 2 if er is not False and not d8 else 0), std3, dp)
+                            for std3, al in grp.items():
+                                emit(pre if not any(al) else pre + (("G", sj[1], tuple(al)),),
+                                     d8, l8, max(wt, 2 if er is not False and not d8 else 0), std3, dp)
                         if not (sj[0] == "G" and () in sj[2]): break
                 elif kind == 4 and not (sh2 and sh2[-1][0] == "P"): put(sh2, (d8, l8, wt, std2, dp))
-        if bk: states = {(sh, *meta): None for meta, (S, _) in bk.items() for sh in S}
+        if bk:
+            ns_map = {}
+            for meta, (S, _, G) in bk.items():
+                for sh in S: ns_map[(sh, *meta)] = None
+                for (pre, gt), alts in G.items(): ns_map[(pre + (("G", gt, norm(alts)),), *meta)] = None
+            states = ns_map
         if len(states) > 192:  # shortcut: stratified beam keeps each class's cleanest and deepest stacks
-            grp, c0 = {}, lambda s: min((sum(x[0] for x in a), sum(x[3] for x in a), sum(len(x[2]) for x in a)) for a in s[2] if a)
+            grp = {}
+            def c0(s):
+                if (v := c0_c.get(s)) is None:
+                    v = c0_c[s] = min((sum(x[0] for x in a), sum(x[3] for x in a), sum(len(x[2]) for x in a)) for a in s[2] if a)
+                return v
             tc = lambda sh: (dlo(sh), tuple(map(sum, zip(*((0, 0, 0), *(c0(s) for s in sh if s[0] == "G" and () not in s[2]))))), min((c0(s) for s in sh if s[0] == "G"), default=(0, 0, 0)), dhi(sh))
             for k in states: grp.setdefault((k[1], has8(k[0][:1]), k[2], k[3], se8(k[0][:1]), k[4], k[5], min(dlo(k[0]), 2), min(slo(k[0][-1]), 2) if k[0] else 0, k[0][-1][:2] if k[0] else ()), []).append(k)
             states = dict.fromkeys(x for g in grp.values() for f in (lambda k: tc(k[0]), lambda k: -dhi(k[0])) for x in sorted(g, key=f)[:max(4, 96 // len(grp))])

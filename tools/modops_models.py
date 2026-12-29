@@ -63,7 +63,7 @@ def _unwrap(path):  # an npm-style .cmd gives its .exe, or node and its script
     if os.name != "nt" or extcf(path) not in _QT34: return str(path)
     with _sup(OSError):
         hits = _SHIM.findall(rtext(path.with_suffix(".cmd")))
-        if hits and (target := path.parent / hits[-1]).is_file() and not target.is_symlink():
+        if hits and isf(target := path.parent / hits[-1]) and not target.is_symlink():
             if extcf(target) == ".exe": return str(target)
             if (node := _find("node")) and cf_end(node, ".exe"): return node, str(target)
     return
@@ -104,7 +104,7 @@ def _resting(key):
     with _sup(OSError, ModelGuardError, TypeError, ValueError, KeyError, AttributeError):
         why, until = _state()["rest"][key]
         return why if time.time() < until and not (why == "SIGNED_OUT" and _login_time(key) > until - _REST_S[why]) else None  # a new sign-in counts at once
-def _login_time(name): return fmtime(p) if name in HARNESSES and "login" in HARNESSES[name] and (p := Path.home() / HARNESSES[name]["login"]).is_file() else 0.0
+def _login_time(name): return fmtime(p) if name in HARNESSES and "login" in HARNESSES[name] and isf(p := Path.home() / HARNESSES[name]["login"]) else 0.0
 def _rest(key, why, seconds=0):
     with _sup(OSError, ModelGuardError): _state(lambda d: upd_d(d, "rest", {key: [why, time.time() + (seconds or _REST_S[why])]}))
 def _note_lack(rows, translators):
@@ -343,7 +343,7 @@ def _ensure_omp_profile(ext=False):
     return agent
 def _omp_has_oauth_login(provider="openai-codex", kind="oauth%"):  # kind %: any credential, so a key too
     dbfile = _omp_profile_agent() / "agent.db"
-    if not dbfile.is_file(): return False
+    if not isf(dbfile): return False
     try:
         with contextlib.closing(sqlite3.connect(f"file:{dbfile.as_posix()}?mode=ro", uri=True, timeout=1)) as db:
             return db.execute("SELECT EXISTS(SELECT 1 FROM auth_credentials WHERE provider=? AND lower(credential_type) LIKE ? AND coalesce(disabled_cause,'')='' LIMIT 1)", (provider, kind)).fetchone()[0] == 1
@@ -439,7 +439,7 @@ def agy_isolation_canary(profile_dir, *, runner=None, version=None, settings=Non
         if out.get("reason") == "TIMEOUT_TREE_TERMINATED": return {"schema": AGY_CANARY_SCHEMA, "status": "UNSAFE_TOOLS", "reason": "TIMEOUT"}  # proves nothing: ask again later
         no_file = not marker.exists()
         no_child = not child.exists()
-        unexpected = sum(1 for p in Path(wd).rglob("*") if p.is_file())
+        unexpected = sum(1 for p in Path(wd).rglob("*") if isf(p))
         parsed = False
         if out.get("status") == "OK":
             with _sup(TypeError, ValueError, UnicodeError): parsed = _parse_answer(out["stdout"], "agy") == {"isolated": True}
@@ -536,9 +536,13 @@ class _DeadlineSocket:
         if mode != "rb": raise ValueError("read-only HTTP socket expected")
         return io.BufferedReader(_DeadlineReader(self.sock.dup(), self.deadline))
     def close(self): self.sock.close()
+_REAL_HTTP_CONN = http.client.HTTPConnection
+def _nt_listening(): return __import__("modops_win32").tcp_listening_pids(loopback_only=True)
 def _http_json(url, *, payload=None, timeout=3):
     deadline = time.monotonic() + max(0.1, min(MAX_TIMEOUT, float(timeout)))
     parsed = urlsplit(local_url(url))
+    if os.name == "nt" and http.client.HTTPConnection is _REAL_HTTP_CONN and parsed.hostname in LOOPBACK and parsed.port not in _nt_listening():
+        raise ConnectionRefusedError(10061, f"loopback port {parsed.port} not listening")
     body = _jd(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
     conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=_http_time_left(deadline))
     try:
@@ -631,10 +635,18 @@ def call_provider(entry, prompt, *, model=None, image_bytes=None, mime=None, tim
     return ans
 def _port_open(port, timeout=PROBE_TIMEOUT, host="127.0.0.1"):
     try:
-        with socket.create_connection((host, int(port)), timeout=timeout): return True
+        if not 0 < (p := int(port)) <= 65535: return False
+        if os.name == "nt" and host in LOOPBACK: return p in _nt_listening()
+        with socket.socket(socket.AF_INET6 if ":" in str(host) else socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.settimeout(timeout)
+            return sock.connect_ex((host, p)) == 0
     except (OSError, ValueError, TypeError): return False
+_REAL_PORT_OPEN = _port_open
 def _unit(v): return type(v) in (int, float) and 0 <= v <= 1
 def _probe_ports(ports, probe):
+    if probe is _REAL_PORT_OPEN and os.name == "nt":
+        pids = _nt_listening()
+        return {p: (isinstance(p, int) and p in pids) for p in ports}
     with concurrent.futures.ThreadPoolExecutor(len(ports) or 1) as pool:
         return dict(zip(ports, pool.map(lambda p: bool(probe(p)), ports)))
 def _port(url):
@@ -813,7 +825,7 @@ def _harness_row(name, config, *, raw, local_ids, ask, light, profile_dir, up):
             live_by_port = {_port(u): set(ms) for u, ms in _LIVE_ENGINES.values() if ms}
             pi_ids = [f"{p}/{m['id']}" for p, v in provs.items() if light or up(_port(v["baseUrl"])) for m in v["models"]]
             if not light and live_by_port:
-                served = [i for i in pi_ids if i.partition("/")[2] in gt(live_by_port, _port(gs(provs.get(i.partition("/")[0], {}), "baseUrl")))]
+                served = [i for i in pi_ids if i.partition("/")[2] in gt(live_by_port, _port(gs(gd(provs, i.partition("/")[0]), "baseUrl")))]
                 pi_ids = served + [i for i in pi_ids if i not in served]
             local_ids = pi_ids + local_ids
         try:
@@ -1145,7 +1157,7 @@ def discover_launchers(*, env=None, roots=None):
     for d in dict.fromkeys(dirs):
         for name, spec in _LAUNCHERS.items():
             with _sup(OSError):  # locked BitLocker, denied or offline drives
-                if spec["id"] not in found and (f := d / name).is_file() and _no_link_chain(f):
+                if spec["id"] not in found and isf(f := d / name) and _no_link_chain(f):
                     found[spec["id"]] = {**spec, "script": str(f)}
                     seen_ports.add(spec["port"])
         skip_dyn = d in host_dirs and ("unittest" in sys.modules or e.get("MODOPS_NO_HOST_LAUNCHERS") == "1")
@@ -1200,7 +1212,7 @@ def _entry_list(block, key, id_key):
     return [{id_key: k, **v} for k, v in raw.items() if is_dict(v)] if is_dict(raw) else ([x for x in raw if is_dict(x)] if is_list(raw) else [])
 def set_first(settings_path, name):
     path = Path(settings_path) if settings_path else LOCAL_SETTINGS
-    data = read_json(path) if path.is_file() else {}
+    data = read_json(path) if isf(path) else {}
     if not is_dict(data) or not is_dict(data.setdefault("models",
         {})): raise ValueError("settings file must hold a JSON object with an object 'models' section")
     names = [r["name"] for r in detect(settings=settings_path, light=True)["backends"]]

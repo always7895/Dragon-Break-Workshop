@@ -103,11 +103,12 @@ class SortAndConflictSmoke(FakeMO2, unittest.TestCase):
         mk_i = lambda cnt, ids, hedr=1.71: {"flags": 0, "new_records": cnt, "new_ids": ids, "hedr_version": hedr}
         self.assertEqual(["NEW_FORMID_OUT_OF_RANGE"] * 3 + ["ELIGIBLE"], [eligibility(mk_i(1, [i], 1.7))[1] for i in (0x000, 0x100, 0x7FF, 0x800)])
         self.assertEqual(((2, (True, "ELIGIBLE")), "NEW_FORMID_OUT_OF_RANGE", "TOO_MANY_NEW_RECORDS", "ESM_MASTER",
-                          (True, "ELIGIBLE"), (True, "ELIGIBLE"), "TOO_MANY_NEW_RECORDS", "NEW_FORMID_OUT_OF_RANGE"),
+                          "NEW_FORMID_OUT_OF_RANGE", (True, "ELIGIBLE"), (True, "ELIGIBLE"), "TOO_MANY_NEW_RECORDS", "NEW_FORMID_OUT_OF_RANGE"),
                          ((info["new_records"], eligibility(info)), eligibility(scan_formids(self.make_mod("Bad", "Bad.esp", real_tes4(records=[(0x1000, 0)]))))[1],
                           eligibility(scan_formids(self.make_mod("Many", "Many.esp", real_tes4(records=[(0x800, 0)] * 4096, grouped=True))))[1],
                           eligibility(scan_formids(self.make_mod("Master", "Master.esp", esm_b)))[1],
-                          eligibility(mk_i(2, [0x000, 0xFFF])), eligibility(mk_i(4095, [0x000, 0xFFF])), eligibility(mk_i(4096, [0xFFF]))[1], eligibility(mk_i(1, [0x1000]))[1]))
+                          eligibility(mk_i(2, [0x000, 0xFFF]))[1], eligibility(mk_i(2, [0x001, 0xFFF])),
+                          eligibility(mk_i(4095, [0x001, 0xFFF])), eligibility(mk_i(4096, [0xFFF]))[1], eligibility(mk_i(1, [0x1000]))[1]))
         pa = self.make_mod("M1", "A.esp", real_tes4(records=[(0x800, 0)]))
         self.make_mod("M2", "B.esp", real_tes4(masters=["A.esp"], records=[(0x01000801, 0)]))
         self.make_mod("M3", "C.esl", real_tes4(records=[(0x801, 0)]))

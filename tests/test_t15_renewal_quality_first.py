@@ -175,7 +175,8 @@ class QualityVfsRank(FakeMO2, unittest.TestCase):
                "Kanjs - Nests and Eggs PBRed", "Wet and Cold - Cleaned and Upscaled PBR", "Illustrious Whiterun 8K PBR"]
         ae(["Kanjs - Nests and Eggs PBRed", "Wet and Cold - Cleaned and Upscaled PBR", "Illustrious Whiterun 8K PBR", "Vanilla PBR AIO",
             "Rocks Complex Parallax",
-                          "Rocks 4K", "Skyking Alchemy Ingredients", "Wet and Cold SE 2.4.0", "Skyland Whiterun", "Rocks 1K"], modops.sort_mods([e(n) for n in low]))  # ties keep catalogue order
+            "Rocks 4K", "Skyking Alchemy Ingredients", "Wet and Cold SE 2.4.0", "Skyland Whiterun", "Rocks 1K"],
+            modops.sort_mods([e(n, priority=i) for i, n in enumerate(low)]))  # ties break by intrinsic catalog priority
         ae(["Plain Rocks", "Rocks 4K"], modops.sort_mods([e("Rocks 4K"), e("Plain Rocks")], self.mo2))  # PBRNifPatcher folder on disk
         for k in ("requires", "dependencies", "after"):  # an explicit edge beats the quality rank
             ae(["Skyland Whiterun", "Illustrious Whiterun 8K PBR"], modops.sort_mods([e("Illustrious Whiterun 8K PBR"), e("Skyland Whiterun",

@@ -41,6 +41,9 @@ SHARD_HEAVY = frozenset((
     "test_v190_minimal_oauth_agent", "test_v1101_click_filter",
     "test_e9_done_report", "test_w21_pairs_flow", "test_action_qa",
     "test_smoke_models_zero_dependency", "test_smoke_launcher", "test_f2_critical_gates",
+    "test_w20_x10", "test_doc_enforcement", "test_smoke_cht_fill_go", "test_m2_bootstrap_hw",
+    "test_p3_conflict_patch", "test_capstone_go_gates", "test_property_regressions",
+    "test_smoke_tune", "test_w20_lod", "test_qa_coc_fork",
 ))
 CRITICAL_MODULES = frozenset((
     "test_smoke_service", "test_smoke_models_zero_dependency", "test_smoke_models",
@@ -130,12 +133,15 @@ def _expected_count(tests_dir, modules, env):
     last = (proc.stdout.split() or [""])[-1]
     return int(last) if last.isdigit() else None
 
-def _worker_env(tests_dir, temp_dir, pycache_dir):
+def _worker_env(tests_dir, temp_dir, pycache_dir, prebuilt_exe=None):
     tools_dir = str(tests_dir.parent / "tools")
     existing = os.environ.get("PYTHONPATH", "")
     py_path = f"{tools_dir}{os.pathsep}{existing}" if existing else tools_dir
     # Workers and their children read the prewarmed bytecode; only the prewarm writes it.
-    return dict(os.environ, TEMP=temp_dir, TMP=temp_dir, PYTHONPATH=py_path, PYTHONPYCACHEPREFIX=pycache_dir, PYTHONDONTWRITEBYTECODE="1")
+    env = dict(os.environ, TEMP=temp_dir, TMP=temp_dir, PYTHONPATH=py_path, PYTHONPYCACHEPREFIX=pycache_dir, PYTHONDONTWRITEBYTECODE="1")
+    if prebuilt_exe:
+        env["MODOPS_PREBUILT_EXE"] = str(prebuilt_exe)
+    return env
 
 _AST_CACHE: dict = {}
 _AST_LOCK = threading.Lock()
@@ -266,8 +272,9 @@ def _discover_module_targets(tests_dir, module_name, _temp_dir=""):
             (unshardable if hook else shardable).extend(f"{module_name}.{name}.{m}" for m in tests)
     if not shardable:
         return [[module_name]]
-    chunks = min(SHARD_MAX_CHUNKS, max(2, BATCH_WEIGHT_OVERRIDES.get(module_name, 10000) // 2000))
-    shard_lim = 1 if module_name == "test_counterexamples_invariants" else (max(2, (len(shardable) + chunks - 1) // chunks) if is_heavy else SHARD_SIZE)
+    chunks = min(SHARD_MAX_CHUNKS, max(2, BATCH_WEIGHT_OVERRIDES.get(module_name, 10000) // 1200))
+    one_per = module_name in ("test_counterexamples_invariants", "test_u1_master_pipeline_gates")
+    shard_lim = 1 if one_per else (max(2, (len(shardable) + chunks - 1) // chunks) if is_heavy else SHARD_SIZE)
     if len(shardable) <= shard_lim:
         return [[module_name]]
     targets = [shardable[i:i + shard_lim] for i in range(0, len(shardable), shard_lim)]
@@ -351,8 +358,11 @@ _WORKER_CODE = (
     "os.chdir(tdir)\n"
     "if tdir not in sys.path:\n"
     "    sys.path.insert(0, tdir)\n"
-    "import fixture\n"
+    "import fixture, modops_shared\n"
+    "for _p in sorted((pathlib.Path(tdir).parent / 'tools').glob('*.py')):\n"
+    "    __import__(_p.stem)\n"
     "base_env, base_path, base_mods = os.environ.copy(), sys.path[:], set(sys.modules)\n"
+    "stdlib_roots = frozenset(sys.stdlib_module_names)\n"
     "snaps = {}\n"
     "for mn, mod in list(sys.modules.items()):\n"
     "    if mod is not None and (mn == 'fixture' or mn.startswith('modops')):\n"
@@ -360,10 +370,12 @@ _WORKER_CODE = (
     "        ctrs = {k: (type(v), v.copy()) for k, v in md.items() if not k.startswith('__') and type(v) in (dict, list, set)}\n"
     "        vals = {k: v for k, v in md.items() if not k.startswith('__') and k not in ctrs}\n"
     "        snaps[mn] = (set(md), ctrs, vals)\n"
+    "_KEEP_LRU = frozenset(('_han_tables', '_decode_stats', '_tables', '_qa_tables'))\n"
     "def _reset():\n"
     "    mock.patch.stopall()\n"
+    "    modops_shared.clear_all_caches()\n"
     "    for mn in list(sys.modules):\n"
-    "        if mn not in base_mods or mn.startswith('test_'):\n"
+    "        if mn.startswith('test_') or (mn not in base_mods and mn.split('.', 1)[0] not in stdlib_roots):\n"
     "            sys.modules.pop(mn, None)\n"
     "    for mn, (keys, ctrs, vals) in snaps.items():\n"
     "        mod = sys.modules.get(mn)\n"
@@ -386,20 +398,20 @@ _WORKER_CODE = (
     "        for k, val in vals.items():\n"
     "            if md.get(k) is not val:\n"
     "                md[k] = val\n"
-    "            cc = getattr(val, 'cache_clear', None)\n"
-    "            if callable(cc):\n"
+    "            if k not in _KEEP_LRU and callable(cc := getattr(val, 'cache_clear', None)):\n"
     "                cc()\n"
     "    os.environ.clear()\n"
     "    os.environ.update(base_env)\n"
     "    sys.path[:] = base_path\n"
     "    tempfile.tempdir = None\n"
     "    os.chdir(tdir)\n"
+    "    if os.path.normcase(os.getcwd()) != os.path.normcase(tdir):\n"
+    "        raise RuntimeError('cwd invariance violated')\n"
     "for raw in sys.stdin:\n"
     "    req = json.loads(raw)\n"
     "    sub, tag = req['temp'], req['tag']\n"
     "    buf = io.StringIO()\n"
     "    ok, ran, skipped = False, None, 0\n"
-    "    _reset()\n"
     "    os.environ['TEMP'] = os.environ['TMP'] = sub\n"
     "    try:\n"
     "        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):\n"
@@ -420,6 +432,42 @@ _WARM_LOCK = threading.Lock()
 _WARM_PROCS: list = []
 _WARM_TESTS_DIR: str = ""
 _WARM_COUNT = 0
+_PREBUILT_EXE: str = ""
+_REAL_SUBPROCESS_RUN = subprocess.run
+_CSC_EXE = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
+_LAUNCHER_USERS = frozenset(("test_smoke_launcher", "test_smoke_service", "test_property_bug_regressions"))
+
+
+def _prebuilt_launcher(tests_dir, pycache_dir, modules):
+    if subprocess.run is not _REAL_SUBPROCESS_RUN or not _CSC_EXE.is_file() or not (_LAUNCHER_USERS & set(modules)):
+        return ""
+    ldir = tests_dir.parent / "tools" / "launcher"
+    build = ldir / "build.ps1"
+    if not build.is_file():
+        return ""
+    h = hashlib.sha256()
+    for p in sorted(ldir.iterdir()):
+        if p.is_file() and p.suffix.lower() in (".cs", ".ps1", ".ico", ".png", ".jpg", ".manifest"):
+            h.update(p.name.encode("utf-8"))
+            h.update(p.read_bytes())
+    target = Path(pycache_dir) / f"DragonBreak-{h.hexdigest()[:16]}.exe"
+    if target.is_file() and target.stat().st_size > 0:
+        return str(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".tmp.exe")
+    try:
+        res = _REAL_SUBPROCESS_RUN(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(build), "-OutputFile", str(tmp), "-NoManifest"],
+            cwd=tests_dir.parent, capture_output=True, text=True, timeout=120, check=False,
+        )
+        if res.returncode == 0 and tmp.is_file():
+            os.replace(tmp, target)
+            return str(target)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    finally:
+        tmp.unlink(missing_ok=True)
+    return ""
 
 
 def _close_warm_workers():
@@ -440,7 +488,7 @@ def _get_warm_worker(tests_dir_str, temp_root, pycache_dir):
     wtemp = tempfile.mkdtemp(prefix="w-", dir=temp_root)
     proc = subprocess.Popen(
         [sys.executable, "-B", "-c", _WORKER_CODE, tests_dir_str], cwd=tests_dir_str,
-        env=_worker_env(Path(tests_dir_str), wtemp, pycache_dir), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        env=_worker_env(Path(tests_dir_str), wtemp, pycache_dir, _PREBUILT_EXE), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", bufsize=1,
     )
     _WARM_TLS.proc, _WARM_TLS.tdir, _WARM_TLS.wtemp = proc, tests_dir_str, wtemp
@@ -489,7 +537,7 @@ def _run_warm(tests_dir_str, label, targets, temp_root, timeout_s, pycache_dir):
 
 def _run_isolated(tests_dir_str, label, targets, sub, timeout_s, pycache_dir):
     tests_dir = Path(tests_dir_str)
-    env = _worker_env(tests_dir, sub, pycache_dir)
+    env = _worker_env(tests_dir, sub, pycache_dir, _PREBUILT_EXE)
     cmd = [sys.executable, "-B", "-m", "unittest", *targets]
     t0 = time.monotonic()
     try:
@@ -589,8 +637,9 @@ def main(argv=None):
     pool_w = max(1, min(ns.workers, (os.cpu_count() or ns.workers) - wait_w)) if wait_w else 1
     pool = ThreadPoolExecutor(max_workers=pool_w)  # CPU lanes plus the wait lane never exceed the CPU count
     wait_pool = ThreadPoolExecutor(max_workers=wait_w) if wait_w else pool
-    global _WARM_TESTS_DIR
+    global _WARM_TESTS_DIR, _PREBUILT_EXE
     _WARM_TESTS_DIR = str(tests_dir)
+    _PREBUILT_EXE = _prebuilt_launcher(tests_dir, pycache_dir, modules)
     try:
         tasks = []
         batchable = []
@@ -649,6 +698,7 @@ def main(argv=None):
         found = count_box[0]
     finally:
         _WARM_TESTS_DIR = ""
+        _PREBUILT_EXE = ""
         _close_warm_workers()
         for executor in {pool, wait_pool}:
             executor.shutdown(wait=False, cancel_futures=True)  # Ctrl-C: queued targets never start

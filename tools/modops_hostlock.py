@@ -1,4 +1,4 @@
-import argparse, ctypes, csv, hashlib, io, json, os, re, secrets, shlex, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import argparse, ctypes, csv, hashlib, io, json, os, secrets, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 from contextlib import contextmanager, suppress
 from ctypes import wintypes
 from pathlib import Path
@@ -7,7 +7,7 @@ from modops_shared import (
     is_dict, is_text, mkdirs, owner_gone, owner_record, process_start, read_json_or, run_hidden, terminate_tree, unlink_ok, wapi, write_json, cf, gseq,
     is_list, is_int, load_consts, REPO_ROOT, gl, isf, extcf, gs, ncf, push, fmtime, stemcf,
 )
-from modops_win32 import dll as wdll
+from modops_win32 import apis as _apis, dll as wdll
 load_consts(globals(), "hostlock_c")
 RAM_MIN_BYTES, VRAM_MIN_MIB = 64 * 1024 ** 3, 24 * 1024
 COMFY_BUSY_WAIT_S, COMFY_BUSY_RETRY_S, LLM_RECLAIM_WAIT_S = 6 * 3600, 15, 30
@@ -171,29 +171,30 @@ def _dead_record(path):
 class _SecurityAttributes(ctypes.Structure):
     _fields_ = [("length", wintypes.DWORD), ("descriptor", wintypes.LPVOID), ("inherit", wintypes.BOOL)]
 def _create_mutex(k32, name):
-    a32 = wdll("advapi32")
     sd = wintypes.LPVOID()
-    convert = wapi(a32, "ConvertStringSecurityDescriptorToSecurityDescriptorW", wintypes.BOOL, wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(wintypes.LPVOID), wintypes.LPVOID)
-    if not convert(MUTEX_SDDL, 1, ctypes.byref(sd), None): raise HostLockError(f"host lock guard: SDDL error {ctypes.get_last_error()}")
+    (convert,) = _apis(wdll("advapi32"), "ConvertStringSecurityDescriptorToSecurityDescriptorW:B S D PV V")
+    if not convert(MUTEX_SDDL, 1, ctypes.byref(sd), None):
+        raise HostLockError(f"host lock guard: SDDL error {ctypes.get_last_error()}")
+    create, free = _apis(k32, "CreateMutexExW:H V S D D,LocalFree:V V")
     try:
         sa = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), sd, False)
-        create = wapi(k32, "CreateMutexExW", wintypes.HANDLE, wintypes.LPVOID, wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD)
-        if not (h := create(ctypes.byref(sa), name, 0, MUTEX_ACCESS)): raise HostLockError(f"host lock guard: CreateMutexExW error {ctypes.get_last_error()}")
+        if not (h := create(ctypes.byref(sa), name, 0, MUTEX_ACCESS)):
+            raise HostLockError(f"host lock guard: CreateMutexExW error {ctypes.get_last_error()}")
         return h
-    finally: wapi(k32, "LocalFree", wintypes.LPVOID, wintypes.LPVOID)(sd)
+    finally: free(sd)
 @contextmanager
 def _guard(path):
     if os.name != "nt":  # shortcut: POSIX keeps the rename gap; add fcntl.flock on the lock dir if hosts ever run there
         yield
         return
     k32 = wdll("kernel32")
-    name = "Global\\DBW-HostLock-" + hashlib.sha256(cf(path.absolute()).encode()).hexdigest()[:32]
-    h = _create_mutex(k32, name)
+    wait_fn, rel_fn, close_fn = _apis(k32, "WaitForSingleObject:D H D,ReleaseMutex:B H,CloseHandle:B H")
+    h = _create_mutex(k32, "Global\\DBW-HostLock-" + hashlib.sha256(cf(path.absolute()).encode()).hexdigest()[:32])
     try:
-        if wapi(k32, "WaitForSingleObject", wintypes.DWORD, wintypes.HANDLE, wintypes.DWORD)(h, 30_000) not in (0, 0x80): raise HostLockError("host lock guard busy")
+        if wait_fn(h, 30_000) not in (0, 0x80): raise HostLockError("host lock guard busy")
         try: yield
-        finally: wapi(k32, "ReleaseMutex", wintypes.BOOL, wintypes.HANDLE)(h)
-    finally: wapi(k32, "CloseHandle", wintypes.BOOL, wintypes.HANDLE)(h)
+        finally: rel_fn(h)
+    finally: close_fn(h)
 @contextmanager
 def held(purpose, timeout = 600, poll = 2.0):
     path = lock_path()

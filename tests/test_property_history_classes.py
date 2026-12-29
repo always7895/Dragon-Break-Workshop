@@ -271,7 +271,10 @@ class MergesLoseNothing(unittest.TestCase):
             add, remove, change, ordered = (r.random() < 0.5 for _ in range(4))
             got = cp.merge_items(win, base, lose, add=add, remove=remove, change=change, ordered=ordered)
             b, w, l = map(dict, (base, win, lose))
-            want = {k: (l[k] if change and k in b and k in l and l[k] != b[k] else v) for k, v in w.items() if not (remove and k in b and k not in l)}
+            want = {
+                k: (l[k] if change and k in b and k in l and l[k] != b[k] and v == b[k] else v)
+                for k, v in w.items() if not (remove and k in b and k not in l)
+            }
             want |= {k: v for k, v in l.items() if add and k not in b and k not in want}
             with self.subTest(seed=SEED, i=i, base=base, win=win, lose=lose, flags=(add, remove, change, ordered)):
                 ae(((want, len(got)), got),

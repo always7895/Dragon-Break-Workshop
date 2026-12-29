@@ -1,11 +1,11 @@
 from modops_stability import _swap_dir, _try
-import fnmatch, json, os, re, shutil, struct, subprocess, tempfile, xml.etree.ElementTree as ET
+import os, re, shutil, subprocess, tempfile, xml.etree.ElementTree as ET
 from pathlib import Path
 from modops_shared import (
-    active_plugins_list, atomic_replace_bytes, enable_plugin_lines, hash_file as _hash, is_dict, is_text, mkdirs, qa_table, read_json_or,
+    hash_file as _hash, is_dict, is_text, mkdirs, qa_table, read_json_or,
     sha256_json as _digest, unlink_ok, cf, gseq, is_list, is_int, pf, read_json_dict, load_consts, gl, gt, m2, mp, exi, extcf, gs, isd, isf, relp, fsz,
 )
-from modops_size import _bare, _cf, _linked
+from modops_size import _cf, _linked
 load_consts(globals(), "build_pipeline_c")
 from modops_tool_engine import load_tool_registry, manifest, modops as _modops, need as _need, require_idle
 BODY_PARTS = tuple(manifest("bodyslide")["tree_parts"])

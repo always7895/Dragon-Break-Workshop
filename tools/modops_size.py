@@ -4,9 +4,9 @@ from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 from modops_shared import (
-    as_dict, atomic_replace_bytes, enable_plugin_lines, hash_file, is_dict, is_text, load_consts, mkdirs, read_json, read_json_dict, read_json_or,
-    unlink_ok, write_json, cf, cfo, ga, gmap, gseq, gstr, is_list, text_of, glist, is_int, pf, suniq, REPO_ROOT, gd, gl, gnum, gt, isd, isf, m2, mp,
-    scf, exi, extcf, g0, gs, gt1, ncf, push, relp, fmns, fsz, g2, is_num, rbytes,
+    StatMemo, as_dict, atomic_replace_bytes, enable_plugin_lines, hash_file, is_dict, is_text, load_consts, mkdirs, read_json, read_json_dict,
+    read_json_or, unlink_ok, write_json, cf, cfo, ga, gmap, gseq, gstr, is_list, text_of, glist, is_int, pf, suniq, REPO_ROOT, gd, gl, gnum, gt, isd,
+    isf, m2, mp, scf, exi, extcf, g0, gs, gt1, ncf, push, relp, fmns, fsz, g2, is_num, rbytes,
 )
 from struct import unpack_from as _upf
 load_consts(globals(), "size_c")
@@ -190,8 +190,11 @@ def future_size_entries(ctx, catalogue):
         out.append(row)
     return out
 def cumulative_rows(catalogue, size):
-    size_policy(catalogue)
-    return [r for r in _enabled_rows(catalogue) if selected_entry(r, catalogue, size)]
+    if size == SMOKE:
+        sn = smoke_names()
+        return [r for r in _enabled_rows(catalogue) if cf(gs(r, "name")) in sn]
+    pol = size_policy(catalogue)
+    return [r for r in _enabled_rows(catalogue) if tier_of(r, pol) <= size]
 def _tier_memo(saved=None):
     import modops, modops_stability as st
     if saved is not None:
@@ -567,7 +570,7 @@ def soft_dependencies(files):
         for name in {scf(n) for n in names}: push(refs, name, str(path))
     return refs
 def _swap_blocker(slot, cur, best, cands, soft_refs):
-    plugs = lambda cid: _cf(gt(cands.get(cid, {}), "plugins"))
+    plugs = lambda cid: _cf(gt(gd(cands, cid), "plugins"))
     old = plugs(cur and cur["id"])
     new = plugs(best["id"])
     if any((soft_refs or {}).get(p) for p in old - new): return "SUPERSESSION_ORPHANED_PATCHES"
@@ -649,40 +652,49 @@ def scale_ceiling_report(ctx, catalogue=None, *, policy_path=None, compact_audit
             "compactable_full_slots_freed": freed, "ref_handles": refs, "ref_handles_cap": ref_cap, "ref_handles_headroom": ref_cap - refs if refs else None,
             "refs_per_mod": round(rpm, 2) if rpm else None, "ref_handle_max_mods": ref_max,
             "hardware_recommended_max_tier": hcap, "hardware_ceiling": hw_ceil, "steps_left": steps, "binding_limit": binding, "safe_auto_max_tier": safe}
-def _taxonomy_rules(cfg=None):
-    from modops_sources import _slots_cfg
-    doc = cfg if is_dict(cfg) and cfg.get("subcategory_taxonomy") else _slots_cfg()
-    return gseq(doc, "subcategory_taxonomy"), gmap(doc, "category_quotas")
-def classify_subcategory(entry, cfg=None):
-    from modops_sort import entry_category
-    subs, _ = _taxonomy_rules(cfg)
+_TAX_MEMO = StatMemo(16, copy_on_return=False)
+def _compile_tax(doc):
+    subs = tuple((s["category"], s["id"], re.compile(s["pattern"], re.I), int(s.get("min_target", 5))) for s in gseq(doc, "subcategory_taxonomy"))
+    by_cat = {}
+    for row in subs: push(by_cat, row[0], row)
+    return subs, by_cat, gmap(doc, "category_quotas")
+def _taxonomy_compiled(cfg=None):
+    if is_dict(cfg) and cfg.get("subcategory_taxonomy"): return _compile_tax(cfg)
+    from modops_sources import RENEWAL_SLOTS_FILE, _slots_cfg
+    return _TAX_MEMO.get_or_compute(Path(RENEWAL_SLOTS_FILE), lambda p: _compile_tax(_slots_cfg(p)))
+def _classify_sub(entry, subs, by_cat, entry_category):
     if not subs: return _QT112
     try: raw_cat = entry_category(entry)
     except ValueError: raw_cat = "Core"
     text = f"{gstr(entry, 'name')} {gstr(entry, 'file_name')} {gstr(entry, 'why')} {gstr(entry, 'summary')}"
-    in_cat = [s for s in subs if s["category"] == raw_cat]
-    for s in in_cat:
-        if re.search(s["pattern"], text, re.I): return raw_cat, s["id"]
-    if in_cat: return raw_cat, in_cat[0]["id"]
+    if in_cat := by_cat.get(raw_cat):
+        for _, sid, pat, _ in in_cat:
+            if pat.search(text): return raw_cat, sid
+        return raw_cat, in_cat[0][1]
     if raw_cat in _QT9: return _QT113
-    for s in subs:
-        if re.search(s["pattern"], text, re.I): return s["category"], s["id"]
+    for cat, sid, pat, _ in subs:
+        if pat.search(text): return cat, sid
     return _QT114
+def classify_subcategory(entry, cfg=None):
+    from modops_sort import entry_category
+    subs, by_cat, _ = _taxonomy_compiled(cfg)
+    return _classify_sub(entry, subs, by_cat, entry_category)
 def audit_taxonomy_balance(entries, cfg=None):
-    subs, quotas = _taxonomy_rules(cfg)
+    from modops_sort import entry_category
+    subs, by_cat, quotas = _taxonomy_compiled(cfg)
     on = [e for e in entries if is_dict(e) and gt1(e, "enabled") and not e.get("profile_disabled")]
     cats = dict.fromkeys(quotas, 0)
-    sc = {s["id"]: 0 for s in subs}
+    sc = {row[1]: 0 for row in subs}
     for e in on:
-        c, sid = classify_subcategory(e, cfg)
+        c, sid = _classify_sub(e, subs, by_cat, entry_category)
         if c: cats[c] = g0(cats, c) + 1
         if sid: sc[sid] = g0(sc, sid) + 1
     tot = len(on) or 1
     shares = {c: round(n / tot, 4) for c, n in cats.items()}
     over = {c: {"share": shares[c], "max_share": q["max_share"]} for c, q in quotas.items() if g0(shares, c) > q["max_share"]}
     under = {c: {"share": g0(shares, c), "min_share": q["min_share"]} for c, q in quotas.items() if g0(shares, c) < q["min_share"]}
-    missing = [s["id"] for s in subs if g0(sc, s["id"]) == 0]
-    thin = [s["id"] for s in subs if 0 < g0(sc, s["id"]) < int(s.get("min_target", 5))]
+    missing = [row[1] for row in subs if g0(sc, row[1]) == 0]
+    thin = [row[1] for row in subs if 0 < g0(sc, row[1]) < row[3]]
     return {"schema": "modops.taxonomy-balance.v1", "total": len(on), "categories": cats, "category_shares": shares,
             "overweight_categories": over, "underweight_categories": under, "subcategories": sc,
             "missing_subcategories": missing, "thin_subcategories": thin}
@@ -912,7 +924,7 @@ def execute_renewal(ctx, spec, *, save_mode=None, execute=False, state_dir=None,
     ups = [(s, r) for s, r in sorted(plan.items()) if r["decision"] == "UPGRADE_REPLACE"]
     groups = [[g] for g in ups] if len(ups) <= MAX_WAVES_PER_TIER else [ups[i::MAX_WAVES_PER_TIER] for i in range(MAX_WAVES_PER_TIER)]
     cands = {sl: {c["id"]: c for c in v["candidates"]} for sl, v in slots.items()}
-    plugs_of = lambda sl, cid: list(gt(cands[sl].get(cid, {}), "plugins"))
+    plugs_of = lambda sl, cid: list(gt(gd(cands[sl], cid), "plugins"))
     waves = []
     for i, g in enumerate(groups, 1):
         uid_pfx = "-".join(_QR119.sub("-", sl) for sl, _ in g)[:48]

@@ -1,7 +1,7 @@
 import contextlib, os, re, struct, zlib
 from pathlib import Path
 from modops_conflicts import COMPRESSED, decompress_record, iter_subrecords
-from modops_shared import is_dict, is_text, read_json, sha256_bytes, cf, is_list, uniq, load_consts, REPO_ROOT, gd, gl, gs, ncf, rbytes, strip_s
+from modops_shared import StatMemo, is_dict, is_text, read_json, sha256_bytes, cf, is_list, uniq, load_consts, REPO_ROOT, gd, gl, gs, ncf, rbytes, strip_s
 load_consts(globals(), "bashtags_c")
 class Unknown:
     _instance = None
@@ -406,7 +406,9 @@ class DataFileResolver:
         return list(gd(self._dirs, d.casefold()).values())
     def checksums(self, path):
         if not (found := self._resolve(path)): return
-        return self._crc.setdefault(str(found), file_crc32(found))
+        if file_crc32 is _REAL_CRC32: return _CRC_MEMO.get_or_compute(found, file_crc32)
+        if (hit := self._crc.get(k := str(found))) is None: hit = self._crc[k] = file_crc32(found)
+        return hit
 HEADER_FLAGS = "~FLAGS"
 def _f(partial, merge, phase1, src, note): return {"partial_subrecord": partial, "merge": merge, "phase1": phase1, "src": src, "note": note}
 _TAG_DATA = read_json(REPO_ROOT / 'config/bash-tag-facts.json')
@@ -424,3 +426,4 @@ def file_crc32(path):
     with open(path, "rb") as h:
         for blk in iter(lambda: h.read(1 << 20), b""): crc = zlib.crc32(blk, crc)
     return crc & 0xffffffff
+_CRC_MEMO, _REAL_CRC32 = StatMemo(4096, copy_on_return=False), file_crc32

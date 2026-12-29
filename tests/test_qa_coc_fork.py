@@ -230,16 +230,33 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         self.assertNotEqual(isolated, trace)
         poster = ("void StartClockPoster()\n    {" + src.split("    void StartClockPoster()\n    {", 1)[1].split("    bool PrepareSurvivalPrompt()", 1)[0]).replace("std::chrono::seconds(std::clamp(std::atoi(seconds), 900, 14400))", "std::chrono::milliseconds(120)")
         compile_and_run(rtxt(ROOT / "tests/fixtures/qa_coc_trace_expiry.cpp").replace("// NATIVE_FUNCTIONS", isolated).replace("// POSTER_FUNCTION", poster))
+        cdir = Path(p) if (p := os.environ.get("PYTHONPYCACHEPREFIX")) else None
+        cst = compiler.stat()
         def _run_fx(item):
             idx, (cpp_text, args_list) = item
             fx_dir = self.base / f"fx-{idx}"
             md(fx_dir)
-            src_p = fx_dir / f"dispatch-{idx}.cpp"
-            obj_p = fx_dir / f"dispatch-{idx}.obj"
-            exe_p = fx_dir / f"dispatch-{idx}.exe"
-            put(src_p, cpp_text)
-            built = subprocess.run([str(compiler), "/nologo", "/std:c++20", "/EHsc", f"/Fo:{obj_p}", f"/Fe:{exe_p}", str(src_p)], cwd=fx_dir, env=env, capture_output=True, text=True, timeout=CHILD_LIMIT)
-            runs = [subprocess.run([str(exe_p), *(a if isinstance(a, tuple) else (a,))], capture_output=True, text=True, timeout=CHILD_LIMIT) for a in args_list] if built.returncode == 0 else []
+            src_p, obj_p, exe_p = fx_dir / f"dispatch-{idx}.cpp", fx_dir / f"dispatch-{idx}.obj", fx_dir / f"dispatch-{idx}.exe"
+            cached = cdir / f"qa-coc-{hashlib.sha256(f'{cst.st_size}:{cst.st_mtime_ns}:{cpp_text}'.encode()).hexdigest()[:16]}.exe" if cdir else None
+            if cached is not None and cached.is_file() and cached.stat().st_size > 0:
+                built = subprocess.CompletedProcess([], 0, "", "")
+                run_exe = cached
+            else:
+                put(src_p, cpp_text)
+                cl_cmd = [str(compiler), "/nologo", "/std:c++20", "/EHsc", f"/Fo:{obj_p}", f"/Fe:{exe_p}", str(src_p)]
+                built = subprocess.run(cl_cmd, cwd=fx_dir, env=env, capture_output=True, text=True, timeout=CHILD_LIMIT)
+                run_exe = exe_p
+                if built.returncode == 0 and cached is not None and exe_p.is_file():
+                    try:
+                        cached.parent.mkdir(parents=True, exist_ok=True)
+                        tmp_c = cached.with_suffix(f".{os.getpid()}.tmp.exe")
+                        tmp_c.write_bytes(exe_p.read_bytes())
+                        os.replace(tmp_c, cached)
+                    except OSError: pass
+            runs = (
+                [subprocess.run([str(run_exe), *(a if isinstance(a, tuple) else (a,))], capture_output=True, text=True, timeout=CHILD_LIMIT) for a in args_list]
+                if built.returncode == 0 else []
+            )
             return built, runs
         with ThreadPoolExecutor(max_workers=5) as pool:
             outcomes = list(pool.map(_run_fx, enumerate(jobs)))

@@ -5,7 +5,7 @@ from modops_gui_run import COMPLETION_DIALOGS, AutogenError, Hooks, check_terrai
 from modops_lod import _matches, _os_or, _plugins as _plugin_files, _read_json
 from modops_shared import (
     _err, _unverified, active_plugins_list, atomic_replace_bytes, hash_file, cf, is_list, text_of, is_dict, is_text, mkdirs, read_json, read_json_or,
-    rtext, run_hidden, unlink_ok, write_json, write_profile_text, cfo, ga, gmap, glist, pf, env, load_consts, gd, gl, gt, isd, isf, m2, scf, cf_end,
+    rtext, unlink_ok, write_json, write_profile_text, cfo, ga, gmap, glist, pf, env, load_consts, gd, gl, gt, isd, isf, m2, scf, cf_end,
     cf_start, exi, extcf, g0, gs, gt1, ncf, relp, fmtime, fsz, g2, gaf, stemcf, strip_s,
 )
 import modops_hardware, modops_rules, modops_toolpins as toolpins

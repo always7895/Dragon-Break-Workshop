@@ -1,4 +1,4 @@
-import os, pathlib, re, struct, subprocess, tempfile, unittest
+import os, pathlib, re, shutil, struct, subprocess, tempfile, unittest
 from fixture import CHILD_LIMIT, ROOT as REPO
 
 CSC = pathlib.Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
@@ -19,6 +19,10 @@ class LauncherSmoke(unittest.TestCase):
             return
         cls._temp = tempfile.TemporaryDirectory(prefix="dbw-launcher-")
         cls._app = pathlib.Path(cls._temp.name) / "DragonBreak.exe"
+        if (pre := os.environ.get("MODOPS_PREBUILT_EXE")) and pathlib.Path(pre).is_file():
+            shutil.copy2(pre, cls._app)
+            cls._built = subprocess.CompletedProcess([], 0, "", "")
+            return
         cmd = [
             "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
             "-File", str(BUILD), "-OutputFile", str(cls._app), "-NoManifest",

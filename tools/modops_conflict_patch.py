@@ -7,22 +7,19 @@ from modops_conflicts import (COMPRESSED, PluginError, decompress_record, iter_r
                               pack_grup, pack_record, pack_subrecord, read_tes4, resolve_formid, stat_sha256)
 from modops_decision_engine import compact_masters, read_record, tes4_bytes as _tes4_bytes
 from modops_shared import (
-    cf, ga, gseq, is_dict, is_list, is_text, pmap, qa_table, read_json, try_or, write_json, uniq, load_consts, gd, gl, extcf, g0, gs, isf, ncf, push,
-    fsz, stemcf,
+    StatMemo, cf, ga, gseq, is_dict, is_list, is_text, pmap, qa_table, read_json, try_or, uniq, load_consts, gd, gl, extcf, g0, gs, isf,
+    ncf, push, fsz, stemcf,
 )
 from struct import pack as _pk, unpack_from as _upf
 load_consts(globals(), "conflict_patch_c")
 MOD_NAME = "ModOps - Conflict Patch"
 RECEIPT_NAME = ".modops-generate.json"
 LVL_TYPES, PLAYER = _QT23, ("skyrim.esm", 7, b"NPC_")  # any Player override breaks its FaceGen tint
-SKIP_TYPES = {b"REFR", b"ACHR", b"ACRE", b"PGRE", b"PMIS", b"PARW", b"PBAR", b"PBEA", b"PCON", b"PFLA", b"PHZD", b"NAVM", b"NAVI", b"LAND", b"TES4"}
-RAW_TAGS = {b"EDID", b"FULL", b"DESC", b"MODL", b"MODT", b"MODC", b"MODS", b"ICON", b"MICO", b"VMAD", b"NAM1", b"OBND", b"EFIT", b"CIS1", b"CIS2"}
-RAW_CNAM_TYPES = {b"BOOK", b"INFO", b"QUST", b"MESG", b"DIAL"}
-SET_TAGS = {b"CNTO", b"COED", b"XCLR", b"KWDA", b"SPLO", b"PKID", b"PRKR", b"PRKZ", b"LVLO", b"SNAM"}
 class Skip(Exception):
     def __init__(self, reason):
         super().__init__(reason)
         self.reason = reason
+def _lskip(rt, t): return Skip(f"LAYOUT_SIZE {rt}.{t}")
 def _decode_spec(v):
     if is_text(v): return {"raw": _QT100, "fid": _QT22, "arr": _QT21}.get(v, (v,))
     return ("raw", v[1]) if v[0] == "raw" else ((v[0], v[1], tuple(v[2])) if v[0] in _QT20 else ("sized", tuple((s, tuple(o)) for s, o in v[1])))
@@ -43,7 +40,7 @@ def resolve(form_id, masters, own):
     except PluginError: raise Skip(f"FORMID_MASTER_INDEX_{(form_id >> 24) & 0xff}")
 CTDA_FUNCTIONS = {k: v for v, ks in _RULES["ctda"].items() for k in ks}
 def _ctda_offsets(payload, rtype, tag):
-    if len(payload) not in _QT102: raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+    if len(payload) not in _QT102: raise _lskip(rtype, tag)
     kind = payload[0]
     function = _upf("<H", payload, 8)[0]
     if (codes := CTDA_FUNCTIONS.get(function)) is None: raise Skip(f"CTDA_FUNCTION_UNKNOWN {function}")
@@ -57,13 +54,13 @@ def _vmad_scan(raw, rtype="?", tag="VMAD", strict_end=False):
     pos, end, offsets = 0, len(raw), []
     def take(n):
         nonlocal pos
-        if n < 0 or pos + n > end: raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+        if n < 0 or pos + n > end: raise _lskip(rtype, tag)
         pos += n
         return pos - n
     num = lambda fmt: _upf(fmt, raw, take(struct.calcsize(fmt)))[0]
     s = lambda: raw[take(num("<H")):pos].decode("latin-1")
     num("<h")
-    if (fmt := num("<h")) not in _QT104: raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+    if (fmt := num("<h")) not in _QT104: raise _lskip(rtype, tag)
     scripts = []
     for _ in range(num("<H")):
         name, _fl, count_at, count, props = s(), take(1), pos, num("<H"), {}
@@ -77,34 +74,33 @@ def _vmad_scan(raw, rtype="?", tag="VMAD", strict_end=False):
                     if kind == 11: offsets.append(take(8) + (0 if fmt == 1 else 4))
                     elif kind == 12: s()
                     else: take(1 if kind == 15 else 4)
-            elif kind != 0: raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+            elif kind != 0: raise _lskip(rtype, tag)
             if kind == 1: at, alias = offsets[-1], _upf("<h", raw, start + (4 if fmt == 1 else 2))[0]
             props.setdefault(pname.casefold(), (kind, at, alias))
         scripts.append({"name": name, "count_at": count_at, "count": count, "end": pos, "props": props})
-    if pos != end: raise Skip("VMAD_NOT_SCRIPTS_ONLY" if strict_end else f"LAYOUT_SIZE {rtype}.{tag}")
+    if pos != end: raise Skip("VMAD_NOT_SCRIPTS_ONLY") if strict_end else _lskip(rtype, tag)
     return fmt, scripts, tuple(offsets)
 def _vmad_offsets(payload, rtype, tag): return _vmad_scan(payload, rtype, tag)[2]
 def vmad_parse(raw, rtype="?", tag="VMAD"): return _vmad_scan(raw, rtype, tag, strict_end=True)[:2]
 def _alttex_offsets(payload, rtype, tag):
-    pos = 4
-    offsets = []
-    if len(payload) < 4: raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+    pos, offsets = 4, []
+    if len(payload) < 4: raise _lskip(rtype, tag)
     for _ in range(_upf("<I", payload)[0]):
-        if pos + 4 > len(payload): raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+        if pos + 4 > len(payload): raise _lskip(rtype, tag)
         pos += 4 + _upf("<I", payload, pos)[0]
         offsets.append(pos)
         pos += 8
-    if pos != len(payload): raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+    if pos != len(payload): raise _lskip(rtype, tag)
     return tuple(offsets)
 def decode_sub(rtype, tag, payload, masters, own, owner_type=None, strings=None):
     if rtype not in LAYOUT: raise Skip(f"UNSUPPORTED_TYPE {rtype}")
     if (spec := layout(rtype, tag)) is None: raise Skip(f"UNKNOWN_LAYOUT {rtype}.{tag}")
     if (kind := spec[0]) == "lstr": return [payload if strings is None else strings(rtype, tag, payload)]
     if kind == "arr":
-        if len(payload) % spec[1]: raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+        if len(payload) % spec[1]: raise _lskip(rtype, tag)
         return [p for at in range(0, len(payload), spec[1]) for p in _split(payload[at:at + spec[1]], spec[2], masters, own, at)]
     if kind == "coed":
-        if len(payload) != 12: raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+        if len(payload) != 12: raise _lskip(rtype, tag)
         owner, rest = _upf("<II", payload)
         if not owner:
             if rest: raise Skip("COED_OWNER_NOT_NPC")
@@ -112,15 +108,15 @@ def decode_sub(rtype, tag, payload, masters, own, owner_type=None, strings=None)
         if owner_type is None or owner_type(key := resolve(owner, masters, own)) != "NPC_": raise Skip("COED_OWNER_NOT_NPC")
         return [F(key), F(resolve(rest, masters, own)), payload[8:]]
     if kind in _QT17:
-        if spec[1] is not None and len(payload) != spec[1]: raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+        if spec[1] is not None and len(payload) != spec[1]: raise _lskip(rtype, tag)
         return [payload] if kind == "raw" else _split(payload, spec[2], masters, own, 0)
-    if kind == "sized" and (offs := dict(spec[1]).get(len(payload))) is None: raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+    if kind == "sized" and (offs := dict(spec[1]).get(len(payload))) is None: raise _lskip(rtype, tag)
     elif kind == "book":
-        if len(payload) != 16: raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+        if len(payload) != 16: raise _lskip(rtype, tag)
         offs = (4,) if payload[0] & 4 else ()
     elif kind in _QT16: offs = {"vmad": _vmad_offsets, "alttex": _alttex_offsets, "ctda": _ctda_offsets}[kind](payload, rtype, tag)
     elif kind == "wrnam":
-        if len(payload) < 8 or _upf("<I", payload, 4)[0] != (len(payload) - 8) // 8 or (len(payload) - 8) % 8: raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+        if len(payload) < 8 or _upf("<I", payload, 4)[0] != (len(payload) - 8) // 8 or (len(payload) - 8) % 8: raise _lskip(rtype, tag)
         offs = tuple(range(8, len(payload), 8))
     elif kind != "sized": raise Skip(f"LAYOUT_KIND {kind}")
     return _split(payload, offs, masters, own, 0)
@@ -405,7 +401,9 @@ def analyse(order, visible, generated, tagger, *, meta=None):
             winner = ov[-1]
             try:
                 cache = {}
-                grp = lambda pk, cache=cache, rk=rk: cache.setdefault(pk, groups_of(reader.record(pk, rk)))
+                def grp(pk, cache=cache, rk=rk):
+                    if (hit := cache.get(pk)) is None: hit = cache[pk] = groups_of(reader.record(pk, rk))
+                    return hit
                 holders, per_sub, saw_equal, bases = [origin] + ov, collections.defaultdict(dict), False, {}
                 base = lambda pk, holders=holders: R.base_plugin(pk, holders, masters, pos)
                 wg, wbg, known, atoms = grp(winner), grp(base(winner)), [m for m in ov[:-1] if m in masters[winner]], gd(ATOMS, rtype)
@@ -535,17 +533,29 @@ def _modes(name, tags):
     if not (spec := _MODE_TAGS.get(name)): return {"merge": False}
     tset = set(tags)
     return {"merge": True, "add": spec[0] in tset, "remove": spec[1] in tset, "change": bool(spec[2] and spec[2] in tset)}
+def _ik(item): return (item[0], tuple(item[2]) if is_list(item[2]) else item[2]) if len(item) >= 3 else item[0]
 def merge_items(winner_items, base_items, loser_items, *, add, remove, change, ordered):
-    base_ids = {i[0] for i in base_items}
-    base_by = {i[0]: i for i in base_items}
-    result = [i for i in winner_items if not (remove and i[0] in base_ids - {i[0] for i in loser_items})]
-    if change: result = [{i[0]: i for i in loser_items if i[0] in base_by and i != base_by[i[0]]}.get(i[0], i) for i in result]
+    base_ids, loser_ids = {_ik(i) for i in base_items}, {_ik(i) for i in loser_items}
+    base_by = {_ik(i): i for i in base_items}
+    result = [i for i in winner_items if not (remove and _ik(i) in base_ids - loser_ids)]
+    if change:
+        l_chg = {_ik(i): i for i in loser_items if _ik(i) in base_by and i != base_by[_ik(i)]}
+        result = [l_chg[k] if (k := _ik(i)) in l_chg and i == base_by[k] else i for i in result]
     if add:
-        have = {i[0] for i in result}
+        have = {_ik(i) for i in result}
         for at, item in enumerate(loser_items):
-            if item[0] not in base_ids and item[0] not in have:
-                result.insert(next((hit + 1 for prev in reversed(loser_items[:at]) if (hit := next((j for j, r in enumerate(result) if r[0] == prev[0]), None)) is not None), len(result)) if ordered else len(result), item)
-                have.add(item[0])
+            if (k := _ik(item)) not in base_ids and k not in have:
+                if ordered:
+                    ins = next((hit + 1 for prev in reversed(loser_items[:at])
+                                if (hit := next((j for j, r in enumerate(result) if _ik(r) == _ik(prev)), None)) is not None), None)
+                    if ins is None:
+                        ins = next((hit for nxt in loser_items[at + 1:]
+                                    if (hit := next((j for j, r in enumerate(result) if _ik(r) == _ik(nxt)), None)) is not None),
+                                   0 if at == 0 else len(result))
+                else:
+                    ins = len(result)
+                result.insert(ins, item)
+                have.add(k)
     return result
 def _template_blocks(subs, bit):
     if bit is None: return False
@@ -696,7 +706,12 @@ def add_landscape(taken, items, reader, meta, owner_type, positions, generated, 
             item.update(land=_rec_item(land, "LAND", rec, _decode_all(rec, owner_type), [], [], pk, False, pk, []), unchanged=False)
             item["applied"].append({"group": "LAND", "loser": pk, "class": R.FORWARD_A, "tags": []})
         except Skip as exc: skipped.append({"record": f"LAND {key[0]}:{key[1]:06X}", "winner": meta[pk]["name"], "reason": exc.reason})
-def _lvl_lists(cache, meta, pk): return cache.setdefault(pk, lv.read_lists(meta[pk]["path"]))
+_LVL_LISTS_MEMO, _REAL_READ_LISTS = StatMemo(4096, copy_on_return=True), lv.read_lists
+def _lvl_lists(cache, meta, pk):
+    if (hit := cache.get(pk)) is None:
+        p = meta[pk]["path"]
+        hit = cache[pk] = _LVL_LISTS_MEMO.get_or_compute(p, lv.read_lists) if lv.read_lists is _REAL_READ_LISTS else lv.read_lists(p)
+    return hit
 LVL_HEAD, LVL_FORWARD_A = _QT3, _QF110
 def _lvl_err(rec): return "LEVELED_" + rec["problems"][0].replace(" ", "_").upper()[:40]
 def _lvl_check(rec):
@@ -757,10 +772,16 @@ def leveled_rows(plans, t11, meta, positions):
                 base_by = {e[0]: (e[1], e[2]) for e in brec["entries"]}
                 base_lv = {(e[0], e[1]): e[2] for e in brec["entries"]}
                 multi = {e[0] for e in brec["entries"] if sum(1 for x in brec["entries"] if x[0] == e[0]) > 1}
+                k3 = lambda e: tuple(e[:3])
+                b_cnt, l_cnt = collections.Counter(map(k3, brec["entries"])), collections.Counter(map(k3, lrec["entries"]))
                 if "Delev" in tags:
                     drop_ids = set(base_by) - {e[0] for e in lrec["entries"]}
                     drop_lvs = {k for k in base_lv if k[0] in multi} - {(e[0], e[1]) for e in lrec["entries"]}
                     kept = [e for e in row["entries"] if e[0] not in drop_ids and (e[0], e[1]) not in drop_lvs]
+                    r_cnt = collections.Counter(map(k3, kept))
+                    trim = {k: min(b_cnt[k] - l_cnt[k], max(0, r_cnt[k] - l_cnt[k])) for k in b_cnt if 0 < l_cnt[k] < b_cnt[k]}
+                    if any(trim.values()):
+                        kept = [e for e in kept if not (g0(trim, t := k3(e)) > 0 and (trim.__setitem__(t, trim[t] - 1) or True))]
                     changed, row["entries"] = changed | (len(kept) != len(row["entries"])), kept
                 if "Relev" in tags:
                     add_l = [e for e in lrec["entries"] if (e[0], e[1]) not in base_lv and (e[0] not in base_by or e[0] in multi)]
@@ -768,6 +789,11 @@ def leveled_rows(plans, t11, meta, positions):
                     for e in lrec["entries"]:
                         if (e[0], e[1]) in base_lv and e[2] != base_lv[(e[0], e[1])]: row["entries"], changed = [(e if (x[0], x[1]) == (e[0], e[1]) else x) for x in row["entries"]], True
                         elif e[0] in base_by and (e[0], e[1]) not in base_lv and sum(1 for x in brec["entries"] if x[0] == e[0]) == 1: row["entries"], changed = [(e if x[0] == e[0] else x) for x in row["entries"]], True
+                    r_cnt, l_ex = collections.Counter(map(k3, row["entries"])), {k3(e): e for e in lrec["entries"]}
+                    for k, ln in l_cnt.items():
+                        if ln > b_cnt[k] and r_cnt[k] < ln:
+                            row["entries"].extend([l_ex[k]] * (ln - r_cnt[k]))
+                            changed = True
                     for tag in _QT1:
                         if (new := next((p for t, p in lrec["subs"] if t == tag), None)) is not None and new != next((p for t, p in brec["subs"] if t == tag), None) and any(t == tag for t, _ in record["subs"]):
                             if tag == b"LVLG": record["lvlg"] = lrec["lvlg"]

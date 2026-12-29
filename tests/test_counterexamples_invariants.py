@@ -467,7 +467,9 @@ class HostDiscoveryPinAndAuditCounterexamples(unittest.TestCase):
 
     @staticmethod
     def size(paths):
-        got = [_parsed(p) for p in paths]
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(min(8, os.cpu_count() or 4)) as ex:
+            got = list(ex.map(_parsed, paths))
         return paths[0].parent.name, sum(1 for _, tr in got for _ in ast.walk(tr)), sum(len(line) > 160 for t, _ in got for line in t.splitlines())
     def test_ce10_repo_layout_budgets_line_endings_tokens_and_nexus_api_allowlist(self):
         tools_dir, tests_dir = ROOT / "tools", ROOT / "tests"

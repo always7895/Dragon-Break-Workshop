@@ -5,7 +5,7 @@ from modops_shared import (
     as_dict, is_dict, is_text, load_consts, mkdirs, qa_table, unlink_ok, cf, ga, gmap, gseq, gstr, is_list, text_of, glist, is_int, uniq, REPO_ROOT,
     isd, fsz, strip_s,
 )
-from modops_win32 import _VP, api as _api, w
+from modops_win32 import _VP, api as _api, apis as _apis, w
 load_consts(globals(), "elevate_c")
 _EL = qa_table("elevate")
 ELEVATED_CHECKS = tuple(_EL["elevated_checks"])
@@ -88,13 +88,12 @@ def under_test_runner(): return "unittest" in sys.modules or "pytest" in sys.mod
 def _env_on(name, off=_QT11): return cf(os.environ.get(name, "")) not in off
 def is_admin():
     if os.name != "nt": return False
-    try: return bool(_api("shell32", "IsUserAnAdmin", w.BOOL)())
+    try: return bool(_apis("shell32", "IsUserAnAdmin:B")[0]())
     except (AttributeError, OSError): return False
 def visible_window_station():
     if os.name != "nt": return False
     try:  # a service or scheduled task runs on an invisible station where a UAC prompt never shows
-        get_ws = _api("user32", "GetProcessWindowStation", _VP)
-        get_info = _api("user32", "GetUserObjectInformationW", ctypes.c_int, _VP, ctypes.c_int, _VP, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong))
+        get_ws, get_info = _apis("user32", "GetProcessWindowStation:V,GetUserObjectInformationW:I V I V UL PUL")
         flags, need = (ctypes.c_ulong * 3)(), ctypes.c_ulong()
         if not (station := get_ws()): return False
         return bool(get_info(station, 1, flags, ctypes.sizeof(flags), ctypes.byref(need)) and flags[2] & 0x1)  # WSF_VISIBLE
@@ -118,7 +117,7 @@ def _vol_fs(drive):
     if os.name != "nt" or not (root := _drive_root(drive)): return
     try:
         buf = ctypes.create_unicode_buffer(32)
-        fn = _api("kernel32", "GetVolumeInformationW", w.BOOL, w.LPCWSTR, w.LPWSTR, w.DWORD, _VP, _VP, _VP, w.LPWSTR, w.DWORD)
+        fn = _apis("kernel32", "GetVolumeInformationW:B S W D V V V W D")[0]
         return buf.value.upper() if fn(root, None, 0, None, None, None, buf, 32) else None
     except (AttributeError, OSError): return
 _FS_KEY = r"SYSTEM\CurrentControlSet\Control\FileSystem"
@@ -158,7 +157,7 @@ class NativeHost:
         self.vc = vcredist_ok or ga(bootstrap, "vcredist_ok") or vcredist_registry_ok
     def drive_fixed(self, s):
         if os.name != "nt" or not (root := _drive_root(s)): return False
-        try: return _api("kernel32", "GetDriveTypeW", w.UINT, w.LPCWSTR)(root) == 3
+        try: return _apis("kernel32", "GetDriveTypeW:U S")[0](root) == 3
         except (AttributeError, OSError): return False
     def is_reparse(self, p): return os.path.lexists(p) and bool(getattr(os.lstat(p), "st_file_attributes", 0) & 0x400)
     def interactive(self): return bool(self.hook()) if self.hook else console_interactive()
@@ -243,12 +242,12 @@ def build_task(bootstrap, plan, host=None):
 def _shell_execute(file, params):
     if _LATCH: raise ElevationError("second UAC prompt refused in this run", 22)
     _LATCH.append(str(file))
-    class SEI(ctypes.Structure): _fields_ = [("cb", w.DWORD), ("fMask", w.ULONG), ("hwnd", w.HWND), *((n, w.LPCWSTR) for n in ("verb", "file", "params", "dir")), ("nShow", ctypes.c_int), ("hInst", w.HINSTANCE), ("idl", ctypes.c_void_p), ("cls", w.LPCWSTR), ("hkey", w.HKEY), ("hot", w.DWORD), ("icon", w.HANDLE), ("hProcess", w.HANDLE)]
+    SEI = __import__("modops_win32").struct_t(
+        "SEI", "cb:D,fMask:UL,hwnd:H,verb:S,file:S,params:S,dir:S,nShow:I,hInst:H,idl:V,cls:S,hkey:H,hot:D,icon:H,hProcess:H",
+    )
     info = SEI(cb=ctypes.sizeof(SEI), fMask=0x40, verb="runas", file=str(file), params=params, nShow=0)
     sh_exec = _api("shell32", "ShellExecuteExW", w.BOOL, ctypes.POINTER(SEI))
-    wait_fn = _api("kernel32", "WaitForSingleObject", w.DWORD, w.HANDLE, w.DWORD)
-    exit_fn = _api("kernel32", "GetExitCodeProcess", w.BOOL, w.HANDLE, ctypes.POINTER(w.DWORD))
-    close_fn = _api("kernel32", "CloseHandle", w.BOOL, w.HANDLE)
+    wait_fn, exit_fn, close_fn = _apis("kernel32", "WaitForSingleObject:D H D,GetExitCodeProcess:B H P,CloseHandle:B H")
     if not sh_exec(ctypes.byref(info)) or not info.hProcess: return 22 if ctypes.get_last_error() == 1223 else 29
     try:
         code = w.DWORD(29)
@@ -267,7 +266,7 @@ def elevated_args(ps1, ps1_sha, task_path, task_sha, *, rollback=False):
     return f"{PS_FLAGS} -EncodedCommand {base64.b64encode(stub.encode('utf-16-le')).decode('ascii')}"
 def powershell_exe():
     buf = ctypes.create_unicode_buffer(260)
-    if not _api("kernel32", "GetSystemDirectoryW", w.UINT, w.LPWSTR, w.UINT)(buf, 260): raise ElevationError("SYSTEM_DIRECTORY_UNAVAILABLE")
+    if not _apis("kernel32", "GetSystemDirectoryW:U W U")[0](buf, 260): raise ElevationError("SYSTEM_DIRECTORY_UNAVAILABLE")
     return Path(buf.value, "WindowsPowerShell", "v1.0", "powershell.exe")
 def launch_elevated(ps1, task_path, task_sha, *, rollback=False): return _shell_execute(powershell_exe(), elevated_args(ps1, _sha256(ps1), task_path, task_sha, rollback=rollback))
 def _clean(val):

@@ -7,7 +7,7 @@ from modops_shared import (
     is_dict, is_text, load_consts, read_json, read_json_or, run_hidden, say, try_or, write_json, cf, cfo, ga, gmap, gseq, text_of, is_int, pf, env,
     REPO_ROOT, gd, gnum, gt, scf, g0, gs, isd,
 )
-from modops_win32 import GUID, LUID, _com, _com_release as _release, api as _api, guid_from_str as _guid
+from modops_win32 import GUID, LUID, _com, _com_release as _release, api as _api, apis as _apis, guid_from_str as _guid, struct_t as _st
 from ctypes import POINTER as _cptr, byref as _byr, c_void_p as _cvp
 _HW = load_consts(globals(), "hardware")
 VENDORS = {int(k): v for k, v in _HW["vendors"].items()}
@@ -29,44 +29,49 @@ NON_RT_RANGES = _QT14
 SIZE_LADDER = tuple(tuple(r) for r in _HW["size_ladder"])
 ASPECTS = tuple(tuple(r) for r in _HW["aspects"])
 class HardwareError(RuntimeError): pass
-class ADAPTER_DESC3(ctypes.Structure):
-    _fields_ = [("desc", w.WCHAR * 128), ("vendor", w.UINT), ("device", w.UINT), ("subsys", w.UINT), ("rev", w.UINT), ("vram", ctypes.c_size_t), ("sysmem", ctypes.c_size_t), ("shared", ctypes.c_size_t), ("luid", LUID), ("flags", w.UINT), ("gfx_preempt", ctypes.c_int), ("compute_preempt", ctypes.c_int)]
-class OUTPUT_DESC1(ctypes.Structure):
-    _fields_ = [("name", w.WCHAR * 32), ("rect", w.RECT), ("attached", w.BOOL), ("rotation", ctypes.c_int), ("monitor", w.HMONITOR), ("bits", w.UINT), ("color_space", ctypes.c_int), ("primaries", ctypes.c_float * 8), ("min_lum", ctypes.c_float), ("max_lum", ctypes.c_float), ("max_full_frame_lum", ctypes.c_float)]
-class PATH_INFO(ctypes.Structure):
-    _fields_ = [("src_luid", LUID), ("src_id", w.UINT), ("src_mode", w.UINT), ("src_flags", w.UINT), ("tgt_luid", LUID),
-                ("tgt_id", w.UINT), ("tgt_mode", w.UINT), ("tech", w.UINT), ("rotation", w.UINT), ("scaling", w.UINT),
-                ("hz_num", w.UINT), ("hz_den", w.UINT), ("scan", w.UINT), ("available", w.BOOL), ("tgt_flags", w.UINT), ("flags", w.UINT)]
-class DEVICE_INFO(ctypes.Structure): _fields_ = [("type", w.UINT), ("size", w.UINT), ("luid", LUID), ("id", w.UINT), ("payload", ctypes.c_ubyte * 64)]
-class MEMORY_STATUS(ctypes.Structure): _fields_ = [("length", w.DWORD), ("load", w.DWORD), ("total_phys", ctypes.c_ulonglong), *((f"q{i}", ctypes.c_ulonglong) for i in range(6))]
+ADAPTER_DESC3 = _st(
+    "ADAPTER_DESC3",
+    "desc:WC*128,vendor:U,device:U,subsys:U,rev:U,vram:Z,sysmem:Z,shared:Z,luid:LUID,flags:U,gfx_preempt:I,compute_preempt:I",
+)
+OUTPUT_DESC1 = _st(
+    "OUTPUT_DESC1",
+    "name:WC*32,rect:RECT,attached:B,rotation:I,monitor:HMON,bits:U,color_space:I,"
+    "primaries:F32*8,min_lum:F32,max_lum:F32,max_full_frame_lum:F32",
+)
+PATH_INFO = _st(
+    "PATH_INFO",
+    "src_luid:LUID,src_id:U,src_mode:U,src_flags:U,tgt_luid:LUID,tgt_id:U,tgt_mode:U,"
+    "tech:U,rotation:U,scaling:U,hz_num:U,hz_den:U,scan:U,available:B,tgt_flags:U,flags:U",
+)
+DEVICE_INFO = _st("DEVICE_INFO", "type:U,size:U,luid:LUID,id:U,payload:U8*64")
+MEMORY_STATUS = _st("MEMORY_STATUS", "length:D,load:D,total_phys:U64,q0:U64,q1:U64,q2:U64,q3:U64,q4:U64,q5:U64")
 def vram_gib(size): return round(size / GIB)  # DXGI reports 7.75 GiB on an 8 GB card
 def memory_status():
     ms = MEMORY_STATUS(length=ctypes.sizeof(MEMORY_STATUS))
     return ms if _api("kernel32", "GlobalMemoryStatusEx", w.BOOL, _cptr(MEMORY_STATUS))(_byr(ms)) else None
 def has_battery():  # BatteryFlag 128: none; 255 (unknown) counts
-    try: return bool(_api("kernel32", "GetSystemPowerStatus", w.BOOL, ctypes.c_void_p)(s := (w.DWORD * 3)())) and s[0] >> 8 & 0xFF != 128
+    try: return bool(_apis("kernel32", "GetSystemPowerStatus:B V")[0](s := (w.DWORD * 3)())) and s[0] >> 8 & 0xFF != 128
     except (AttributeError, OSError): return False
 def session_of(pid):
     try:
-        ok = _api("kernel32", "ProcessIdToSessionId", w.BOOL, w.DWORD, _cptr(w.DWORD))(pid, _byr(found := w.DWORD()))
+        ok = _apis("kernel32", "ProcessIdToSessionId:B D P")[0](pid, _byr(found := w.DWORD()))
         return int(found.value) if ok else None
     except (AttributeError, OSError): return None
 def screen_taken():  # a full-screen program, a full-screen game or a presentation
     try:
-        hr = _api("shell32", "SHQueryUserNotificationState", w.LONG, _cptr(ctypes.c_int))(_byr(state := ctypes.c_int()))
+        hr = _apis("shell32", "SHQueryUserNotificationState:L PI")[0](_byr(state := ctypes.c_int()))
         return hr == 0 and state.value in _QT13
     except (AttributeError, OSError): return False
 def gamepad_used():
     try:
-        pad = (ctypes.c_uint8 * 16)()  # XINPUT_STATE: packet, buttons, two triggers, four sticks
-        xget = _api("xinput1_4", "XInputGetState", w.DWORD, w.DWORD, ctypes.c_void_p)
+        pad, (xget,) = (ctypes.c_uint8 * 16)(), _apis("xinput1_4", "XInputGetState:D D V")
         here = lambda i: not xget(i, pad)
         held = lambda: any(pad[4:6]) or max(pad[6:8]) > 60 or any(abs(int.from_bytes(bytes(pad[k:k + 2]), "little", signed=True)) > 12000 for k in _QT12)
         pads = [i for i in range(4) if here(i)]  # an empty slot is slow to ask: once
         return any(here(i) and held() or time.sleep(0.1) for _ in range(10) for i in pads)
     except (AttributeError, OSError): return False
 def on_battery():
-    try: return bool(_api("kernel32", "GetSystemPowerStatus", w.BOOL, ctypes.c_void_p)(s := (w.DWORD * 3)())) and s[0] & 0xFF == 0  # ACLineStatus
+    try: return bool(_apis("kernel32", "GetSystemPowerStatus:B V")[0](s := (w.DWORD * 3)())) and s[0] & 0xFF == 0
     except (AttributeError, OSError): return False
 def dxgi_vrr_fallback(*, backend=None, reg_reader=None):
     if os.name != "nt" and backend is None: return
@@ -155,23 +160,21 @@ class DxgiDisplayBackend:
     def system_memory_bytes(self): return getattr(memory_status(), "total_phys", 0)
     def _storage(self, path, prop):  # raw answer of IOCTL_STORAGE_QUERY_PROPERTY
         drive = os.path.splitdrive(os.path.abspath(path))[0]
-        create = _api("kernel32", "CreateFileW", w.HANDLE, w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p, w.DWORD, w.DWORD, w.HANDLE)
+        create, ioctl, close_h = _apis(
+            "kernel32", "CreateFileW:H S D D V D D H,DeviceIoControl:B H D V D V D P V,CloseHandle:B H",
+        )
         handle = create("\\\\.\\" + drive, 0, 3, None, 3, 0, None) if drive else None
         if handle in (None, w.HANDLE(-1).value): return b""
-        ioctl = _api("kernel32", "DeviceIoControl", w.BOOL, w.HANDLE, w.DWORD, ctypes.c_void_p, w.DWORD, ctypes.c_void_p, w.DWORD, ctypes.POINTER(w.DWORD), ctypes.c_void_p)
-        query = (w.DWORD * 3)(prop, 0, 0)
-        out = ctypes.create_string_buffer(1024)
-        n = w.DWORD()
+        query, out, n = (w.DWORD * 3)(prop, 0, 0), ctypes.create_string_buffer(1024), w.DWORD()
         try: ok = ioctl(handle, 0x2D1400, query, 12, out, 1024, _byr(n), None)
-        finally: _api("kernel32", "CloseHandle", w.BOOL, w.HANDLE)(handle)
+        finally: close_h(handle)
         return out.raw[:n.value] if ok else b""
     def storage_is_hdd(self, path): return bool(raw[8]) if len(raw := self._storage(path, 7)) >= 9 else None  # StorageDeviceSeekPenaltyProperty
     def drives(self):
-        rows = []
-        fs = ctypes.create_unicode_buffer(32)
-        volume = _api("kernel32", "GetVolumeInformationW", w.BOOL, w.LPCWSTR, *[ctypes.c_void_p] * 5, w.LPWSTR, w.DWORD)
+        rows, fs = [], ctypes.create_unicode_buffer(32)
+        volume, dtype = _apis("kernel32", "GetVolumeInformationW:B S V V V V V W D,GetDriveTypeW:U S")
         for root in (f"{c}:\\" for c in "CDEFGHIJKLMNOPQRSTUVWXYZAB"):
-            if _api("kernel32", "GetDriveTypeW", w.UINT, w.LPCWSTR)(root) != 3 or not volume(root, *[None] * 5, fs, 32): continue
+            if dtype(root) != 3 or not volume(root, None, None, None, None, None, fs, 32): continue
             if fs.value == "NTFS" and self._storage(root, 0)[28:29] != b"\x07":  # BusTypeUsb
                 rows.append({"drive": root[:2], "free_gib": shutil.disk_usage(root).free / GIB, "hdd": self.storage_is_hdd(root)})
         return rows

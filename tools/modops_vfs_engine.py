@@ -7,7 +7,7 @@ from re import compile as _rc, escape as _resc, match as _rm, sub as _rsub
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 from modops_shared import (
-    _err, atomic_replace_bytes, cf, cfo, ga, gmap, gseq, gstr, hash_file, inherited_temp_dir, is_dict, is_link, is_list, is_seq, is_text, load_consts,
+    _err, atomic_replace_bytes, cf, ga, gmap, gseq, gstr, hash_file, inherited_temp_dir, is_dict, is_link, is_list, is_text, load_consts,
     lz4_decompress_block, lz4_decompress_frame, mkdirs, pmap, profile_text, qa_table, read_json, read_json_or, read_modlist_lines, rtext, scan_tree,
     sha256_bytes, sha256_json, unlink_ok, write_json, text_of, pf, uniq, env, REPO_ROOT, gd, gl, gnum, isd, isf, m2, scf, cf_end, cf_start, extcf, g0,
     gs, gt1, ncf, push, relp, add_s, extl, fmtime, fsz, g2, gaf, rbytes, stemcf,
@@ -26,12 +26,11 @@ def _attempt(action, default=None, errors=OSError):
 _up, _pk = struct.unpack_from, struct.pack
 def _mod(ctx, *p): return Path(ctx.mo2).joinpath("mods", *p)
 def _ow(ctx): return m2(ctx, "overwrite")
-def _ul(x): return uniq(x)
+_ul, _low = uniq, ncf
 def _pf(ctx, *p): return Path(ctx.profile_dir).joinpath(*p)
 def _origin(names, form): return names[min(form >> 24, len(names) - 1)]
 def _u16(data, at=0): return _up("<H", data, at)[0]
 def _u32(data, at=0): return _up("<I", data, at)[0]
-def _low(path): return ncf(path)
 def _folded(names): return {n.casefold() for n in names}
 def _slash_key(path): return str(path).replace("\\", "/").casefold()
 def _ranks(names): return {n.casefold(): i for i, n in enumerate(names)}
@@ -306,12 +305,12 @@ def _raw_slice(f, start, end):
     if isinstance(f, _BUF_T): return f[start:end]
     f.seek(start)
     return f.read(end - start)
-def iter_records(stream, size, pos, *, top=None):
+def iter_records(stream, size, pos, *, top=None, with_grup=False):
     buffered = isinstance(stream, _BUF_T)
-    stack = [(size, None)]
+    stack = [(size, None, False)]
     dial_pos = None
     while stack:
-        boundary, prev_dial = stack[-1]
+        boundary, prev_dial, in_persist = stack[-1]
         if pos == boundary:
             stack.pop()
             dial_pos = prev_dial
@@ -327,12 +326,12 @@ def iter_records(stream, size, pos, *, top=None):
             if top is not None and form_id == 0 and hdr[off + 8:off + 12] not in top:
                 pos = end
                 continue
-            stack.append((end, dial_pos))
+            stack.append((end, dial_pos, in_persist or form_id == 8))
             pos += 24
             continue
         if (end := pos + 24 + count) > boundary: raise PluginError(f"record extends outside containing GRUP at offset {pos}")
         if kind == b"DIAL": dial_pos = pos
-        yield pos, kind, flags, form_id, end, dial_pos
+        yield (pos, kind, flags, form_id, end, dial_pos, in_persist) if with_grup else (pos, kind, flags, form_id, end, dial_pos)
         pos = end
 def resolve_formid(form_id, masters, own):
     if not form_id: return
@@ -394,7 +393,8 @@ def hoisted_plugins(names, visible, cache=None):
                 if not flags.get(rk): hoisted.add(rk)
     return hoisted
 def effective_load_order(names, visible=None, cache=None, implicit=BASE_PLUGINS):
-    visible, names = visible or {}, list(names)
+    seen = set()
+    visible, names = visible or {}, [n for n in names if not ((k := cf(n)) in seen or seen.add(k))]
     present = {cf(n): n for n in names}
     pinned = [present[cf(n)] for n in implicit if cf(n) in present]
     pinned_keys, hoisted, masters, others = _folded(map(str, pinned)), hoisted_plugins(names, visible, cache), [], []
@@ -435,14 +435,17 @@ def _index_locations(mo2, profile_dir, game_data):
 def count_plugin(path):
     def _parse():
         with _plugin_buf(path) as (src, size, tes4):
-            counted = [(tag.decode("ascii"), flags) for _pos, tag, flags, *_ in iter_records(src, size, tes4["start"]) if tag in COUNTED_TYPES]
-        return dict(Counter(tag for tag, _ in counted)), dict(Counter(tag for tag, flags in counted if not flags & PERSISTENT_FLAG)), tes4["flags"]
+            counted = [(tag.decode("ascii"), bool(flags & PERSISTENT_FLAG) or persist)
+                       for _pos, tag, flags, *_rest, persist in iter_records(src, size, tes4["start"], with_grup=True) if tag in COUNTED_TYPES]
+        return dict(Counter(tag for tag, _ in counted)), dict(Counter(tag for tag, p in counted if not p)), tes4["flags"]
     return _memo(_COUNT_MEMO, path, _parse)
 def count_refs(mo2, profile_dir, game_data=None, implicit=()):
     if (names := active_plugins(profile_dir)) is not None and implicit:
         listed = _folded(names)
         names = [n for n in implicit if n.casefold() not in listed] + names
     if names is None: return {"status": "REPORT", "error": "NO_PLUGINS_TXT", "spec_count": 0, "total": 0, "top": [], "source": SOURCE, "plugins": 0, "unreadable": []}
+    seen = set()
+    names = [n for n in names if not ((k := n.casefold()) in seen or seen.add(k))]
     where, rows, unreadable, missing, total, spec = _index_locations(mo2, profile_dir, game_data), [], [], [], 0, 0
     present = [(n, *hit) for n in names if (hit := where.get(n.casefold())) is not None or missing.append(n)]
     def _one(it):
@@ -453,7 +456,7 @@ def count_refs(mo2, profile_dir, game_data=None, implicit=()):
             unreadable.append({"plugin": name, "error": err})
             continue
         everything, temporary, flags = counted
-        contrib = 0 if ((esm := bool(flags & ESM_FLAG)) or extl(path) == ".esl") else sum(temporary.values())
+        contrib = 0 if ((esm := bool(flags & ESM_FLAG)) or extl(path) in (".esm", ".esl")) else sum(temporary.values())
         total, spec = total + sum(everything.values()), spec + contrib
         rows.append({"plugin": path.name, "provider": provider, "count": contrib, "total": sum(everything.values()), "temporary": sum(temporary.values()), "by_type": temporary, "esm": esm, "esl": bool(flags & ESL_FLAG)})
     spec_rows = sorted((r for r in rows if r["count"]), key=lambda r: (-r["count"], r["plugin"].casefold()))

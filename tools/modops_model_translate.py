@@ -4,11 +4,11 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from json import dumps as _jd, loads as _jl
 from pathlib import Path
 from modops_shared import (
-    REPO_ROOT, gd, gl, as_dict as _dict, ga, gmap, gseq, gstr, hash_file, is_dict, is_link as _is_link, is_list, is_seq, is_text, load_consts, mkdirs,
-    qa_table, read_json_or as _json, sha256_bytes, unlink_ok, text_of, is_int, uniq, exi, g0, gs, isd, isf, ncf, fsz, g2,
+    REPO_ROOT, gd, gl, as_dict as _dict, disk_memo, ga, gmap, gseq, gstr, hash_file, is_dict, is_link as _is_link, is_list, is_seq, is_text, load_consts,
+    mkdirs, qa_table, read_json_or as _json, register_cache, sha256_bytes, unlink_ok, text_of, is_int, uniq, exi, g0, gs, isd, isf, ncf, fsz, g2,
 )
 def _ut(x): return tuple(dict.fromkeys(x))
-def _ul(x): return uniq(x)
+_ul = uniq
 from re import escape as _resc, search as _rs, sub as _rsub
 from types import SimpleNamespace
 import modops_models as models, modops_owner_terms as owner_terms, modops_s2twp as s2twp, modops_translate as tr, modops_vfs_engine as archives
@@ -135,21 +135,28 @@ def official_glossary(game, profile_dir):
     report = {"schema": SCHEMA, "status": "COMPLETE", "sources": sources, "entries": fixed, "ambiguous": ambiguous, "lowercase_words": sorted(lowercase_words), "case_counts": case_counts}
     _save(cache_path, report)
     return report
-_REAL_APPLY_TABLE, _REAL_APPLY, _REAL_BATCH_PROBLEMS, _REAL_TAIWAN_UNIFY = owner_terms.apply_table, owner_terms.apply, tr.batch_problems, tr.taiwan_unify
+_REAL_AUTH = (owner_terms.apply_table, owner_terms.apply, tr.batch_problems, tr.taiwan_unify)
 _AUTHORITY_SOURCE_CACHE = {}
+register_cache(_AUTHORITY_SOURCE_CACHE.clear)
+def _real_auth(): return (owner_terms.apply_table, owner_terms.apply, tr.batch_problems, tr.taiwan_unify) == _REAL_AUTH
+def _auth_ctx():
+    r = owner_terms.load_rules()
+    return r, tuple((x.id, x.trigger.pattern, x.trigger.flags, x.pairs, tuple(x.accept)) for x in r), id(tr._config(tr.TAIWAN_UNIFY_PATH, tr._unify_rules))
 def _unified(en, zh, rules=None): return tr.taiwan_unify(owner_terms.apply(en, zh, rules), include_owner=False)
 def _valid_terms(source): return {k: v for k, v in source.items() if is_text(k) and is_text(v) and tr.batch_problems(k, v) is None}
+def _cached_clean(source, rules, rules_sig, uid):
+    if (tok := ga(source, "_cache_token")) is None: return {k: _unified(k, v, rules) for k, v in _valid_terms(source).items()}
+    if (hit := _AUTHORITY_SOURCE_CACHE.get(ck := (tok, rules_sig, uid))) is None:
+        fn = lambda: {k: _unified(k, v, rules) for k, v in _valid_terms(source).items()}
+        ak = [tok, owner_terms.digest(), owner_terms.file_stamp(tr.TAIWAN_UNIFY_PATH)[1:], owner_terms.file_stamp(Path(tr.__file__))[1:]]
+        hit = _AUTHORITY_SOURCE_CACHE[ck] = disk_memo("auth", ak, fn, check=is_dict) if isinstance(tok, tuple) and tok[:1] == ("sha",) else fn()
+    return hit
 def _authority_tables(official, hand, overrides, learned):
-    if owner_terms.apply_table is _REAL_APPLY_TABLE and owner_terms.apply is _REAL_APPLY and tr.batch_problems is _REAL_BATCH_PROBLEMS and tr.taiwan_unify is _REAL_TAIWAN_UNIFY:
-        rules, uid = owner_terms.load_rules(), id(tr._config(tr.TAIWAN_UNIFY_PATH, tr._unify_rules))
-        rules_sig = tuple((r.id, r.trigger.pattern, r.trigger.flags, r.pairs, tuple(r.accept)) for r in rules)
+    if _real_auth():
+        rules, rules_sig, uid = _auth_ctx()
         higher = {}
-        def clean(source): return {k: _unified(k, v, rules) for k, v in _valid_terms(source).items()}
-        for source in (overrides, hand, official):
-            if (tok := ga(source, "_cache_token")) is None: cleaned = clean(source)
-            elif (cleaned := _AUTHORITY_SOURCE_CACHE.get((tok, rules_sig, uid))) is None: cleaned = _AUTHORITY_SOURCE_CACHE[(tok, rules_sig, uid)] = clean(source)
-            higher.update(cleaned)
-        return {**clean({k: v for k, v in learned.items() if k not in higher}), **higher}
+        for source in (overrides, hand, official): higher.update(_cached_clean(source, rules, rules_sig, uid))
+        return {**{k: _unified(k, v, rules) for k, v in _valid_terms({k: v for k, v in learned.items() if k not in higher}).items()}, **higher}
     pick = {k: v for src in (learned, overrides, hand, official) for k, v in _valid_terms(src).items()}
     return {k: tr.taiwan_unify(v, include_owner=False) for k, v in owner_terms.apply_table(pick).items()}
 def _config_rows(path, name, field): return [r for r in gseq(_dict(_json(path or ROOT / "config" / name, {})), field) if is_dict(r)]
@@ -451,6 +458,9 @@ def _propose_recurring(sc, entries, profile_dir):
     prop = [{"english": en, "candidate": cht, "mods": len(owners[en])} for en, cht in entries.items() if len(owners[en]) >= 3 and tr.classify(en) == "EN"]
     _save(Path(profile_dir, CANDIDATE_FILE), {"schema": SCHEMA, "proposals": sorted(prop, key=lambda r: (-r["mods"], r["english"]))})
     return len(prop)
+_DICT_BYTES_CACHE, _STATE_BYTES_CACHE = {}, {}
+register_cache(_DICT_BYTES_CACHE.clear)
+register_cache(_STATE_BYTES_CACHE.clear)
 def _save_profile_dictionary(path, entries): _replace_file(path, ".pending", lambda temp: tr.save_dictionary(temp, entries))
 def _sync_profile_authority(profile, official_entries, hand, overrides):
     target = _safe_output(Path(profile, LEARNED_FILE))
@@ -458,6 +468,28 @@ def _sync_profile_authority(profile, official_entries, hand, overrides):
     state = _dict(_json(state_path, {}))
     learned = tr.load_dictionary(target)
     old_src = _dict(state.get("hand_sources"))
+    htok = ga(hand, "_cache_token")
+    if (not old_src and not learned and not state and not official_entries and not overrides
+            and isinstance(htok, tuple) and htok[:1] == ("sha",) and _real_auth()):
+        if hand:
+            if (sb := _STATE_BYTES_CACHE.get(htok)) is None:
+                sb = _STATE_BYTES_CACHE[htok] = disk_memo("st_b", [htok, SCHEMA], lambda: (
+                    _jd({"schema": SCHEMA, "hand_sources": {s: {"previous_learned": None} for s in hand if is_text(s) and is_text(hand[s])}},
+                        indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+            atomic_replace_bytes(state_path, sb, make_parents=True)
+        if comb := _authority_tables(official_entries, hand, overrides, learned):
+            dk = (htok, owner_terms.digest(), owner_terms.file_stamp(tr.TAIWAN_UNIFY_PATH)[1:], owner_terms.file_stamp(Path(tr.__file__))[1:])
+            if (db := _DICT_BYTES_CACHE.get(dk)) is None:
+                def _mk_db():
+                    obj = {"schema": tr.DICTIONARY_SCHEMA, "entries": {k: comb[k] for k in sorted(comb)}}
+                    raw = (_jd(obj, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+                    return raw, sha256_bytes(raw)
+                db = _DICT_BYTES_CACHE[dk] = disk_memo("dt_b", dk, _mk_db)
+            atomic_replace_bytes(target, db[0], make_parents=True)
+            st_t = target.stat()
+            stamp = (str(target.resolve()), st_t.st_mtime_ns, st_t.st_size)
+            tr._DICTIONARY_CACHE[stamp[0]], tr._DICTIONARY_BY_SHA[db[1]] = (stamp, ("sha", db[1]), comb), comb
+        return comb
     for src, prev in old_src.items():
         if src not in hand and is_dict(prev):
             if is_text(sh := prev.get("previous_learned")) and tr.batch_problems(src, sh) is None: learned[src] = sh
@@ -561,8 +593,13 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None, live=False):
     learned = _sync_profile_authority(profile, off_eff, hand, overrides)
     lw = _corpus_lowercase_words(official, rules_id)
     fixed = {**harvested, **_authority_tables(off_eff, hand, overrides, {})}
-    chosen = tuple(en for sel in (hand, overrides) for en,
-        ch in sel.items() if is_text(en) and is_text(ch) and fixed.get(en) == tr.taiwan_unify(owner_terms.apply(en, ch), include_owner=False))
+    if _real_auth():
+        _r, _rsig, _uid = _auth_ctx()
+        chosen = tuple(en for en, v in _cached_clean(hand, _r, _rsig, _uid).items() if fixed.get(en) == v) + tuple(
+            en for en, ch in overrides.items() if is_text(en) and is_text(ch) and fixed.get(en) == _unified(en, ch, _r))
+    else:
+        chosen = tuple(en for sel in (hand, overrides) for en,
+            ch in sel.items() if is_text(en) and is_text(ch) and fixed.get(en) == _unified(en, ch))
     amb_keys = tr.glossary_ambiguous_keys(fixed, amb_u, chosen_keys=chosen)
     base_idx = tr.glossary_index(fixed, lowercase_words=lw, ambiguous_keys=amb_keys, mainland_terms=taiwan)
     off_u = {k: tr.taiwan_unify(owner_terms.apply(k, v), include_owner=False) for k, v in off_eff.items()}
@@ -575,7 +612,9 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None, live=False):
         tr.glossary_hits(s, fixed_idx) if tr.classify_source(s) == "EN" else [], book_sources=books, taiwan=taiwan, ambiguous=s2t, lowercase_words=lw, ambiguous_keys=amb_keys))}
     dictionary = {**harvested, **_authority_tables(off_eff, hand, overrides, learned)}
     fresh = {k: v for k, v in dictionary.items() if k not in stale}
-    fresh_idx = tr.glossary_filter_supported(tr.glossary_index(fresh, lowercase_words=lw, ambiguous_keys=amb_keys, mainland_terms=taiwan), supported, sup_ev["enforced_values"])
+    fresh_idx = fixed_idx if fresh == fixed else tr.glossary_filter_supported(
+        tr.glossary_index(fresh, lowercase_words=lw, ambiguous_keys=amb_keys, mainland_terms=taiwan), supported, sup_ev["enforced_values"],
+    )
     enf_terms = frozenset(en.casefold() for en, _ in fresh_idx.values())
     enf_forms = fresh_idx.forms
     todo = _mod_todo(sc, known=fresh, index=fresh_idx, english_words=lw)

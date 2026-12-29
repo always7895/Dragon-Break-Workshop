@@ -439,7 +439,7 @@ class ModelTranslationSmoke(unittest.TestCase):
                               ("The pitter-patter of something in the house", "HOUSE", "房屋"), ("move faster in combat", "In combat", "戰鬥中"),
                               ("a sign says [Khajiit] %s", "Khajiit", "虎人"), ("the name <Khajiit> is shown", "Khajiit", "虎人")):
             r = {"en": en, "class": "EN", "terms": [[term, cht]]}
-            zh = "這是有效的繁體中文翻譯。" + (" %s" if "%s" in en else "") + (" <Khajiit>" if "<Khajiit>" in en else "")
+            zh = "這是有效的繁體中文翻譯。" + (" %s" if "%s" in en else "") + (" <Khajiit>" if "<Khajiit>" in en else "") + (" [虎人]" if "[Khajiit]" in en else "")
             ae(([], None), (json.loads(trans._batch_prompt([r]))["items"][0]["terms"], trans.check_answer(r, zh)))
         named = {"en": "Khajiit merchant sells blue cloth.", "class": "EN", "terms": [["Khajiit", "虎人"]]}
         ae(([["Khajiit", "虎人"]], "glossary term not preserved: Khajiit", None),

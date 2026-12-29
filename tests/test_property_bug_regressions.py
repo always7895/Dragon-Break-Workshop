@@ -1870,7 +1870,14 @@ class W18HistoricalBugProperties(FakeMO2, unittest.TestCase):
         app = self.base / "DragonBreak.exe"
         out = self.base / "pictures"
         call = lambda *a: subprocess.run([str(x) for x in a], cwd=ROOT, capture_output=True, text=True, errors="replace", timeout=CHILD_LIMIT)
-        built = call("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ROOT / "tools/launcher/build.ps1", "-OutputFile", app, "-NoManifest")
+        if (pre := os.environ.get("MODOPS_PREBUILT_EXE")) and Path(pre).is_file():
+            shutil.copy2(pre, app)
+            built = subprocess.CompletedProcess([], 0, "", "")
+        else:
+            built = call(
+                "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                "-File", ROOT / "tools/launcher/build.ps1", "-OutputFile", app, "-NoManifest",
+            )
         ae(0, built.returncode, built.stdout + built.stderr)
         res = call(app, "--render", out, "192", "run")
         ae((0, (2360, 1440)), (res.returncode, struct.unpack(">II", rbytes(out / "run-zh-192.png")[16:24])), res.stderr)

@@ -123,7 +123,7 @@ def _installed_master_index(ctx, entries, selected, *, _memo=None):
             disabled = _disabled_plugin_names(entry)
             for f in folder.iterdir():
                 if extcf(f) in _QT8 and isf(f) and not f.is_symlink() and ncf(f) not in disabled:
-                    push(index, f.name.casefold(), (entry, f))
+                    push(index, ncf(f), (entry, f))
         except OSError: continue
     return index
 def _generated_output(entry):

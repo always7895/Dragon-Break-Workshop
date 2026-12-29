@@ -1,5 +1,5 @@
 from copy import copy
-import json, os, pathlib, subprocess, sys, tempfile, time, unittest
+import json, os, pathlib, shutil, subprocess, sys, tempfile, time, unittest
 from unittest import mock
 from fixture import CHILD_LIMIT, FakeMO2, modops, ROOT as REPO, pm, put, rbytes, rjson, rtxt, wjson, md, ae, ain, at
 
@@ -11,8 +11,14 @@ class VerificationServiceSmoke(unittest.TestCase):
     def test_service_self_test(self):
         with tempfile.TemporaryDirectory(prefix="dragonbreak-service-") as temp:
             app = pathlib.Path(temp) / "DragonBreak.exe"
-            built = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(BUILD), "-OutputFile", str(app), "-NoManifest"],
-                                   cwd=REPO, text=True, capture_output=True, timeout=CHILD_LIMIT)
+            if (pre := os.environ.get("MODOPS_PREBUILT_EXE")) and pathlib.Path(pre).is_file():
+                shutil.copy2(pre, app)
+                built = subprocess.CompletedProcess([], 0, "", "")
+            else:
+                built = subprocess.run(
+                    ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(BUILD), "-OutputFile", str(app), "-NoManifest"],
+                    cwd=REPO, text=True, capture_output=True, timeout=CHILD_LIMIT,
+                )
             ae((0, True), (built.returncode, app.is_file()), built.stdout + built.stderr)
             tested = subprocess.run([str(app), "--service-self-test"], cwd=temp, env=dict(os.environ, DRAGONBREAK_SELFTEST="1"), text=True, capture_output=True, timeout=CHILD_LIMIT)
             ae((0, True), (tested.returncode, "SERVICE-SELF-TEST PASS" in tested.stdout), tested.stdout + tested.stderr)

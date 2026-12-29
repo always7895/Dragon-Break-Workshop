@@ -8,6 +8,7 @@ from modops_shared import (
 from re import search as _rs
 from struct import unpack_from as _upf
 load_consts(globals(), "sort_rx")
+_RES = lambda alt: rf"(?<![a-z0-9])(?:{alt})(?![a-z0-9])"
 _PLUGIN_EXTS, _SHAPE_CACHE = _QT25, {}
 def _fields(kind, flags, body, *, skip_xxxx=False):
     lbl = kind.decode("latin-1")
@@ -138,7 +139,6 @@ def topological(nodes, predecessors, rank=None):
             if not dep[n]: heapq.heappush(ready, key(n))
     if len(ordered) != len(nodes): raise ValueError("dependency cycle")
     return ordered
-_RES = lambda alt: rf"(?<![a-z0-9])(?:{alt})(?![a-z0-9])"
 def _pbr_kind(name, rx): return not _NEG_PBR.search(s := text_of(name)) and bool(rx.search(s))
 def _has_pbr_name(name): return _pbr_kind(name, _PBR_ANY)
 @functools.lru_cache(4096)
@@ -150,8 +150,7 @@ def _pbr_size(root, _mtime):
 def quality_vfs_rank(name, entry=None, root=None):
     try: pbr = root is not None and any(ncf(c) == "pbrnifpatcher" and isd(c) for c in Path(root).iterdir())
     except OSError: pbr = False
-    f = lambda pat: _rs(pat, str(name), re.I)
-    fn = lambda pat: _rs(pat, f"{name} {gstr(entry or {}, 'file_name')}", re.I)
+    nm, full = str(name), f"{name} {gstr(entry or {}, 'file_name')}"
     if entry_category(d := {**(entry or {}), "name": name}) == "Translation" and not any(d.get(k) for k in _QT21): return 0
     if _pbr_kind(name, _PBR_BASE): return 1
     if _pbr_kind(name, _PBR_AIO): return 0.95
@@ -159,18 +158,18 @@ def quality_vfs_rank(name, entry=None, root=None):
         try: size = _pbr_size(Path(root), os.stat(root).st_mtime_ns) if root is not None else None
         except OSError: size = None
         if size is not None: return 0.9 * (1 - min(size, 8192) / 8192)
-        if fn(_RES("8k")): return 0.0
-        if fn(_RES("4k")): return 0.45
-        if fn(_RES("2k")): return 0.675
-        if fn(_RES("1k|512")): return 0.7875
+        if _QR_8K.search(full): return 0.0
+        if _QR_4K.search(full): return 0.45
+        if _QR_2K.search(full): return 0.675
+        if _QR_1K.search(full): return 0.7875
         try: has_bsa = root is not None and any(extcf(c) == ".bsa" and isf(c) for c in Path(root).iterdir())
         except OSError: has_bsa = False
         return 0.55 if has_bsa else 0
-    if fn(r"\bcomplex\s+(?:materials?|parallax)\b"): return 2
-    if f(r"^(?:skyrim\s+202x(?!\s+downscale)|skyland\s+aio)\b"): return 3.5
-    if fn(_RES("8k|4k") + r"|\bhigh[- ]poly\b") and not fn(r"\bdownscale\b"): return 3
-    if fn(_RES("2k") + r"|\bhd[- ]2k\b|^skyland\b"): return 5
-    return 6 if fn(_RES("1k|512|x1024") + r"|\(\s*leg[ae]cy\s*\)|\b201[67]\b|\b(?:osmodius|noble skyrim)\b") else 4
+    if _QR_CM.search(full): return 2
+    if _QR_S2X.search(nm): return 3.5
+    if _QR_HP.search(full) and not _QR_DW.search(full): return 3
+    if _QR_HD2.search(full): return 5
+    return 6 if _QR_LEG.search(full) else 4
 def sort_mod_priority(selected, dependencies, rules=(), *, sealed_rules=None, name_key=str.casefold, rank=None):
     selected = list(selected)
     deps = {n: list(gt(dependencies, n)) for n in selected}
@@ -191,15 +190,21 @@ def pgpatcher_priority(names):
     return top + pg + built + [n for n in names if n not in top and n not in pg and n not in built]
 def sort_plugin_order(plugins, masters, rank=None): return topological(plugins, masters, rank)
 def cht_safe_priority(ctx, ordered, entries, disabled=()):
-    from modops_conflicts import scan_files
-    from modops_translate import Scan, _Strings, _decoded_copy, fit_row, fit_table, plugin_copies, resource_providers
+    from modops_conflicts import effective_load_order, plugin_paths, scan_files
+    from modops_translate import Scan, _Strings, _decoded_copy, active_plugins, fit_row, fit_table, plugin_copies, resource_providers, runtime_resources
     result, entries = list(ordered), tuple(entries)
     names = {n.casefold(): n for n in result}
     if len(names) != len(result): raise ValueError("duplicate modlist names")
     disabled_keys = {n.casefold() for n in disabled}
     enabled = [n for n in reversed(result) if n.casefold() not in disabled_keys]
     sc = Scan()
-    sc.ctx, sc.enabled, sc.priority, sc.providers, sc.cache = ctx, enabled, {n: i for i, n in enumerate(enabled)}, resource_providers(ctx.mo2, enabled), {}
+    provs = None
+    if ga(ctx, "profile_dir") is not None and isf(pf(ctx, "plugins.txt")):
+        vis = plugin_paths(ctx.mo2, ga(ctx, "game"), enabled)
+        order = effective_load_order(active_plugins(ctx.profile_dir), vis)
+        provs = try_or(lambda: runtime_resources(ctx, enabled, order)[0], None, ValueError)
+    if provs is None: provs = resource_providers(ctx.mo2, enabled, ga(ctx, "game"))
+    sc.ctx, sc.enabled, sc.priority, sc.providers, sc.cache = ctx, enabled, {n: i for i, n in enumerate(enabled)}, provs, {}
     sc.strings = _Strings(sc.providers)
     fits, translations = fit_table(sc), {cf(e["name"]) for e in entries if e.get("name") and entry_category(e) == "Translation"}
     reported = {(r["plugin"].casefold(), r["translation_mod"].casefold()) for r in fits}
@@ -375,7 +380,7 @@ def script_conflicts(mods_dir, ordered):
     from modops_vfs_engine import _plugin_masters
     owners, rows = {}, []
     for mod in (m for m in ordered if not _text_mod(m)):
-        for p in (Path(mods_dir, mod, "scripts")).glob("*.pex"): push(owners, p.name.casefold(), (mod, p))
+        for p in (Path(mods_dir, mod, "scripts")).glob("*.pex"): push(owners, ncf(p), (mod, p))
     @functools.lru_cache(None)
     def header(mod):  # (own plugins, plugins it builds on)
         own = [p for p in (Path(mods_dir, mod)).iterdir() if extcf(p) in _PLUGIN_EXTS]
@@ -519,7 +524,7 @@ def _stale_scripts(mo2, high_first, plugins=()):
     names = [n for n in high_first if not n.startswith("ModOps - ")]
     loose = {}
     for n in names:
-        for p in (Path(mo2, "mods", n, "scripts")).glob("*.pex"): push(loose, p.name.casefold(), (n, p))
+        for p in (Path(mo2, "mods", n, "scripts")).glob("*.pex"): push(loose, ncf(p), (n, p))
     copies = {k: chain for k, chain in loose.items() if TRANSLATION.search(chain[0][0])}
     bases = {k: [b] for k, chain in copies.items() if (b := _base(chain))}
     rank = {stemcf(Path(p)): i for i, p in enumerate(plugins)}
@@ -648,10 +653,13 @@ def _blocks(low, above, group):
     while (blocks := fill(order)) is None:
         if len(order) > max(1, len(low)) * max(1, len(groups)): raise ValueError("cycle in group_mods constraints")
         order += groups
-    kept = dict(enumerate(order))
+    kept = {i: g for i, (g, b) in enumerate(zip(order, blocks)) if b}
+    cur = fill(kept.values())
     for i in sorted(kept, reverse=True):  # never by size: one more mod would then move the others
-        if fill([g for k, g in kept.items() if k != i]) is not None: del kept[i]
-    return [(g, sorted(b, key=inside.__getitem__)) for g, b in zip(kept.values(), fill(kept.values()))]
+        if (nxt := fill([g for k, g in kept.items() if k != i])) is not None:
+            del kept[i]
+            cur = nxt
+    return [(g, sorted(b, key=inside.__getitem__)) for g, b in zip(kept.values(), cur)]
 def group_mods(mods_dir, high_first, off, places, rules=()):
     low = list(reversed(high_first))
     on = [n for n in high_first if n not in off]

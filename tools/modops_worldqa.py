@@ -1,16 +1,16 @@
-import base64, contextlib, copy, ctypes, datetime as dt, json, math, os, re, shutil, stat, statistics, struct, subprocess, sys, threading, time, uuid, zipfile, zlib
+import base64, contextlib, copy, ctypes, datetime as dt, json, math, os, re, shutil, stat, statistics, struct, subprocess, sys, threading, time, uuid, zlib
 from ctypes import wintypes
 from pathlib import Path
 import modops_visits
 from modops_shared import (
     DesktopLeaseError, _err, _unverified, as_dict, atomic_replace_bytes, checked_win32, game_launch_env, hash_file, is_int, is_list, is_dict, is_text,
-    load_consts, mkdirs, read_json, read_json_or, require_desktop_lease, rtext, run_hidden, try_or, unlink_ok, wapi, write_json, ga, gmap, gseq, glist,
+    load_consts, mkdirs, read_json, read_json_or, require_desktop_lease, rtext, try_or, unlink_ok, wapi, win_err, write_json, ga, gmap, gseq, glist,
     pf, uniq, env, suniq, REPO_ROOT, gd, gl, gnum, gt, isf, m2, cf_start, exi, g0, gt1, ncf, push, add_s, fmns, fmtime, fsz, g2, gaf, is_num, stemcf,
     upd_d,
 )
 from modops_size import SMOKE
 from ctypes import POINTER as _cptr, byref as _byr, c_void_p as _cvp
-from modops_win32 import dll as wdll
+from modops_win32 import apis as _apis, dll as wdll
 _WQ = load_consts(globals(), "worldqa")
 AUTOSAVE_OFF = {(s, k): v for s, k, v in _WQ["autosave_off"]}
 FREEZING, THAWING = b"VM is freezing...", b"VM is thawing..."
@@ -212,17 +212,17 @@ class ForegroundLost(Exception):
         self.owner_input_at_loss = owner_input_at_loss
 def _foreground_pid():
     if os.name != "nt": return
-    u = wdll("user32")
-    if not (hwnd := wapi(u, "GetForegroundWindow", wintypes.HWND)()): return
+    gfw, gwt = _apis(wdll("user32"), "GetForegroundWindow:H,GetWindowThreadProcessId:D H P")
+    if not (hwnd := gfw()): return
     owner = wintypes.DWORD()
-    wapi(u, "GetWindowThreadProcessId", wintypes.DWORD, wintypes.HWND, _cptr(wintypes.DWORD))(hwnd, _byr(owner))
+    gwt(hwnd, _byr(owner))
     return owner.value or None
 def _input_types():
     global _INPUT_TYPES
     if _INPUT_TYPES is None:
-        class KEYBDINPUT(ctypes.Structure): _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
-        class MOUSEINPUT(ctypes.Structure):
-            _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD), ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+        _st = __import__("modops_win32").struct_t
+        KEYBDINPUT = _st("KEYBDINPUT", "wVk:W2,wScan:W2,dwFlags:D,time:D,dwExtraInfo:Z")
+        MOUSEINPUT = _st("MOUSEINPUT", "dx:L,dy:L,mouseData:D,dwFlags:D,time:D,dwExtraInfo:Z")
         class INPUT(ctypes.Structure):
             class _U(ctypes.Union): _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT), ("pad", ctypes.c_byte * 32)]
             _anonymous_, _fields_ = ("u",), [("type", wintypes.DWORD), ("u", _U)]
@@ -535,12 +535,12 @@ def _read_native_reply(path):
         with path.open("rb") as stream: data = stream.read(16385)
     else:
         import msvcrt
-        k = wdll("kernel32")
-        handle = wapi(k, "CreateFileW", ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)(str(path), 0x80000000, 0x7, None, 3, 0x80, None)
-        if handle == _cvp(-1).value: raise ctypes.WinError(ctypes.get_last_error())
+        cf_fn, cl_fn = _apis(wdll("kernel32"), "CreateFileW:V S D D V D D V,CloseHandle:B V")
+        if (handle := cf_fn(str(path), 0x80000000, 0x7, None, 3, 0x80, None)) == _cvp(-1).value:
+            raise win_err()
         try: fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
         except BaseException:
-            wapi(k, "CloseHandle", wintypes.BOOL, ctypes.c_void_p)(_cvp(handle))
+            cl_fn(_cvp(handle))
             raise
         with os.fdopen(fd, "rb") as stream: data = stream.read(16385)
     _must(len(data) <= 16384, "NATIVE_REPLY_OVERSIZED", NativeQAError)
@@ -803,31 +803,31 @@ def classify_exit(code, *, crash=None, hung=False):
 class ExitWatch:
     def __init__(self, pid):
         self.k = wdll("kernel32")
-        self.handle = wapi(self.k, "OpenProcess", wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)(0x101000, False, pid)  # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+        self.handle = _apis(self.k, "OpenProcess:H D B D")[0](0x101000, False, pid)
     def report(self, crash, hung):
         code = wintypes.DWORD()
-        wait_fn = wapi(self.k, "WaitForSingleObject", wintypes.DWORD, wintypes.HANDLE, wintypes.DWORD)
+        wait_fn, gec = _apis(self.k, "WaitForSingleObject:D H D,GetExitCodeProcess:B H P")
         exited = bool(self.handle) and wait_fn(self.handle, 0) == 0
-        value = code.value if exited and wapi(self.k, "GetExitCodeProcess", wintypes.BOOL, wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))(self.handle, ctypes.byref(code)) else None
+        value = code.value if exited and gec(self.handle, _byr(code)) else None
         stuck = not exited and bool(self.handle) and hung()
         return {"exit_code": value, "exited": exited, "classification": classify_exit(value, crash=crash, hung=stuck)} if exited or stuck or crash or not self.handle else None
     def close(self):
-        if self.handle: wapi(self.k, "CloseHandle", wintypes.BOOL, wintypes.HANDLE)(self.handle)
+        if self.handle: _apis(self.k, "CloseHandle:B H")[0](self.handle)
         self.handle = None
 def _skyrim_pid_alive(pid, enumerate_pids):
     if os.name != "nt": return pid in enumerate_pids()
     try:
-        k = wdll("kernel32")
-        if not (handle := wapi(k, "OpenProcess", wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)(0x101000, False, pid)): return pid in enumerate_pids()
-        wait_fn = wapi(k, "WaitForSingleObject", wintypes.DWORD, wintypes.HANDLE, wintypes.DWORD)
-        query_fn = wapi(k, "QueryFullProcessImageNameW", wintypes.BOOL, wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, _cptr(wintypes.DWORD))
+        open_p, wait_fn, query_fn, cl_fn = _apis(
+            wdll("kernel32"), "OpenProcess:H D B D,WaitForSingleObject:D H D,QueryFullProcessImageNameW:B H D W P,CloseHandle:B H",
+        )
+        if not (handle := open_p(0x101000, False, pid)): return pid in enumerate_pids()
         try:
             if (st1 := wait_fn(handle, 0)) != 0x102: return False if st1 == 0 else (pid in enumerate_pids())
             size, buf = wintypes.DWORD(32768), ctypes.create_unicode_buffer(32768)
             if not query_fn(handle, 0, buf, _byr(size)): return pid in enumerate_pids()
             st2 = wait_fn(handle, 0)
             return False if st2 == 0 else (ncf(Path(buf.value)) == "skyrimse.exe" if st2 == 0x102 else pid in enumerate_pids())
-        finally: wapi(k, "CloseHandle", wintypes.BOOL, wintypes.HANDLE)(handle)
+        finally: cl_fn(handle)
     except (OSError, AttributeError, ValueError): return pid in enumerate_pids()
 def _adjust_camera_pitch(target_pitch, read_state, move_mouse, *, tolerance=0.13, limit=32, current=None, err_cls=ActionQAError, bad_target="CAMERA_PITCH_TARGET_UNVERIFIED", bad_pitch="CAMERA_PITCH_UNVERIFIED", bad_reset="CAMERA_RESET_UNVERIFIED", check_after=True):
     current = current or read_state()
@@ -1714,13 +1714,13 @@ def _qa_history_snapshot(ctx):
 def _locked_qa_history(path, *, delete):
     _must(os.name == "nt", "Exclusive QA history restoration is Windows-only", OSError)
     import msvcrt
-    k = wdll("kernel32")
-    create = wapi(k, "CreateFileW", wintypes.HANDLE, wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
-    close = wapi(k, "CloseHandle", wintypes.BOOL, wintypes.HANDLE)
-    info = wapi(k, "GetFileInformationByHandleEx", wintypes.BOOL, wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
-    set_info = wapi(k, "SetFileInformationByHandle", wintypes.BOOL, wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+    create, close, info, set_info = _apis(
+        wdll("kernel32"),
+        "CreateFileW:H S D D V D D H,CloseHandle:B H,GetFileInformationByHandleEx:B H I V D,SetFileInformationByHandle:B H I V D",
+    )
     def open_verified(target, access, share, flags, *, directory):
-        if (h := create(str(target), access, share, None, 3, flags | 0x00200000, None)) in (None, ctypes.c_void_p(-1).value): raise ctypes.WinError(ctypes.get_last_error())
+        if (h := create(str(target), access, share, None, 3, flags | 0x00200000, None)) in (None, _cvp(-1).value):
+            raise win_err()
         attrs = (wintypes.DWORD * 2)()
         try:
             checked_win32(info(h, 9, attrs, ctypes.sizeof(attrs)))
@@ -1911,9 +1911,19 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive, window
             history_checkpoint.update(snapshot)
         result["timings"]["save_s"] = round(clock() - save_started, 2)
         from modops_newgame import cosave_status
-        if (cosave := result.setdefault("cosave", cosave_status(Path(seen["path"]).parent, QA_SAVE_NAME)))["status"] != "PASS": return stop("FAIL", cosave["reason"])
+        if "cosave" not in result: result["cosave"] = cosave_status(Path(seen["path"]).parent, QA_SAVE_NAME)
+        if result["cosave"]["status"] != "PASS": return stop("FAIL", result["cosave"]["reason"])
         if not _save_check_world_frame(before := capture("save-check-before-load")): return stop("FAIL", "PRELOAD_WORLD_FRAME_UNVERIFIED")
-        def preload_native_world(): return False if post_load_state is None else _try_or(lambda: qa_native_world_observed(result.setdefault("preload_native_state", post_load_state()), pid), False, (NativeQAError, ForegroundLost, OSError, ValueError), lambda exc: (result.update(preload_native_state={"error": str(exc)}), False)[1])
+        def _preload_state():
+            if "preload_native_state" not in result: result["preload_native_state"] = post_load_state()
+            return result["preload_native_state"]
+        def preload_native_world():
+            if post_load_state is None: return False
+            return _try_or(
+                lambda: qa_native_world_observed(_preload_state(), pid), False,
+                (NativeQAError, ForegroundLost, OSError, ValueError),
+                lambda exc: (result.update(preload_native_state={"error": str(exc)}), False)[1],
+            )
         save_command = result["commands"]["save"]
         load_reference = {"source": "pre_load_closed", "frame": (save_command.get("console_reference") or {}).get("closed"), "pid": pid, "sent_at_checkpoint": sender.sent, "world_qa_passed": (closed_world_reference or {}).get("world_qa_passed"), "walk_checks": (closed_world_reference or {}).get("walk_checks"), "save_close_verified": (save_command.get("console_close_proof") or {}).get("closed") is True and save_command.get("sent_at_verified_close") == sender.sent, "native_world": preload_native_world}
         preload_proof = result["preload_closed_world_proof"] = _console_closed_reference_proof(load_reference, before, sender)
@@ -2162,15 +2172,24 @@ NATIVE_RESTORE_S = NATIVE_REQUEST_TIMEOUT_S + NATIVE_STATE_WAIT_S
 NATIVE_TAIL_S, VISION_RESULT_TIMEOUT_S = NATIVE_RESTORE_S + NATIVE_RESERVE_S, 360.0
 def console_cost_s(command, *, save=False): return CONSOLE_OPEN_S + CONSOLE_PAUSE_S + CONSOLE_ENTER_S + (CONSOLE_CLOSE_S if save else 0.0) + CONSOLE_KEY_GAP_S * (len(command) - 1) + (6 if save else 5) * CAPTURE_TIMEOUT_S
 def native_step_cost_s(step):
-    import modops_combat_qa, modops_uiqa
-    visit, walk_post = max(console_cost_s(c) for c in modops_visits.VISIT_COMMANDS) + FOCUS_RETURN_S + modops_visits.ARRIVAL_TIMEOUT_S + modops_visits.STABLE_S + modops_visits.POLL_S + 1.0, NATIVE_REQUEST_TIMEOUT_S + NATIVE_OCCLUSION_RECOVERY_S + 5 * CAPTURE_TIMEOUT_S
-    state_reads = 4 * (NATIVE_REQUEST_TIMEOUT_S + FOCUS_RETURN_S) + NATIVE_REQUEST_TIMEOUT_S + 1.0
-    return {"equipment_restore": NATIVE_REQUEST_TIMEOUT_S + NATIVE_STATE_WAIT_S, "walk_post": walk_post, "perf_yaw": NATIVE_REQUEST_TIMEOUT_S + 2.0, "vista_perf": 6 * NATIVE_REQUEST_TIMEOUT_S + CAPTURE_TIMEOUT_S + 2 * modops_combat_qa.PERF_VISTA_SETTLE_S + modops_combat_qa.PERF_VISTA_SECONDS,
-        "walk_perf": WALK_SECONDS + WALK_MAX_INTERRUPTIONS * WALK_FOREGROUND_RETURN_S + 2 * NATIVE_REQUEST_TIMEOUT_S + PERF_EXTENSION_MAX_S + walk_post, "idle": IDLE_SECONDS + WALK_FOREGROUND_RETURN_S + CAPTURE_TIMEOUT_S,
-        "save_check": (state_reads + console_cost_s("save " + QA_SAVE_NAME, save=True) + min(SAVE_CHECK_SAVE_TIMEOUT, SAVE_CHECK_GATE_SAVE_S) + CAPTURE_TIMEOUT_S
-                       + console_cost_s("load " + QA_SAVE_NAME) + min(SAVE_CHECK_LOAD_TIMEOUT, SAVE_CHECK_GATE_LOAD_S) + LOAD_POLL_OVERSHOOT_S + CAPTURE_TIMEOUT_S + SAVE_CHECK_POST_SECONDS + 2.0 + CAPTURE_TIMEOUT_S),
-        "menu_close": 4 * (0.2 + modops_uiqa.CLOSE_POLLS * 0.25 + (1 + modops_uiqa.CLOSE_POLLS) * modops_uiqa.CLOSE_READ_TIMEOUT_S) + modops_uiqa.CLOSE_READ_TIMEOUT_S,
-        "mcm_min": NATIVE_MCM_MIN_S, "visit": visit, "visits": len(modops_visits.VISITS) * visit, "restore": NATIVE_RESTORE_S, "reserve": NATIVE_RESERVE_S,}[step]
+    import modops_combat_qa as cq, modops_uiqa as uq
+    nr, cap, fr = NATIVE_REQUEST_TIMEOUT_S, CAPTURE_TIMEOUT_S, WALK_FOREGROUND_RETURN_S
+    visit = (
+        max(console_cost_s(c) for c in modops_visits.VISIT_COMMANDS) + FOCUS_RETURN_S
+        + modops_visits.ARRIVAL_TIMEOUT_S + modops_visits.STABLE_S + modops_visits.POLL_S + 1.0
+    )
+    wp = nr + NATIVE_OCCLUSION_RECOVERY_S + 5 * cap
+    return {
+        "equipment_restore": nr + NATIVE_STATE_WAIT_S, "walk_post": wp, "perf_yaw": nr + 2.0,
+        "vista_perf": 6 * nr + cap + 2 * cq.PERF_VISTA_SETTLE_S + cq.PERF_VISTA_SECONDS,
+        "walk_perf": WALK_SECONDS + WALK_MAX_INTERRUPTIONS * fr + 2 * nr + PERF_EXTENSION_MAX_S + wp,
+        "idle": IDLE_SECONDS + fr + cap,
+        "save_check": (4 * (nr + FOCUS_RETURN_S) + nr + 3.0 + console_cost_s("save " + QA_SAVE_NAME, save=True)
+                       + min(SAVE_CHECK_SAVE_TIMEOUT, SAVE_CHECK_GATE_SAVE_S) + console_cost_s("load " + QA_SAVE_NAME)
+                       + min(SAVE_CHECK_LOAD_TIMEOUT, SAVE_CHECK_GATE_LOAD_S) + LOAD_POLL_OVERSHOOT_S + 3 * cap + SAVE_CHECK_POST_SECONDS),
+        "menu_close": 4 * (0.2 + uq.CLOSE_POLLS * 0.25 + (1 + uq.CLOSE_POLLS) * uq.CLOSE_READ_TIMEOUT_S) + uq.CLOSE_READ_TIMEOUT_S,
+        "mcm_min": NATIVE_MCM_MIN_S, "visit": visit, "visits": len(modops_visits.VISITS) * visit, "restore": NATIVE_RESTORE_S, "reserve": NATIVE_RESERVE_S,
+    }[step]
 def native_now(): return time.time()
 class NativeSessionBudget:
     def __init__(self, end, clock=None): self.end, self.clock, self.skipped = end, clock or native_now, []
@@ -2384,39 +2403,40 @@ def encode_png(width, height, rgb):
 def _skyrim_hwnd(pid): return _stability()._skyrim_hwnd(pid)
 def _foreground_hwnd(): return _stability()._foreground_hwnd()
 def owned_skyrim_window_hung(pid):
-    result = {"source": "IsHungAppWindow", "window_found": False, "hung": None}
-    if os.name != "nt": return dict(result, error="WINDOWS_ONLY")
-    try: return dict(result, error="SKYRIM_HWND_NOT_FOUND") if not (hwnd := _skyrim_hwnd(pid)) else {"source": "IsHungAppWindow", "window_found": True, "hung": bool(wapi("user32", "IsHungAppWindow", wintypes.BOOL, wintypes.HWND)(hwnd))}
-    except (AttributeError, OSError, ValueError, TypeError) as exc: return dict(result, error=type(exc).__name__)
-def _thread_dpi_aware(): _try_or(lambda: wapi("user32", "SetThreadDpiAwarenessContext", ctypes.c_void_p, ctypes.c_void_p)(ctypes.c_void_p(-4)), None, (AttributeError, OSError))
+    res = {"source": "IsHungAppWindow", "window_found": False, "hung": None}
+    if os.name != "nt": return dict(res, error="WINDOWS_ONLY")
+    try:
+        if not (hwnd := _skyrim_hwnd(pid)): return dict(res, error="SKYRIM_HWND_NOT_FOUND")
+        return {"source": "IsHungAppWindow", "window_found": True, "hung": bool(_apis("user32", "IsHungAppWindow:B H")[0](hwnd))}
+    except (AttributeError, OSError, ValueError, TypeError) as exc: return dict(res, error=type(exc).__name__)
+def _thread_dpi_aware(): _try_or(lambda: _apis("user32", "SetThreadDpiAwarenessContext:V V")[0](_cvp(-4)), None, (AttributeError, OSError))
 def _print_window(hwnd):
-    class Header(ctypes.Structure):
-        _fields_ = [("size", wintypes.DWORD), ("width", wintypes.LONG), ("height", wintypes.LONG), ("planes", wintypes.WORD), ("bits", wintypes.WORD), ("compression", wintypes.DWORD), ("image_bytes", wintypes.DWORD), ("xppm", wintypes.LONG), ("yppm", wintypes.LONG), ("used", wintypes.DWORD), ("important", wintypes.DWORD)]
+    Header = __import__("modops_win32").struct_t(
+        "Header", "size:D,width:L,height:L,planes:W2,bits:W2,compression:D,image_bytes:D,xppm:L,yppm:L,used:D,important:D",
+    )
     class Info(ctypes.Structure): _fields_ = [("header", Header), ("colors", wintypes.DWORD * 3)]
-    u = wdll("user32")
-    gdi = wdll("gdi32")
-    rect = wintypes.RECT()
-    _must(bool(wapi(u, "GetWindowRect", wintypes.BOOL, wintypes.HWND, _cptr(wintypes.RECT))(hwnd, ctypes.byref(rect))), "window rectangle unavailable", OSError)
-    width = rect.right - rect.left
-    height = rect.bottom - rect.top
+    u, gdi, rect = wdll("user32"), wdll("gdi32"), wintypes.RECT()
+    _must(bool(wapi(u, "GetWindowRect", wintypes.BOOL, wintypes.HWND, _cptr(wintypes.RECT))(hwnd, _byr(rect))), "window rectangle unavailable", OSError)
+    width, height = rect.right - rect.left, rect.bottom - rect.top
     size = width * height * 4
     _must(width > 0 and height > 0 and size <= 256 * 1024 * 1024, "invalid or oversized window dimensions", OSError)
     info = Info(header=Header(size=ctypes.sizeof(Header), width=width, height=-height, planes=1, bits=32, compression=0, image_bytes=size))
-    dc = wapi(gdi, "CreateCompatibleDC", wintypes.HDC, wintypes.HDC)(None)
-    select_obj = wapi(gdi, "SelectObject", wintypes.HANDLE, wintypes.HDC, wintypes.HANDLE)
-    bitmap = old = None
+    mk_dc, select_obj, del_obj, del_dc = _apis(gdi, "CreateCompatibleDC:H H,SelectObject:H H H,DeleteObject:B H,DeleteDC:B H")
+    (pw_fn,) = _apis(u, "PrintWindow:B H H U")
+    dc, bitmap, old = mk_dc(None), None, None
     try:
         bits = _cvp()
-        bitmap = wapi(gdi, "CreateDIBSection", wintypes.HBITMAP, wintypes.HDC, ctypes.POINTER(Info), wintypes.UINT, ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD)(dc, ctypes.byref(info), 0, ctypes.byref(bits), None, 0)
+        dib = wapi(gdi, "CreateDIBSection", wintypes.HBITMAP, wintypes.HDC, _cptr(Info), wintypes.UINT, _cptr(_cvp), wintypes.HANDLE, wintypes.DWORD)
+        bitmap = dib(dc, _byr(info), 0, _byr(bits), None, 0)
         _must(bool(dc and bitmap and bits.value), "no memory DIB", OSError)
         old = select_obj(dc, bitmap)
         ctypes.memset(bits, 0, size)
-        _must(bool(wapi(u, "PrintWindow", wintypes.BOOL, wintypes.HWND, wintypes.HDC, wintypes.UINT)(hwnd, dc, 2)), "PrintWindow failed", OSError)
+        _must(bool(pw_fn(hwnd, dc, 2)), "PrintWindow failed", OSError)
         bgrx = ctypes.string_at(bits, size)
     finally:
         if old: select_obj(dc, old)
-        if bitmap: wapi(gdi, "DeleteObject", wintypes.BOOL, wintypes.HANDLE)(bitmap)
-        if dc: wapi(gdi, "DeleteDC", wintypes.BOOL, wintypes.HDC)(dc)
+        if bitmap: del_obj(bitmap)
+        if dc: del_dc(dc)
     rgb = bytearray(width * height * 3)
     rgb[0::3], rgb[1::3], rgb[2::3] = bgrx[2::4], bgrx[1::4], bgrx[0::4]
     return width, height, bytes(rgb)
@@ -3840,7 +3860,7 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
                 observed_history, launch_before_run = {}, time.time()
                 _run(ctx, st, res, walk_seconds=walk_seconds, idle_seconds=idle_seconds, screenshots=screenshots, run_dir=run_dir, advisor=LiveAdvisor(advisor_client) if review and screenshots else None, save_check=save_check, history_checkpoint=observed_history if save_check else None, visual_checks=visual_checks, save_check_cycles=cycles, skip_ui_menus=skip_menus, leave_qa=leave_qa, c1=c1, tour=tour, menu_only=menu_only, focus_only=focus_only, new_game=new_game, unified=unified, auto_repair=auto_repair)
                 if history is not None:
-                    cmd = res.get("save_check_history_command") or gd(res.get("save_check", {}), "commands").get("save") or {}
+                    cmd = res.get("save_check_history_command") or gd(gd(res, "save_check"), "commands").get("save") or {}
                     try: res["evidence"]["save_history"] = _restore_qa_history(history, observed_history, game_closed=res["game_closed"], save_command=cmd, run_dir=run_dir)
                     except (DesktopLeaseError, OSError) as exc:
                         res["evidence"]["save_history"] = {"status": "UNVERIFIED", "error": str(exc)}
@@ -3925,7 +3945,8 @@ def empty_terminals():
     st._enum_windows(lambda u, hwnd: st._hwnd_text(u, hwnd, "GetClassNameW", 64) == "CASCADIA_HOSTING_WINDOW_CLASS" and st._hwnd_text(u, hwnd, "GetWindowTextW", 64) == "Terminal" and found.add(hwnd) or None)  # False would end the search
     return found
 def close_empty_terminals(known):
-    for hwnd in empty_terminals() - known: wapi(_stability()._u32(), "PostMessageW", wintypes.BOOL, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)(hwnd, 0x10, 0, 0)
+    for hwnd in empty_terminals() - known:
+        wapi(_stability()._u32(), "PostMessageW", wintypes.BOOL, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)(hwnd, 0x10, 0, 0)
 def taskbar_front(st, pid, sleep=time.sleep):
     st.require_desktop_lease("focus_test")
     u = st._u32()
@@ -4251,8 +4272,8 @@ def run_unified_qa_session(ctx, *, boot, world_stage=None, c1_stage=None, tour_s
            ("new_game", [("new_game", new_game_stage)] if new_game_stage else [])]
     groups = [g for g in (raw if order == "world_first" else reversed(raw)) if g[1]]
     pid, agg, crashed = None, {"status": "PASS", "reason": "UNIFIED_QA_PASS"}, False
-    isd, why = (lambda x: is_dict(x)), (lambda d, fb="FAILED": str((d or {}).get("reason") or fb))
-    is_cr = lambda r: isd(r) and (r.get("status") == "CRASH" or r.get("reason") in _QT2)
+    why = lambda d, fb="FAILED": str((d or {}).get("reason") or fb)
+    is_cr = lambda r: is_dict(r) and (r.get("status") == "CRASH" or r.get("reason") in _QT2)
     def note_cr(stg, r):
         nonlocal crashed
         crashed = True
@@ -4262,12 +4283,12 @@ def run_unified_qa_session(ctx, *, boot, world_stage=None, c1_stage=None, tour_s
         nonlocal pid
         tr("BOOTING", tag)
         b = boot()
-        p = b.get("pid") if isd(b) else b
-        if not p or (isd(b) and b.get("status") not in _QT157):
-            stgs["boot"] = b if isd(b) else {"status": "FAIL", "reason": "BOOT_FAILED"}
+        p = b.get("pid") if is_dict(b) else b
+        if not p or (is_dict(b) and b.get("status") not in _QT157):
+            stgs["boot"] = b if is_dict(b) else {"status": "FAIL", "reason": "BOOT_FAILED"}
             return tr("FAILED", "boot_failed")
         sess.record_launch(p)
-        pid, stgs["boot"] = p, (b if isd(b) else {"status": "PASS", "pid": p})
+        pid, stgs["boot"] = p, (b if is_dict(b) else {"status": "PASS", "pid": p})
         tr("MAIN_MENU", f"pid={p}")
         return p
     def run_group(gn, items, need_menu):
@@ -4284,10 +4305,11 @@ def run_unified_qa_session(ctx, *, boot, world_stage=None, c1_stage=None, tour_s
             tr("MAIN_MENU", "in_process_return")
         tr("IN_WORLD" if gn == "in_world" else "NEW_GAME", gn)
         for nm, fn in items:
-            stgs[nm] = row = _try_or(lambda f=fn: f(pid), None, Exception, lambda e: {"status": "CRASH", "reason": type(e).__name__, "error": _err(e)})
-            if isd(row) and row.get("pid") is not None: sess.assert_same_pid(row["pid"])
+            stgs[nm] = row = _try_or(lambda f=fn: f(pid), None, Exception,
+                                     lambda e: {"status": "CRASH", "reason": type(e).__name__, "error": _err(e)})
+            if is_dict(row) and row.get("pid") is not None: sess.assert_same_pid(row["pid"])
             if is_cr(row): return bool(note_cr(nm, row))
-            if isd(row) and row.get("status") not in _QT1 and agg["status"] == "PASS":
+            if is_dict(row) and row.get("status") not in _QT1 and agg["status"] == "PASS":
                 agg.update(status=row.get("status") or "UNVERIFIED", reason=f"{nm.upper()}_{why(row)}")
         return True
     try:
@@ -4301,7 +4323,8 @@ def run_unified_qa_session(ctx, *, boot, world_stage=None, c1_stage=None, tour_s
                     continue
                 if crashed and allow_fallback_relaunch and sess.launch_count < 2:
                     ev = sess.crash_events[-1] if sess.crash_events else {}
-                    stg, mc = str(ev.get("stage") or gn), str(ev.get("stage") or gn).startswith("menu_return_")
+                    stg = str(ev.get("stage") or gn)
+                    mc = stg.startswith("menu_return_")
                     if not mc: agg.update(status="CRASH", reason=f"{stg.upper()}_{why(ev.get('result'), 'CRASH')}")
                     elif agg["status"] == "PASS": agg.update(status="UNVERIFIED", reason="FALLBACK_RECOVERED")
                     if (nxt := idx if mc else idx + 1) < len(groups):
@@ -4323,7 +4346,7 @@ def run_unified_qa_session(ctx, *, boot, world_stage=None, c1_stage=None, tour_s
         merged = {**agg, "stages": stgs, "single_launch": sess.summary()}
         for k in _QT0:
             for r in stgs.values():
-                if isd(r) and k in r and k not in merged: merged[k] = r[k]
+                if is_dict(r) and k in r and k not in merged: merged[k] = r[k]
         trec = _tour_receipt_for_diag(ctx, stgs.get("tour"))
         if diagnose: merged["diagnosis"] = diagnose(merged)
         merged["auto_repair"] = repair(ctx, merged, trec) if repair else dispatch_auto_repairs(ctx, merged, tour_receipt=trec, apply=False)

@@ -1,5 +1,5 @@
 """Centralized 64-bit-safe Win32 ctypes helpers (private WinDLL only, zero global windll)."""
-import ctypes, ipaddress, os, re, shlex, socket, struct, uuid
+import ctypes, os, re, struct
 from ctypes import wintypes as w
 from pathlib import Path
 
@@ -14,35 +14,53 @@ IID_DXGI_ADAPTER3 = "{645967a4-1392-4310-a798-8053ce3e93fd}"
 _DW, _HD, _BL, _VP, _BY, _PT, _SZ, _U64 = (
     w.DWORD, w.HANDLE, w.BOOL, ctypes.c_void_p, ctypes.byref, ctypes.POINTER, ctypes.c_size_t, ctypes.c_ulonglong,
 )
-_PDW, _PFT = _PT(_DW), _PT(w.FILETIME)
+_PDW, _PFT, _CSZ, _CBUF, _ERR = _PT(_DW), _PT(w.FILETIME), ctypes.sizeof, ctypes.create_string_buffer, (
+    OSError, AttributeError, LookupError, ValueError, TypeError,
+)
 
 
-def _st(name, fields):
-    return type(name, (ctypes.Structure,), {"_fields_": fields})
+_API_T = {
+    "H": _HD, "D": _DW, "B": _BL, "V": _VP, "I": ctypes.c_int, "U": w.UINT, "L": w.LONG,
+    "S": w.LPCWSTR, "W": w.LPWSTR, "P": _PDW, "F": _PFT, "N": None, "Z": _SZ, "Y": w.BYTE,
+    "PH": _PT(_HD), "PV": _PT(_VP), "PI": _PT(ctypes.c_int), "PW": _PT(w.LPWSTR), "UL": w.ULONG, "PUL": _PT(w.ULONG),
+}
+_ST_T = {
+    **_API_T, "W2": w.WORD, "US": w.USHORT, "SH": w.SHORT, "WC": w.WCHAR, "F32": ctypes.c_float,
+    "I64": ctypes.c_int64, "U64": _U64, "U8": ctypes.c_ubyte, "PU8": _PT(ctypes.c_ubyte),
+    "FT": w.FILETIME, "HMON": w.HMONITOR, "RECT": w.RECT,
+}
 
 
-GUID = _st("GUID", [("Data1", _DW), ("Data2", w.WORD), ("Data3", w.WORD), ("Data4", ctypes.c_ubyte * 8)])
-LUID = _st("LUID", [("low", _DW), ("high", w.LONG)])
-FILE_BASIC_INFO = _st("FILE_BASIC_INFO", [
-    *((k, ctypes.c_int64) for k in ("CreationTime", "LastAccessTime", "LastWriteTime", "ChangeTime")), ("FileAttributes", _DW),
-])
-MEMORYSTATUSEX = _st("MEMORYSTATUSEX", [
-    ("dwLength", _DW), ("dwMemoryLoad", _DW),
-    *((k, _U64) for k in ("ullTotalPhys", "ullAvailPhys", "ullTotalPageFile",
-                          "ullAvailPageFile", "ullTotalVirtual", "ullAvailVirtual", "ullAvailExtendedVirtual")),
-])
-PROCESS_MEMORY_COUNTERS_EX = _st("PROCESS_MEMORY_COUNTERS_EX", [
-    ("cb", _DW), ("PageFaultCount", _DW),
-    *((k, _SZ) for k in ("PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage",
-                         "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage", "PrivateUsage")),
-])
-UNICODE_STRING = _st("UNICODE_STRING", [("Length", w.USHORT), ("MaximumLength", w.USHORT), ("Buffer", _VP)])
-_PdhVal = _st("_PdhVal", [("status", _DW), ("val", ctypes.c_longlong)])
-_PdhItem = _st("_PdhItem", [("name", w.LPCWSTR), ("v", _PdhVal)])
-_AdapterDesc1 = _st("_AdapterDesc1", [
-    ("desc", w.WCHAR * 128), ("vendor", w.UINT), ("device", w.UINT), ("subsys", w.UINT), ("rev", w.UINT),
-    ("vram", _SZ), ("sysmem", _SZ), ("shared", _SZ), ("luid", LUID), ("flags", w.UINT),
-])
+def struct_t(name, spec):
+    f = []
+    for item in spec.split(","):
+        k, t = item.strip().split(":")
+        tn, _, mul = t.partition("*")
+        f.append((k, _ST_T[tn] * int(mul) if mul else _ST_T[tn]))
+    return type(name, (ctypes.Structure,), {"_fields_": f})
+
+
+GUID = struct_t("GUID", "Data1:D,Data2:W2,Data3:W2,Data4:U8*8")
+LUID = struct_t("LUID", "low:D,high:L")
+_ST_T["LUID"] = LUID
+FILE_BASIC_INFO = struct_t("FILE_BASIC_INFO", "CreationTime:I64,LastAccessTime:I64,LastWriteTime:I64,ChangeTime:I64,FileAttributes:D")
+MEMORYSTATUSEX = struct_t(
+    "MEMORYSTATUSEX",
+    "dwLength:D,dwMemoryLoad:D,ullTotalPhys:U64,ullAvailPhys:U64,ullTotalPageFile:U64,"
+    "ullAvailPageFile:U64,ullTotalVirtual:U64,ullAvailVirtual:U64,ullAvailExtendedVirtual:U64",
+)
+PROCESS_MEMORY_COUNTERS_EX = struct_t(
+    "PROCESS_MEMORY_COUNTERS_EX",
+    "cb:D,PageFaultCount:D,PeakWorkingSetSize:Z,WorkingSetSize:Z,QuotaPeakPagedPoolUsage:Z,"
+    "QuotaPagedPoolUsage:Z,QuotaPeakNonPagedPoolUsage:Z,QuotaNonPagedPoolUsage:Z,PagefileUsage:Z,PeakPagefileUsage:Z,PrivateUsage:Z",
+)
+UNICODE_STRING = struct_t("UNICODE_STRING", "Length:US,MaximumLength:US,Buffer:V")
+_PdhVal = struct_t("_PdhVal", "status:D,val:I64")
+_ST_T["PDHV"] = _PdhVal
+_PdhItem = struct_t("_PdhItem", "name:S,v:PDHV")
+_AdapterDesc1 = struct_t(
+    "_AdapterDesc1", "desc:WC*128,vendor:U,device:U,subsys:U,rev:U,vram:Z,sysmem:Z,shared:Z,luid:LUID,flags:U",
+)
 
 
 def dll(name):
@@ -63,7 +81,19 @@ def api(lib, name, restype, *argtypes):
     return fn
 
 
-def guid_from_str(text): return GUID.from_buffer_copy(uuid.UUID(text).bytes_le)
+_API_CACHE = {}
+
+
+def apis(lib, spec):
+    mod = dll(lib) if isinstance(lib, str) else lib
+    real = _REAL_WINDLL is not None and isinstance(mod, _REAL_WINDLL)
+    if real and (hit := _API_CACHE.get(k := (id(mod), spec))) is not None: return hit
+    out = tuple(api(mod, n, *(_API_T[c] for c in sig.split())) for s in spec.split(",") for n, sig in (s.strip().split(":"),))
+    if real: _API_CACHE[k] = out
+    return out
+
+
+def guid_from_str(text): return GUID.from_buffer_copy(__import__("uuid").UUID(text).bytes_le)
 
 
 def _com(ptr, slot, *argtypes):
@@ -76,26 +106,24 @@ def _com_release(ptr):
 
 
 def _close(k32, h):
-    if h and h != _INVALID: api(k32, "CloseHandle", _BL, _HD)(h)
+    if h and h != _INVALID: apis(k32, "CloseHandle:B H")[0](h)
 
 
 def _open_limited(k32, pid):
-    h = api(k32, "OpenProcess", _HD, _DW, _BL, _DW)(0x1000, False, pid)
+    h = apis(k32, "OpenProcess:H D B D")[0](0x1000, False, pid)
     return h if h and h != _INVALID else None
 
 
 def mft_change_time_ns(path):
     if os.name != "nt": return None
     try:
-        k32 = dll("kernel32")
-        h = api(k32, "CreateFileW", _HD, w.LPCWSTR, _DW, _DW, _VP, _DW, _DW, _HD)(str(path), 0, 7, None, 3, 0x02000000, None)
-        if not h or h == _INVALID: return None
+        cf_fn, info_fn = apis(k32 := dll("kernel32"), "CreateFileW:H S D D V D D H,GetFileInformationByHandleEx:B H I V D")
+        if not (h := cf_fn(str(path), 0, 7, None, 3, 0x02000000, None)) or h == _INVALID: return None
         try:
             info = FILE_BASIC_INFO()
-            if not api(k32, "GetFileInformationByHandleEx", _BL, _HD, ctypes.c_int, _VP, _DW)(h, 0, _BY(info), ctypes.sizeof(info)): return None
-            return int(info.ChangeTime) * 100 if info.ChangeTime > 0 else None
+            return int(info.ChangeTime) * 100 if info_fn(h, 0, _BY(info), _CSZ(info)) and info.ChangeTime > 0 else None
         finally: _close(k32, h)
-    except (OSError, AttributeError, ValueError, TypeError): return None
+    except _ERR: return None
 
 
 def known_folder(folder_id, fallback=None):
@@ -104,49 +132,46 @@ def known_folder(folder_id, fallback=None):
     try:
         gid, out = guid_from_str(folder_id), _VP()
         try:
-            if api("shell32", "SHGetKnownFolderPath", w.LONG, _PT(GUID), _DW, _HD, _PT(_VP))(_BY(gid), 0, None, _BY(out)) != 0 or not out.value:
-                return fb
+            if api("shell32", "SHGetKnownFolderPath", w.LONG, _PT(GUID), _DW, _HD, _PT(_VP))(_BY(gid), 0, None, _BY(out)) or not out.value: return fb
             return Path(t) if (t := ctypes.wstring_at(out.value)) else fb
         finally:
-            if out.value: api("ole32", "CoTaskMemFree", None, _VP)(out)
-    except (OSError, AttributeError, ValueError, TypeError): return fb
+            if out.value: apis("ole32", "CoTaskMemFree:N V")[0](out)
+    except _ERR: return fb
 
 
 def known_folder_documents():
-    return known_folder(FOLDERID_DOCUMENTS, Path.home() / "Documents") or (Path.home() / "Documents")
+    return known_folder(FOLDERID_DOCUMENTS, d := Path.home() / "Documents") or d
 
 
 def _loopback_v6(raw16):
-    a = ipaddress.IPv6Address(raw16)
-    return a.is_loopback or (a.ipv4_mapped is not None and a.ipv4_mapped.is_loopback)
+    a = __import__("ipaddress").IPv6Address(raw16)
+    return a.is_loopback or bool(a.ipv4_mapped and a.ipv4_mapped.is_loopback)
 
 
 def tcp_listening_pids(*, loopback_only=False):
     if os.name != "nt": return {}
+    import ipaddress, socket
     out = {}
-    try: table = api("iphlpapi", "GetExtendedTcpTable", _DW, _VP, _PDW, _BL, w.ULONG, _DW, w.ULONG)
-    except (OSError, AttributeError): return {}
+    try: (table,) = apis("iphlpapi", "GetExtendedTcpTable:D V P B UL D UL")
+    except _ERR: return {}
     for fam, rsz in ((int(socket.AF_INET), 24), (int(socket.AF_INET6), 56)):
-        n = _DW(0)
+        n, raw = _DW(0), None
         if table(None, _BY(n), False, fam, 3, 0) != 122 or not n.value: continue
-        raw = None
         for _ in range(4):
-            buf = ctypes.create_string_buffer(n.value)
-            rc = table(buf, _BY(n), False, fam, 3, 0)
+            rc = table(buf := _CBUF(n.value), _BY(n), False, fam, 3, 0)
             if rc == 122 and n.value: continue
             if rc == 0: raw = buf.raw
             break
         if not raw or len(raw) < 4: continue
+        v4 = fam == int(socket.AF_INET)
         for i in range(min(struct.unpack_from("<I", raw, 0)[0], (len(raw) - 4) // rsz)):
             off = 4 + i * rsz
-            if fam == int(socket.AF_INET):
+            if v4:
                 st, a32, lp, _, _, pid = struct.unpack_from("<6I", raw, off)
-                if st != 2 or not pid: continue
-                if loopback_only and not ipaddress.IPv4Address(a32.to_bytes(4, "little")).is_loopback: continue
+                if st != 2 or not pid or (loopback_only and not ipaddress.IPv4Address(a32.to_bytes(4, "little")).is_loopback): continue
             else:
                 a16, _, lp, _, _, _, st, pid = struct.unpack_from("<16sII16sIIII", raw, off)
-                if st != 2 or not pid: continue
-                if loopback_only and not _loopback_v6(a16): continue
+                if st != 2 or not pid or (loopback_only and not _loopback_v6(a16)): continue
             out.setdefault(socket.ntohs(lp & 0xFFFF), set()).add(int(pid))
     return out
 
@@ -154,8 +179,7 @@ def tcp_listening_pids(*, loopback_only=False):
 def _rejoin_unquoted_exe(cmdline, argv):
     if argv and not cmdline.lstrip().startswith('"') and not argv[0].casefold().endswith(".exe"):
         for i in range(1, min(len(argv), 6)):
-            tok = argv[i]
-            if tok.startswith(("-", "/")) or ":" in tok: break
+            if argv[i].startswith(("-", "/")) or ":" in argv[i]: break
             cand = " ".join(argv[: i + 1])
             if cand.casefold().endswith(".exe") and (os.name != "nt" or not os.path.isabs(cand) or os.path.exists(cand)):
                 return [cand, *argv[i + 1 :]]
@@ -167,61 +191,54 @@ def split_cmdline(cmdline):
     if os.name == "nt":
         try:
             n = ctypes.c_int()
-            ptr = api("shell32", "CommandLineToArgvW", _PT(w.LPWSTR), w.LPCWSTR, _PT(ctypes.c_int))(cmdline, _BY(n))
-            if ptr:
+            if ptr := apis("shell32", "CommandLineToArgvW:PW S PI")[0](cmdline, _BY(n)):
                 try: argv = [ptr[i] for i in range(n.value)]
-                finally: api("kernel32", "LocalFree", w.LPVOID, w.LPVOID)(ptr)
+                finally: apis("kernel32", "LocalFree:V V")[0](ptr)
                 return _rejoin_unquoted_exe(cmdline, argv)
-        except (OSError, AttributeError, ValueError, TypeError): pass
-    try: return _rejoin_unquoted_exe(cmdline, [a.strip('"') for a in shlex.split(cmdline, posix=False)])
+        except _ERR: pass
+    try: return _rejoin_unquoted_exe(cmdline, [a.strip('"') for a in __import__("shlex").split(cmdline, posix=False)])
     except ValueError: return []
 
 
 def process_cmdline_and_times(pid):
     if os.name != "nt" or type(pid) is not int or pid < 1: return None
     try:
-        k32 = dll("kernel32")
-        if not (h := _open_limited(k32, pid)): return None
+        if not (h := _open_limited(k32 := dll("kernel32"), pid)): return None
         try:
             ts = [w.FILETIME() for _ in range(4)]
-            if not api(k32, "GetProcessTimes", _BL, _HD, _PFT, _PFT, _PFT, _PFT)(h, *(_BY(t) for t in ts)): return None
-            nt_q = api("ntdll", "NtQueryInformationProcess", ctypes.c_ulong, _HD, ctypes.c_int, _VP, w.ULONG, _PT(w.ULONG))
-            size, need, cmd = 1024, w.ULONG(0), ""
+            if not apis(k32, "GetProcessTimes:B H F F F F")[0](h, *(_BY(t) for t in ts)): return None
+            (nt_q,), size, need, cmd = apis("ntdll", "NtQueryInformationProcess:UL H I V UL PUL"), 1024, w.ULONG(0), ""
             for _ in range(4):
-                buf = ctypes.create_string_buffer(size)
-                st = nt_q(h, 60, buf, size, _BY(need))
+                st = nt_q(h, 60, buf := _CBUF(size), size, _BY(need))
                 if st == 0:
-                    us = UNICODE_STRING.from_buffer_copy(buf.raw[: ctypes.sizeof(UNICODE_STRING)])
+                    us = UNICODE_STRING.from_buffer_copy(buf.raw[: _CSZ(UNICODE_STRING)])
                     if us.Buffer and us.Length: cmd = ctypes.wstring_at(us.Buffer, us.Length // 2)
                     break
-                if st in (0xC0000004, 0xC0000023, 0x80000005) and need.value > size:
-                    size = need.value + 16
-                    continue
-                break
+                if st in (0xC0000004, 0xC0000023, 0x80000005) and need.value > size: size = need.value + 16
+                else: break
             return {"pid": pid, "create_time_100ns": (ts[0].dwHighDateTime << 32) | ts[0].dwLowDateTime, "cmdline": cmd, "argv": split_cmdline(cmd)}
         finally: _close(k32, h)
-    except (OSError, AttributeError, ValueError, TypeError): return None
+    except _ERR: return None
 
 
 def process_memory_mib(pid):
     if os.name != "nt" or type(pid) is not int or pid < 1: return None
     try:
-        k32 = dll("kernel32")
-        if not (h := _open_limited(k32, pid)): return None
+        if not (h := _open_limited(k32 := dll("kernel32"), pid)): return None
         try:
-            pmc = PROCESS_MEMORY_COUNTERS_EX(cb=ctypes.sizeof(PROCESS_MEMORY_COUNTERS_EX))
-            if not api(k32, "K32GetProcessMemoryInfo", _BL, _HD, _PT(PROCESS_MEMORY_COUNTERS_EX), _DW)(h, _BY(pmc), pmc.cb): return None
-            return int(pmc.WorkingSetSize >> 20), int(pmc.PrivateUsage >> 20)
+            pmc = PROCESS_MEMORY_COUNTERS_EX(cb=_CSZ(PROCESS_MEMORY_COUNTERS_EX))
+            ok = api(k32, "K32GetProcessMemoryInfo", _BL, _HD, _PT(PROCESS_MEMORY_COUNTERS_EX), _DW)(h, _BY(pmc), pmc.cb)
+            return (int(pmc.WorkingSetSize >> 20), int(pmc.PrivateUsage >> 20)) if ok else None
         finally: _close(k32, h)
-    except (OSError, AttributeError, ValueError, TypeError): return None
+    except _ERR: return None
 
 
 def memory_status_ex():
     if os.name != "nt": return None
     try:
-        ms = MEMORYSTATUSEX(dwLength=ctypes.sizeof(MEMORYSTATUSEX))
+        ms = MEMORYSTATUSEX(dwLength=_CSZ(MEMORYSTATUSEX))
         return ms if api("kernel32", "GlobalMemoryStatusEx", _BL, _PT(MEMORYSTATUSEX))(_BY(ms)) else None
-    except (OSError, AttributeError, ValueError, TypeError): return None
+    except _ERR: return None
 
 
 def global_memory_mib():
@@ -229,35 +246,27 @@ def global_memory_mib():
 
 
 def _luid_pair(luid):
-    if isinstance(luid, LUID): return int(luid.high) & 0xFFFFFFFF, int(luid.low) & 0xFFFFFFFF
-    if isinstance(luid, dict) and "high" in luid and "low" in luid:
-        hi, lo = luid["high"], luid["low"]
-        if isinstance(hi, bool) or isinstance(lo, bool): return None
-        return int(hi) & 0xFFFFFFFF, int(lo) & 0xFFFFFFFF
-    if isinstance(luid, (tuple, list)) and len(luid) >= 2:
-        hi, lo = luid[0], luid[1]
-        if isinstance(hi, bool) or isinstance(lo, bool): return None
-        return int(hi) & 0xFFFFFFFF, int(lo) & 0xFFFFFFFF
-    return None
+    pair = ((luid.high, luid.low) if isinstance(luid, LUID) else
+            (luid["high"], luid["low"]) if isinstance(luid, dict) and "high" in luid and "low" in luid else
+            (luid[0], luid[1]) if isinstance(luid, (tuple, list)) and len(luid) >= 2 else None)
+    return None if pair is None or any(isinstance(x, bool) for x in pair) else (int(pair[0]) & 0xFFFFFFFF, int(pair[1]) & 0xFFFFFFFF)
 
 
 def _luid_tag(luid):
-    p = _luid_pair(luid)
-    return f"luid_0x{p[0]:08x}_0x{p[1]:08x}_" if p else ""
+    return f"luid_0x{p[0]:08x}_0x{p[1]:08x}_" if (p := _luid_pair(luid)) else ""
 
 
 def _pdh_collect(paths):
-    pdh, q = dll("pdh"), _HD()
-    if api(pdh, "PdhOpenQueryW", w.LONG, w.LPCWSTR, _VP, _PT(_HD))(None, None, _BY(q)) != 0: return None
+    open_q, add_c, collect, get_arr, close_q = apis(
+        "pdh", "PdhOpenQueryW:L S V PH,PdhAddEnglishCounterW:L H S V PH,PdhCollectQueryData:L H,PdhGetFormattedCounterArrayW:L H D P P V,PdhCloseQuery:L H",
+    )
+    if open_q(None, None, _BY(q := _HD())) != 0: return None
     try:
-        add_c = api(pdh, "PdhAddEnglishCounterW", w.LONG, _HD, w.LPCWSTR, _VP, _PT(_HD))
         cs = []
         for p in paths:
-            c = _HD()
-            if add_c(q, p, None, _BY(c)) != 0: return None
+            if add_c(q, p, None, _BY(c := _HD())) != 0: return None
             cs.append(c)
-        if api(pdh, "PdhCollectQueryData", w.LONG, _HD)(q) != 0: return None
-        get_arr = api(pdh, "PdhGetFormattedCounterArrayW", w.LONG, _HD, _DW, _PDW, _PDW, _VP)
+        if collect(q) != 0: return None
         out = []
         for c in cs:
             sz, cnt = _DW(0), _DW(0)
@@ -269,19 +278,18 @@ def _pdh_collect(paths):
             ok = get_arr(c, 0x400, _BY(sz), _BY(cnt), buf) == 0
             out.append([(it.name or "", int(it.v.val)) for it in (_PdhItem * cnt.value).from_buffer(buf) if it.v.status in (0, 1)] if ok else [])
         return out
-    finally: api(pdh, "PdhCloseQuery", w.LONG, _HD)(q)
+    finally: close_q(q)
 
 
 def pdh_gpu_vram_used_bytes(adapter_luid=None):
     if os.name != "nt": return None
     try:
         ltag = _luid_tag(adapter_luid) if adapter_luid is not None else ""
-        if adapter_luid is not None and not ltag: return None
-        if not (rows := _pdh_collect((r"\GPU Adapter Memory(*)\Dedicated Usage",))): return None
+        if (adapter_luid is not None and not ltag) or not (rows := _pdh_collect((r"\GPU Adapter Memory(*)\Dedicated Usage",))): return None
         tag = f"{ltag}phys_" if ltag else ""
         vals = [max(0, v) for nm, v in rows[0] if not tag or tag in nm.lower()]
         return sum(vals) if tag and vals else (max(vals) if vals else None)
-    except (OSError, AttributeError, LookupError, ValueError, TypeError): return None
+    except _ERR: return None
 
 
 def pdh_gpu_vram_used_mib(adapter_luid=None):
@@ -294,16 +302,14 @@ def pdh_pid_vram_mib(pids, adapter_luid=None):
     try:
         tag = _luid_tag(adapter_luid) if adapter_luid is not None else ""
         if adapter_luid is not None and not tag: return {}
-        rows = _pdh_collect((r"\GPU Process Memory(pid_*)\Dedicated Usage", r"\GPU Process Memory(pid_*)\Shared Usage"))
-        if not rows: return {}
+        if not (rows := _pdh_collect((r"\GPU Process Memory(pid_*)\Dedicated Usage", r"\GPU Process Memory(pid_*)\Shared Usage"))): return {}
         ded, shr = {}, {}
         for pairs, tgt in zip(rows, (ded, shr)):
             for nm, v in pairs:
-                low = nm.lower()
-                if (not tag or tag in low) and (m := _PID_RE.match(low)) and (pid := int(m.group(1))) in want:
+                if (not tag or tag in (low := nm.lower())) and (m := _PID_RE.match(nm.lower())) and (pid := int(m.group(1))) in want:
                     tgt[pid] = tgt.get(pid, 0) + max(0, v)
         return {p: (int(ded.get(p, 0) >> 20), int(shr.get(p, 0) >> 20)) for p in want if p in ded or p in shr}
-    except (OSError, AttributeError, LookupError, ValueError, TypeError): return {}
+    except _ERR: return {}
 
 
 def dxgi_adapter_info(adapter_luid=None):
@@ -316,10 +322,8 @@ def dxgi_adapter_info(adapter_luid=None):
         best = None
         try:
             enum1, idx = _com(fac, 12, w.UINT, _PT(_VP)), 0
-            while True:
-                ad1, ad3 = _VP(), _VP()
-                if enum1(fac, idx, _BY(ad1)) < 0 or not ad1.value: break
-                idx += 1
+            while enum1(fac, idx, _BY(ad1 := _VP())) >= 0 and ad1.value:
+                idx, ad3 = idx + 1, _VP()
                 try:
                     d = _AdapterDesc1()
                     if _com(ad1, 10, _PT(_AdapterDesc1))(ad1, _BY(d)) < 0 or d.vendor == 0x1414 or (d.flags & 2): continue
@@ -327,10 +331,9 @@ def dxgi_adapter_info(adapter_luid=None):
                     if _com(ad1, 0, _PT(GUID), _PT(_VP))(ad1, _BY(i_a3), _BY(ad3)) < 0 or not ad3.value: continue
                     info = (_U64 * 4)()
                     if _com(ad3, 14, w.UINT, ctypes.c_int, _PT(_U64 * 4))(ad3, 0, 0, _BY(info)) >= 0:
-                        vrank = 2 if d.vendor == 0x10DE else (1 if d.vendor == 0x1002 else 0)
-                        key = (int(d.vram), vrank, int(d.vendor), int(d.device))
+                        key = (int(d.vram), 2 if d.vendor == 0x10DE else (1 if d.vendor == 0x1002 else 0), int(d.vendor), int(d.device))
                         if best is None or key > best[0]: best = (key, (int(info[0] >> 20), int(info[1] >> 20)))
                 finally: _com_release(ad3), _com_release(ad1)
         finally: _com_release(fac)
         return best[1] if best is not None else None
-    except (OSError, AttributeError, LookupError, ValueError, TypeError): return None
+    except _ERR: return None

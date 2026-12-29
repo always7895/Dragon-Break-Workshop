@@ -92,3 +92,8 @@ def bsa_file(resources, version=105, compressed=False, embedded=False):
             payload.extend(data)
     flags = 3 | (4 if compressed else 0) | (0x100 if embedded else 0)
     return struct.pack("<4s8I", b"BSA\0", version, 36, flags, len(folders), len(resources), sum(len(f.encode()) + 1 for f in folders), len(names), 0) + records + directory + names + payload
+
+
+def set_so_linger_zero(sock):
+    import socket, sys
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("HH" if sys.platform == "win32" else "ii", 1, 0))

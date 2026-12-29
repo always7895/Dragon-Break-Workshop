@@ -101,7 +101,7 @@ class INV5CapacityOrderIdempotency(unittest.TestCase):
         for i in range(200):
             hedr = r.choice((1.7, 1.71, None, 0.94, 1.705))
             ids = [r.randrange(0, 0x1100) for _ in range(r.randint(0, 6))]
-            low = 0 if (hedr or 0) >= 1.705 else 0x800
+            low = 1 if (hedr or 0) >= 1.705 else 0x800
             with self.subTest(seed=SEED, i=i, hedr=hedr, ids=ids):
                 ok, why = st.eligibility({"flags": 0, "new_records": len(ids), "new_ids": ids, "hedr_version": hedr})
                 ae(all(low <= x <= 0xFFF for x in ids), ok, why)

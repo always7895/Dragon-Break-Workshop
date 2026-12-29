@@ -7,7 +7,8 @@ import re
 # A fomod_choice escalation is keyed by exactly these fields; candidates_sha256 is the
 # sha256 of the sorted candidate names joined by "\n" (UTF-8).
 FOMOD_KEY_FIELDS = ("archive_sha256", "step_idx", "group_name", "candidates_sha256")
-TAG = re.compile(r"<[^>]*>|%[-+#0-9.]*[a-zA-Z%]|\$[A-Za-z_][A-Za-z0-9_]*|\{[0-9]+\}")
+_MARKUP = r"(?i:</?(?:(?:font|br|p|img|mag|dur|b|i|u)\b|(?:Alias|Global)(?:\.[A-Za-z0-9_]+)?\s*=|[^\s<>=0-9][^\s<>=]*=)[^>]*>)"
+TAG = re.compile(_MARKUP + r"|%[-+#0-9.]*[a-zA-Z%]|\$[A-Za-z_][A-Za-z0-9_]*|\{[0-9]+\}")
 PAGEBREAK = re.compile(r"\[pagebreak\]", re.I)
 KANA = re.compile(r"[ぁ-ゖゝ-ゟァ-ヺー-ヿ\u31f0-\u31ff\uff66-\uff9d]")  # + phonetic extensions, half-width katakana
 HANGUL = re.compile(r"[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\ud7b0-\ud7ff]")  # syllables, jamo, compat jamo, extended A/B

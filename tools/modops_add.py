@@ -54,14 +54,14 @@ def choose_file(files, selected=None):
     if selected is not None:
         found = next((f for f in files if f["fileId"] == selected), None)
         return found, [] if found else [f"file ID {selected} is not available"]
-    main = [f for f in files if str(f.get("category", gs(f, "categoryId"))).upper() in MAIN]
+    cat_u = lambda f: str(f.get("category", gs(f, "categoryId"))).upper()
+    main = [f for f in files if cat_u(f) in MAIN]
     if len(main) == 1: return main[0], []
     if not main:
         import modops_sources as src
-        active = [f for f in files if str(f.get("category", gs(f, "categoryId"))).upper() in _ACTIVE_CATS
-                  and not foreign(f.get("name")) and not src.wrong_build(f)]
+        active = [f for f in files if cat_u(f) in _ACTIVE_CATS and not foreign(f.get("name")) and not src.wrong_build(f)]
         if len(active) == 1: return active[0], []
-        non_upd = [f for f in active if str(f.get("category", gs(f, "categoryId"))).upper() not in _QT23]
+        non_upd = [f for f in active if cat_u(f) not in _QT23]
         if len(non_upd) == 1: return non_upd[0], []
         prim_act = [f for f in (non_upd or active) if not src._ADDON_MAIN.search(f"{gstr(f, 'name')} {gstr(f, 'version')}")]
         return (prim_act[0], []) if len(prim_act) == 1 else (None, ["no unique MAIN file; choose --file-id"])
@@ -156,7 +156,7 @@ def selection_key(row):
 def _all_exclusive_groups(rules):
     base = [g for g in _table(rules, "exclusive_groups", []) if is_dict(g)]
     seen = {g.get("group") for g in base if g.get("group")}
-    try: extra = gseq(__import__("modops_sources")._slots_cfg(), "exclusive_groups")
+    try: extra = gseq(__import__("modops_sources")._slots_ro(), "exclusive_groups")
     except (OSError, ValueError): extra = ()
     return base + [g for g in extra if is_dict(g) and g.get("group") not in seen]
 def _exclusive(catalogue, rules, modid, *, name="", category=""):

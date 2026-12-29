@@ -1,7 +1,6 @@
 """Shared file, process, lease, and MO2 helpers for ModOps tools."""
-import copy, ctypes, functools, hashlib, hmac, ipaddress, json, marshal, math, os, re
-import secrets, shutil, socket, stat, struct, subprocess, sys, tempfile, threading, time, weakref, zlib
-from concurrent.futures import ThreadPoolExecutor, wait as _wait_futures
+import copy, ctypes, functools, hashlib, json, marshal, math, os, re
+import secrets, shutil, stat, struct, subprocess, sys, tempfile, threading, time, weakref, zlib
 from ctypes import wintypes
 from contextlib import contextmanager
 from pathlib import Path
@@ -43,7 +42,7 @@ def inherited_temp_dir(parent, prefix):
 def sha256_bytes(data): return hashlib.sha256(data).hexdigest()
 def sha256_json(obj): return sha256_bytes(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode("utf-8"))
 _HASH_MEMO, _HASH_LOADED, _HASH_DIRTY, _HASH_LOCK = {}, set(), False, threading.Lock()
-_SHARED_POOL, _IN_PMAP = ThreadPoolExecutor(12), threading.local()
+_SHARED_POOL, _POOL_LOCK, _IN_PMAP = None, threading.Lock(), threading.local()
 _REGISTERED_CACHES, _CACHE_REG_LOCK = [], threading.Lock()
 _PRIMITIVE_TYPES = (int, float, str, bytes, bool, type(None))
 
@@ -87,28 +86,18 @@ def _rotl32(x, r): return ((x << r) | (x >> (32 - r))) & _U32
 
 
 def _xxh32(data, seed=0):
-    mv, n, pos = memoryview(data), len(data), 0
+    mv, n, pos, u4 = memoryview(data), len(data), 0, struct.unpack_from
     if n >= 16:
-        v1, v2, v3, v4 = (seed + _XXP1 + _XXP2) & _U32, (seed + _XXP2) & _U32, seed & _U32, (seed - _XXP1) & _U32
-        lim = n - 16
-        while pos <= lim:
-            a, b, c, d = struct.unpack_from("<4I", mv, pos)
-            v1 = (_rotl32((v1 + a * _XXP2) & _U32, 13) * _XXP1) & _U32
-            v2 = (_rotl32((v2 + b * _XXP2) & _U32, 13) * _XXP1) & _U32
-            v3 = (_rotl32((v3 + c * _XXP2) & _U32, 13) * _XXP1) & _U32
-            v4 = (_rotl32((v4 + d * _XXP2) & _U32, 13) * _XXP1) & _U32
+        vs = [(seed + _XXP1 + _XXP2) & _U32, (seed + _XXP2) & _U32, seed & _U32, (seed - _XXP1) & _U32]
+        while pos <= n - 16:
+            vs = [(_rotl32((v + x * _XXP2) & _U32, 13) * _XXP1) & _U32 for v, x in zip(vs, u4("<4I", mv, pos))]
             pos += 16
-        h = (_rotl32(v1, 1) + _rotl32(v2, 7) + _rotl32(v3, 12) + _rotl32(v4, 18)) & _U32
+        h = sum(_rotl32(v, r) for v, r in zip(vs, (1, 7, 12, 18))) & _U32
     else: h = (seed + _XXP5) & _U32
     h = (h + n) & _U32
-    while pos + 4 <= n:
-        h = (_rotl32((h + struct.unpack_from("<I", mv, pos)[0] * _XXP3) & _U32, 17) * _XXP4) & _U32
-        pos += 4
-    while pos < n:
-        h = (_rotl32((h + mv[pos] * _XXP5) & _U32, 11) * _XXP1) & _U32
-        pos += 1
-    h = ((h ^ (h >> 15)) * _XXP2) & _U32
-    h = ((h ^ (h >> 13)) * _XXP3) & _U32
+    while pos + 4 <= n: h, pos = (_rotl32((h + u4("<I", mv, pos)[0] * _XXP3) & _U32, 17) * _XXP4) & _U32, pos + 4
+    while pos < n: h, pos = (_rotl32((h + mv[pos] * _XXP5) & _U32, 11) * _XXP1) & _U32, pos + 1
+    for sh, pm in ((15, _XXP2), (13, _XXP3)): h = ((h ^ (h >> sh)) * pm) & _U32
     return (h ^ (h >> 16)) & _U32
 
 
@@ -121,79 +110,69 @@ def lz4_decompress_block(src, uncompressed_size, *, exact=False):
 
 
 def lz4_decompress_frame(data, *, max_size=128 << 20):
-    mv, n, pos, out = memoryview(data), len(data), 0, bytearray()
-    if n < 7: raise ValueError("invalid LZ4 frame")
+    mv, n, pos, out, up = memoryview(data), len(data), 0, bytearray(), struct.unpack_from
+    def _chk(cond, msg):
+        if not cond: raise ValueError(msg)
+    _chk(n >= 7, "invalid LZ4 frame")
     while pos < n:
-        if pos + 4 > n: raise ValueError("truncated LZ4 frame magic")
-        magic = struct.unpack_from("<I", mv, pos)[0]
+        _chk(pos + 4 <= n, "truncated LZ4 frame magic")
+        magic = up("<I", mv, pos)[0]
         if 0x184D2A50 <= magic <= 0x184D2A5F:
-            if pos + 8 > n: raise ValueError("truncated LZ4 skippable frame")
-            skip_sz = struct.unpack_from("<I", mv, pos + 4)[0]
-            if pos + 8 + skip_sz > n: raise ValueError("truncated LZ4 skippable payload")
+            _chk(pos + 8 <= n, "truncated LZ4 skippable frame")
+            skip_sz = up("<I", mv, pos + 4)[0]
+            _chk(pos + 8 + skip_sz <= n, "truncated LZ4 skippable payload")
             pos += 8 + skip_sz
             continue
-        if magic != 0x184D2204 or pos + 7 > n: raise ValueError("invalid LZ4 frame magic")
+        _chk(magic == 0x184D2204 and pos + 7 <= n, "invalid LZ4 frame magic")
         hdr_start = pos + 4
         flg, bd = mv[hdr_start], mv[hdr_start + 1]
-        if flg >> 6 != 1 or (flg & 0x03) or (bd & 0x8F) or (bcode := (bd >> 4) & 7) not in _LZ4_BLK_MAX:
-            raise ValueError("unsupported LZ4 frame header")
+        _chk(flg >> 6 == 1 and not (flg & 0x03) and not (bd & 0x8F) and (bcode := (bd >> 4) & 7) in _LZ4_BLK_MAX, "unsupported LZ4 frame header")
         pos, declared = hdr_start + 2, None
         if flg & 0x08:
-            if pos + 9 > n: raise ValueError("truncated LZ4 content size")
-            declared = struct.unpack_from("<Q", mv, pos)[0]
-            if len(out) + declared > max_size: raise ValueError("LZ4 declared content size exceeds limit")
-            pos += 8
-        if pos >= n: raise ValueError("truncated LZ4 header checksum")
-        if ((_xxh32(mv[hdr_start:pos]) >> 8) & 0xFF) != mv[pos]: raise ValueError("LZ4 header checksum mismatch")
-        pos += 1
-        frame_start = len(out)
+            _chk(pos + 9 <= n, "truncated LZ4 content size")
+            declared, pos = up("<Q", mv, pos)[0], pos + 8
+            _chk(len(out) + declared <= max_size, "LZ4 declared content size exceeds limit")
+        _chk(pos < n and ((_xxh32(mv[hdr_start:pos]) >> 8) & 0xFF) == mv[pos], "LZ4 header checksum mismatch")
+        pos, frame_start = pos + 1, len(out)
         limit = frame_start + declared if declared is not None else max_size
         b_indep, b_cksum, c_cksum, bmax = bool(flg & 0x20), bool(flg & 0x10), bool(flg & 0x04), _LZ4_BLK_MAX[bcode]
         while True:
-            if pos + 4 > n: raise ValueError("truncated LZ4 block header")
-            hdr = struct.unpack_from("<I", mv, pos)[0]
-            pos += 4
+            _chk(pos + 4 <= n, "truncated LZ4 block header")
+            hdr, pos = up("<I", mv, pos)[0], pos + 4
             if not hdr: break
             uncomp, sz = bool(hdr & 0x80000000), hdr & 0x7FFFFFFF
-            if sz > bmax or pos + sz > n: raise ValueError("LZ4 block exceeds bounds")
-            blk = mv[pos : pos + sz]
-            pos += sz
+            _chk(sz <= bmax and pos + sz <= n, "LZ4 block exceeds bounds")
+            blk, pos = mv[pos : pos + sz], pos + sz
             if b_cksum:
-                if pos + 4 > n: raise ValueError("truncated LZ4 block checksum")
-                if _xxh32(blk) != struct.unpack_from("<I", mv, pos)[0]: raise ValueError("LZ4 block checksum mismatch")
+                _chk(pos + 4 <= n and _xxh32(blk) == up("<I", mv, pos)[0], "LZ4 block checksum mismatch")
                 pos += 4
             if uncomp:
-                if len(out) + sz > limit: raise ValueError("LZ4 raw block exceeds limit")
+                _chk(len(out) + sz <= limit, "LZ4 raw block exceeds limit")
                 out.extend(blk)
-            else:
-                floor = len(out) if b_indep else max(frame_start, len(out) - 65536)
-                _lz4_block_into(blk, out, limit, floor)
+            else: _lz4_block_into(blk, out, limit, len(out) if b_indep else max(frame_start, len(out) - 65536))
         if c_cksum:
-            if pos + 4 > n: raise ValueError("truncated LZ4 content checksum")
-            if _xxh32(memoryview(out)[frame_start:]) != struct.unpack_from("<I", mv, pos)[0]:
-                raise ValueError("LZ4 content checksum mismatch")
+            _chk(pos + 4 <= n and _xxh32(memoryview(out)[frame_start:]) == up("<I", mv, pos)[0], "LZ4 content checksum mismatch")
             pos += 4
-        if declared is not None and len(out) - frame_start != declared: raise ValueError("LZ4 frame size mismatch")
+        _chk(declared is None or len(out) - frame_start == declared, "LZ4 frame size mismatch")
     return bytes(out)
 
 
 def _safe_copy(val):
-    if type(val) in _PRIMITIVE_TYPES: return val
-    if type(val) is tuple and all(type(x) in _PRIMITIVE_TYPES for x in val): return val
+    t = type(val)
+    if t in _PRIMITIVE_TYPES: return val
+    if t is dict: return {k: _safe_copy(v) for k, v in val.items()}
+    if t is list: return [_safe_copy(x) for x in val]
+    if t is tuple: return tuple(_safe_copy(x) for x in val)
+    if t is set: return {_safe_copy(x) for x in val}
     return copy.deepcopy(val)
 
 
 class StatMemo:
     """Thread-safe non-reentrant file-stat memo with NTFS ChangeTime, racily-clean SHA, epoch & copy-on-return."""
     def __init__(self, max_entries=4096, *, copy_on_return=True, racy_window_ns=50_000_000, small_sha_bytes=65536):
-        self._lock = threading.Lock()
-        self._data = {}
-        self._inflight = {}
-        self._epoch = 0
-        self._max_entries = max(1, int(max_entries))
-        self._copy_on_return = bool(copy_on_return)
-        self._racy_window_ns = int(racy_window_ns)
-        self._small_sha_bytes = int(small_sha_bytes)
+        self._lock, self._data, self._inflight, self._epoch = threading.Lock(), {}, {}, 0
+        self._max_entries, self._copy_on_return = max(1, int(max_entries)), bool(copy_on_return)
+        self._racy_window_ns, self._small_sha_bytes = int(racy_window_ns), int(small_sha_bytes)
         with _CACHE_REG_LOCK: _REGISTERED_CACHES.append(weakref.WeakMethod(self.clear))
 
     def __len__(self):
@@ -211,50 +190,36 @@ class StatMemo:
 
     def stat_key(self, path):
         try:
-            st = os.stat(path)
-            mft_ns = __import__("modops_win32").mft_change_time_ns(path)
+            st, mft_ns, now_ns = os.stat(path), __import__("modops_win32").mft_change_time_ns(path), time.time_ns()
             chg_ns = mft_ns if mft_ns is not None else (st.st_ctime_ns if os.name != "nt" and st.st_ino else None)
-            now_ns = time.time_ns()
-            racy = abs(now_ns - st.st_mtime_ns) < self._racy_window_ns or (
-                mft_ns is not None and abs(now_ns - mft_ns) < self._racy_window_ns
-            )
-            if st.st_size <= self._small_sha_bytes or st.st_ino == 0 or chg_ns is None or racy:
+            racy = abs(now_ns - st.st_mtime_ns) < self._racy_window_ns or (mft_ns is not None and abs(now_ns - mft_ns) < self._racy_window_ns)
+            if st.st_size <= self._small_sha_bytes or not st.st_ino or chg_ns is None or racy:
                 if st.st_size > max(self._small_sha_bytes, 4 << 20): return None
                 with open(path, "rb") as fh: sha = hashlib.file_digest(fh, "sha256").hexdigest()
-            else:
-                sha = None
+            else: sha = None
             return (os.path.normcase(os.path.abspath(path)), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, chg_ns, sha)
-        except OSError:
-            return None
+        except OSError: return None
 
     def get_or_compute(self, path, factory, *, extra_key=None):
-        skey = self.stat_key(path)
-        if skey is None: return factory(path)
-        key = skey if extra_key is None else (skey, extra_key)
-        tid = threading.get_ident()
+        if (skey := self.stat_key(path)) is None: return factory(path)
+        key, tid = skey if extra_key is None else (skey, extra_key), threading.get_ident()
         while True:
             hit, hit_val = False, None
             with self._lock:
-                if key in self._data:
-                    hit, hit_val = True, self._data[key]
+                if key in self._data: hit, hit_val = True, self._data[key]
+                elif (waiter := self._inflight.get(key)) is not None:
+                    ev, owner_tid = waiter
+                    if owner_tid == tid: raise RuntimeError(f"StatMemo re-entrant compute for {path}")
                 else:
-                    waiter = self._inflight.get(key)
-                    if waiter is not None:
-                        ev, owner_tid = waiter
-                        if owner_tid == tid: raise RuntimeError(f"StatMemo re-entrant compute for {path}")
-                    else:
-                        ev, start_epoch = threading.Event(), self._epoch
-                        self._inflight[key] = (ev, tid)
-                        break
+                    ev, start_epoch = threading.Event(), self._epoch
+                    self._inflight[key] = (ev, tid)
+                    break
             if hit: return _safe_copy(hit_val) if self._copy_on_return else hit_val
             ev.wait()
         computed, stored = False, None
         try:
             val = factory(path)
-            if self._copy_on_return:
-                stored, ret = _safe_copy(val), _safe_copy(val)
-            else:
-                stored = ret = val
+            stored, ret = (_safe_copy(val), _safe_copy(val)) if self._copy_on_return else (val, val)
             computed = True
             return ret
         finally:
@@ -269,6 +234,28 @@ class StatMemo:
                     ev.set()
 
     get = get_or_compute
+
+
+def register_cache(clear_fn):
+    owner = getattr(clear_fn, "__self__", None)
+    ref = weakref.WeakMethod(clear_fn) if owner is not None and not isinstance(owner, (dict, list, set)) else (lambda fn=clear_fn: fn)
+    with _CACHE_REG_LOCK: _REGISTERED_CACHES.append(ref)
+    return clear_fn
+
+
+def disk_memo(tag, key_obj, build, *, check=None):
+    pdir = os.environ.get("PYTHONPYCACHEPREFIX")
+    cp = Path(pdir, f"dbw-{tag}-{sha256_json(key_obj)[:20]}.marshal") if pdir else None
+    if cp is not None and cp.is_file():
+        try:
+            val = marshal.loads(cp.read_bytes())
+            if check is None or check(val): return val
+        except (OSError, ValueError, EOFError): pass
+    val = build()
+    if cp is not None:
+        try: atomic_replace_bytes(cp, marshal.dumps(val), make_parents=True)
+        except (OSError, ValueError): pass
+    return val
 
 
 def clear_all_caches():
@@ -288,41 +275,31 @@ def clear_all_caches():
 
 def iter_tes4_headers(paths, *, strict=False, max_header_bytes=16 << 20, require_hedr=True):
     """Stream ONLY TES4 header bytes for each plugin path (never reads full multi-MB ESP bodies)."""
+    up = struct.unpack_from
     for raw_path in paths:
         p = Path(raw_path)
         try:
             with p.open("rb") as fh:
-                head = fh.read(24)
-                if len(head) < 24 or head[:4] != b"TES4": raise ValueError("not a TES4 plugin")
-                size, flags, _fid, _vc1, form_ver, _vc2 = struct.unpack_from("<IIIIHH", head, 4)
-                if size > max_header_bytes: raise ValueError("TES4 header exceeds limit")
-                body = fh.read(size)
-                if len(body) != size: raise ValueError("truncated TES4 header")
+                if len(head := fh.read(24)) < 24 or head[:4] != b"TES4": raise ValueError("not a TES4 plugin")
+                size, flags, _fid, _vc1, form_ver, _vc2 = up("<IIIIHH", head, 4)
+                if size > max_header_bytes or len(body := fh.read(size)) != size: raise ValueError("bad TES4 header size")
             if flags & 0x00040000:
-                if len(body) < 4: raise ValueError("truncated compressed TES4 header")
-                usz = struct.unpack_from("<I", body, 0)[0]
-                if usz > max_header_bytes: raise ValueError("TES4 decompressed header exceeds limit")
+                if len(body) < 4 or (usz := up("<I", body, 0)[0]) > max_header_bytes: raise ValueError("bad compressed TES4 header")
                 zd = zlib.decompressobj()
-                body = zd.decompress(body[4:], usz + 1)
-                if zd.unconsumed_tail or len(body) != usz: raise ValueError("TES4 zlib size mismatch")
+                if len(body := zd.decompress(body[4:], usz + 1)) != usz or zd.unconsumed_tail: raise ValueError("TES4 zlib size mismatch")
             pos, masters, ver, num_recs, next_id, ext_sz = 0, [], None, None, None, None
             while pos + 6 <= len(body):
-                tag = body[pos : pos + 4]
-                sz = struct.unpack_from("<H", body, pos + 4)[0]
-                pos += 6
+                tag, sz, pos = body[pos : pos + 4], up("<H", body, pos + 4)[0], pos + 6
                 if tag == b"XXXX":
                     if sz != 4 or pos + 4 > len(body) or ext_sz is not None: raise ValueError("invalid TES4 XXXX")
-                    ext_sz = struct.unpack_from("<I", body, pos)[0]
-                    pos += 4
+                    ext_sz, pos = up("<I", body, pos)[0], pos + 4
                     continue
-                if ext_sz is not None:
-                    sz, ext_sz = ext_sz, None
+                if ext_sz is not None: sz, ext_sz = ext_sz, None
                 if pos + sz > len(body): raise ValueError("truncated TES4 subrecord")
-                data = body[pos : pos + sz]
-                pos += sz
+                data, pos = body[pos : pos + sz], pos + sz
                 if tag == b"HEDR":
                     if len(data) < 12: raise ValueError("truncated TES4 HEDR")
-                    ver, num_recs, next_id = struct.unpack_from("<fII", data, 0)
+                    ver, num_recs, next_id = up("<fII", data, 0)
                 elif tag == b"MAST":
                     raw_m = data.split(b"\x00", 1)[0]
                     try: m_name = raw_m.decode("utf-8")
@@ -333,10 +310,8 @@ def iter_tes4_headers(paths, *, strict=False, max_header_bytes=16 << 20, require
                     or (require_hedr and ver is None) or (ver is None and form_ver not in (0, 44))):
                 raise ValueError("incomplete or invalid TES4 header")
             yield p, {
-                "flags": flags, "form_version": form_ver, "version": ver, "num_records": num_recs,
-                "next_object_id": next_id, "masters": masters,
-                "esm": bool(flags & 0x1), "localized": bool(flags & 0x80), "esl": bool(flags & 0x200),
-                "header_bytes": 24 + size,
+                "flags": flags, "form_version": form_ver, "version": ver, "num_records": num_recs, "next_object_id": next_id,
+                "masters": masters, "esm": bool(flags & 0x1), "localized": bool(flags & 0x80), "esl": bool(flags & 0x200), "header_bytes": 24 + size,
             }
         except (OSError, ValueError, struct.error, zlib.error):
             if strict: raise
@@ -400,8 +375,13 @@ def isd(p): return p.is_dir() if hasattr(p, "is_dir") else os.path.isdir(p)
 def exi(p): return p.exists() if hasattr(p, "exists") else os.path.exists(p)
 def env(k, default=None): return os.environ.get(k, default)
 def pmap(fn, items, threshold=16):
+    global _SHARED_POOL
     items = list(items)
     if len(items) <= threshold or getattr(_IN_PMAP, "active", False): return [fn(x) for x in items]
+    from concurrent.futures import ThreadPoolExecutor, wait as _wait_futures
+    if _SHARED_POOL is None:
+        with _POOL_LOCK:
+            if _SHARED_POOL is None: _SHARED_POOL = ThreadPoolExecutor(12)
     def _run(x):
         _IN_PMAP.active = True
         try: return fn(x)
@@ -605,31 +585,28 @@ def enable_plugin_lines(profile_dir, names, drop=()):
         write_profile_text(path, "\n".join(keep.values()) + "\n")
         if pfx: fresh = new
     return fresh
+def win_err(): return ctypes.WinError(ctypes.get_last_error())
 def _checked_win32(value):
-    if not value: raise ctypes.WinError(ctypes.get_last_error())
+    if not value: raise win_err()
     return value
 def _req(cond, msg):
     if not cond: raise DesktopLeaseError(msg)
-from modops_win32 import _BL, _BY, _DW, _HD, _PDW, _PFT, _PT, _VP, api as _wapi, dll as _dll
+from modops_win32 import _BL, _BY, _DW, _HD, _PDW, _PFT, _PT, _VP, api as _wapi, apis as _apis, dll as _dll
 wapi, checked_win32 = _wapi, _checked_win32
 def _lease_process_info(pid):
-    k = _dll("kernel32")
-    a = _dll("advapi32")
-    open_proc = _wapi(k, "OpenProcess", _HD, _DW, _BL, _DW)
-    close_h = _wapi(k, "CloseHandle", _BL, _HD)
-    wait_s = _wapi(k, "WaitForSingleObject", _DW, _HD, _DW)
-    get_times = _wapi(k, "GetProcessTimes", _BL, _HD, _PFT, _PFT, _PFT, _PFT)
-    pid_sid = _wapi(k, "ProcessIdToSessionId", _BL, _DW, _PDW)
-    open_tok = _wapi(a, "OpenProcessToken", _BL, _HD, _DW, _PT(_HD))
-    get_tok = _wapi(a, "GetTokenInformation", _BL, _HD, _DW, _VP, _DW, _PDW)
-    lookup = _wapi(a, "LookupAccountSidW", _BL, wintypes.LPCWSTR, _VP, wintypes.LPWSTR, _PDW, wintypes.LPWSTR, _PDW, _PDW)
+    open_proc, close_h, wait_s, get_times, pid_sid = _apis(
+        "kernel32", "OpenProcess:H D B D,CloseHandle:B H,WaitForSingleObject:D H D,GetProcessTimes:B H F F F F,ProcessIdToSessionId:B D P",
+    )
+    open_tok, get_tok, lookup = _apis(
+        "advapi32", "OpenProcessToken:B H D PH,GetTokenInformation:B H D V D P,LookupAccountSidW:B S V W P W P P",
+    )
     handle = _checked_win32(open_proc(1052672, False, pid))
     try:
         sid, times = _DW(), [wintypes.FILETIME() for _ in range(4)]
         _checked_win32(pid_sid(pid, _BY(sid)))
         _checked_win32(get_times(handle, *(_BY(t) for t in times)))
         start_ft, state = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime, wait_s(handle, 0)
-        if state not in (0, 0x102): raise ctypes.WinError(ctypes.get_last_error())
+        if state not in (0, 0x102): raise win_err()
         token = _HD()
         _checked_win32(open_tok(handle, 8, _BY(token)))
         try:
@@ -651,6 +628,7 @@ def _lease_listener_pid(port):
     _req(len(pids) == 1, "Lease endpoint does not have a unique loopback listener")
     return pids[0]
 def _lease_challenge(state):
+    import hmac, socket
     nonce = secrets.token_hex(32)
     encoded = json.dumps([nonce, {k: v for k, v in state.items() if k != "key"}], sort_keys=True, separators=(",", ":")).encode("ascii")
     expected = hmac.new(bytes.fromhex(state["key"]), encoded, hashlib.sha256).hexdigest().encode("ascii")
@@ -685,39 +663,28 @@ def _validate_lease_state(state, now):
          and 0 < ttl <= _LEASE_MAX_TTL and expires == issued + ttl and issued <= now < expires, "Lease is stale, future-dated or expired")
     return state
 def _desktop_fence_path(session_id):
-    k = _dll("kernel32")
-    get_p = _wapi(k, "GetCurrentProcess", _HD)
-    close_h = _wapi(k, "CloseHandle", _BL, _HD)
-    open_tok = _wapi("advapi32", "OpenProcessToken", _BL, _HD, _DW, _PT(_HD))
-    folder_fn = _wapi("shell32", "SHGetFolderPathW", wintypes.LONG, wintypes.HWND, ctypes.c_int, _HD, _DW, wintypes.LPWSTR)
-    folder = ctypes.create_unicode_buffer(260)
-    token = _HD()
+    get_p, close_h = _apis("kernel32", "GetCurrentProcess:H,CloseHandle:B H")
+    (open_tok,), (folder_fn,) = _apis("advapi32", "OpenProcessToken:B H D PH"), _apis("shell32", "SHGetFolderPathW:L H I H D W")
+    folder, token = ctypes.create_unicode_buffer(260), _HD()
     _checked_win32(open_tok(get_p(), 0x000C, _BY(token)))
     try: _req(folder_fn(None, 0x001C, token, 0, folder) == 0, "Cannot resolve Windows Local AppData")
     finally: _checked_win32(close_h(token))
     return Path(folder.value) / "DragonBreak" / "desktop-leases" / f".desktop-lease-session-{session_id}.json"
 def _lease_desktop_names():
-    u = _dll("user32")
-    tid = _wapi("kernel32", "GetCurrentThreadId", _DW)
-    station = _wapi(u, "GetProcessWindowStation", _HD)
-    t_desk = _wapi(u, "GetThreadDesktop", _HD, _DW)
-    open_in = _wapi(u, "OpenInputDesktop", _HD, _DW, _BL, _DW)
-    close_d = _wapi(u, "CloseDesktop", _BL, _HD)
-    query = _wapi(u, "GetUserObjectInformationW", _BL, _HD, ctypes.c_int, _VP, _DW, _PDW)
+    (tid,) = _apis("kernel32", "GetCurrentThreadId:D")
+    station, t_desk, open_in, close_d, query = _apis(
+        "user32", "GetProcessWindowStation:H,GetThreadDesktop:H D,OpenInputDesktop:H D B D,CloseDesktop:B H,GetUserObjectInformationW:B H I V D P",
+    )
     def name(handle):
-        buf = ctypes.create_unicode_buffer(128)
-        needed = _DW()
+        buf, needed = ctypes.create_unicode_buffer(128), _DW()
         _checked_win32(query(_checked_win32(handle), 2, buf, ctypes.sizeof(buf), _BY(needed)))
         return buf.value
     active = _checked_win32(open_in(0, False, 0x0001))
     try: return name(station()), name(t_desk(tid())), name(active)
     finally: _checked_win32(close_d(active))
 def _lease_session_active(session_id):
-    w = _dll("wtsapi32")
-    query = _wapi(w, "WTSQuerySessionInformationW", _BL, _HD, _DW, ctypes.c_int, _PT(_VP), _PDW)
-    free = _wapi(w, "WTSFreeMemory", None, _VP)
-    data = _VP()
-    count = _DW()
+    query, free = _apis("wtsapi32", "WTSQuerySessionInformationW:B H D I PV P,WTSFreeMemory:N V")
+    data, count = _VP(), _DW()
     _checked_win32(query(None, session_id, 8, _BY(data), _BY(count)))
     try:
         _req(data.value and count.value == ctypes.sizeof(ctypes.c_int), "Invalid Windows session state")
@@ -821,16 +788,14 @@ def run_pre_prune_barrier(ctx, *, script_bytes, keep_mod_names, keep_archive_nam
 def process_start(pid):
     if type(pid) is not int or pid < 1: return "unknown"
     if os.name == "nt":
-        k = _dll("kernel32")
-        if not (handle := _wapi(k, "OpenProcess", _HD, _DW, _BL, _DW)(0x1000, False, pid)):
+        open_p, get_t, get_e, close_h = _apis("kernel32", "OpenProcess:H D B D,GetProcessTimes:B H F F F F,GetExitCodeProcess:B H P,CloseHandle:B H")
+        if not (handle := open_p(0x1000, False, pid)):
             return None if ctypes.get_last_error() in (87, 1168) else "unknown"
         try:
-            get_t = _wapi(k, "GetProcessTimes", _BL, _HD, _PFT, _PFT, _PFT, _PFT)
-            get_e = _wapi(k, "GetExitCodeProcess", _BL, _HD, _PDW)
             times, status = [wintypes.FILETIME() for _ in range(4)], _DW()
             if not get_e(handle, _BY(status)) or not get_t(handle, *(_BY(t) for t in times)): return "unknown"
             return None if status.value != 259 else (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
-        finally: _wapi(k, "CloseHandle", _BL, _HD)(handle)
+        finally: close_h(handle)
     try: return int((Path("/proc") / str(pid) / "stat").read_text(encoding="ascii").rsplit(")", 1)[1].split()[19])
     except FileNotFoundError: return None
     except (OSError, ValueError, IndexError): return "unknown"

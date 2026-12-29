@@ -15,7 +15,9 @@ class SecretBuffer:
     def __reduce__(self): raise TypeError("SecretBuffer cannot be pickled")
     __bytes__, __enter__, __exit__ = lambda self: bytes(self._buf), lambda self: self, lambda self, *exc: self.zero()
     def zero(self): self._buf[:] = bytes(len(self._buf))
-class CREDENTIALW(ctypes.Structure): _fields_ = [("Flags", w.DWORD), ("Type", w.DWORD), ("TargetName", w.LPWSTR), ("Comment", w.LPWSTR), ("LastWritten", w.FILETIME), ("BlobSize", w.DWORD), ("Blob", ctypes.POINTER(ctypes.c_ubyte)), ("Persist", w.DWORD), ("AttrCount", w.DWORD), ("Attrs", ctypes.c_void_p), ("Alias", w.LPWSTR), ("User", w.LPWSTR)]
+CREDENTIALW = __import__("modops_win32").struct_t(
+    "CREDENTIALW", "Flags:D,Type:D,TargetName:W,Comment:W,LastWritten:FT,BlobSize:D,Blob:PU8,Persist:D,AttrCount:D,Attrs:V,Alias:W,User:W",
+)
 def _advapi():
     a = wdll("advapi32")
     a.CredReadW.argtypes, a.CredReadW.restype, a.CredFree.argtypes, a.CredFree.restype = [w.LPCWSTR, w.DWORD, w.DWORD, ctypes.POINTER(ctypes.POINTER(CREDENTIALW))], w.BOOL, [ctypes.c_void_p], None

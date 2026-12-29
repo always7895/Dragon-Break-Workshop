@@ -1,12 +1,30 @@
 """Synthetic TEMP-only MO2 test context. Never uses the owner's installation."""
 from pathlib import Path
-import argparse, compileall, contextlib, ctypes, io, shutil, struct, winreg, zlib
+import argparse, ast, compileall, contextlib, ctypes, io, shutil, struct, winreg, zlib
 import json, re, threading
 import os
 import sys
 import tempfile
 from unittest import mock
 import zipfile
+
+class _PureAstCache:
+    __slots__ = ("d", "lock")
+    def __init__(self): self.d, self.lock = {}, threading.Lock()
+_AST_CACHE, _REAL_AST_PARSE = _PureAstCache(), ast.parse
+def _cached_ast_parse(source, filename="<unknown>", mode="exec", *, type_comments=False, feature_version=None, **kw):
+    if not kw and not type_comments and feature_version is None and mode == "exec" and isinstance(source, (str, bytes)) and len(source) >= 1024:
+        key = (type(source), source, filename)
+        with _AST_CACHE.lock:
+            hit = _AST_CACHE.d.get(key)
+        if hit is not None: return hit
+        tree = _REAL_AST_PARSE(source, filename, mode)
+        with _AST_CACHE.lock:
+            if len(_AST_CACHE.d) >= 512: _AST_CACHE.d.clear()
+            _AST_CACHE.d[key] = tree
+        return tree
+    return _REAL_AST_PARSE(source, filename, mode, type_comments=type_comments, feature_version=feature_version, **kw)
+ast.parse = _cached_ast_parse
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "tools"
@@ -21,7 +39,14 @@ OWNER_LOCAL, OWNER_HOME = os.environ.get("LOCALAPPDATA"), Path.home()
 os.environ.update(USERPROFILE=str(Path(tempfile.gettempdir()) / "dbw-none/home"), LOCALAPPDATA=str(Path(tempfile.gettempdir()) / "dbw-none/local"), APPDATA=str(Path(tempfile.gettempdir()) / "dbw-none/roaming"))
 import modops_hardware
 modops_hardware.memory_status = lambda: modops_hardware.MEMORY_STATUS(total_phys=64 * 2**30, q0=32 * 2**30)  # before modops_hostlock copies the name
-import modops, modops_models, modops_stability  # modops_models copies names of modops_hostlock: load it before any test patches them
+import modops, modops_models, modops_stability, modops_win32  # modops_models copies names of modops_hostlock: load it before any test patches them
+_REAL_TCP_PIDS, _REAL_W32_DLL = modops_win32.tcp_listening_pids, modops_win32.dll
+def _quiet_tcp_pids(*, loopback_only=False):
+    raw = _REAL_TCP_PIDS(loopback_only=loopback_only)
+    if _host_open or modops_win32.dll is not _REAL_W32_DLL: return raw
+    own = set(_own_processes())
+    return {p: keep for p, pids in raw.items() if p not in MODEL_PORTS and (keep := pids & own)}
+modops_win32.tcp_listening_pids = _quiet_tcp_pids
 
 class HostProbe(BaseException):
     """A test asked this PC about its programs or GPU, sent it input, or touched files that are not its own: use a fake, or real_host() to test the probe itself."""

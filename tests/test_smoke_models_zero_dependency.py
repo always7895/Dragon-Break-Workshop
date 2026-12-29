@@ -59,9 +59,18 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
         self._reply()
+class _FastHTTPServer(http.server.ThreadingHTTPServer):
+    def get_request(self):
+        conn, addr = super().get_request()
+        from _helpers import set_so_linger_zero
+        try: set_so_linger_zero(conn)
+        except OSError: pass
+        return conn, addr
+
+
 class LocalStub:
     def __init__(self, mode):
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self.server = _FastHTTPServer(("127.0.0.1", 0), _Handler)
         self.server.daemon_threads, self.server.mode = True, mode
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)

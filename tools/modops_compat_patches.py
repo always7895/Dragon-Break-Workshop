@@ -5,7 +5,7 @@ from modops_bashtags import UNKNOWN
 from modops_conflicts import is_master_plugin
 from modops_vfs_engine import _tes4, ordered_mods
 from modops_shared import (
-    _unverified, active_plugins_list, as_dict, atomic_replace_bytes, cf, ga, gmap, gseq, gstr, is_dict, is_int, is_list, is_text, load_consts, mkdirs,
+    _unverified, active_plugins_list, as_dict, atomic_replace_bytes, cf, ga, gmap, gseq, gstr, is_dict, is_int, is_list, is_text, load_consts,
     pmap, read_json_dict, read_json_or, rtext, scan_tree, sha256_bytes, text_of, write_json, glist, uniq, gd, gl, gnum, gt, m2, mp, cf_end, g0, gs, gt1,
     isd, isf, ncf, add_s, g2, rbytes,
 )

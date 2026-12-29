@@ -24,7 +24,7 @@ def _stack(patches):
 class E1FinalVerify(TempCase):
     def test_run1c_post_lod_enables_outputs_in_place(self):  # Run 1c: a full re-sort after [lod] CURRENT gave ORDER_DRIFT and english_left=761
         import modops_autogen as autogen
-        entries = [{"name": n} for n in ("SomeMod", "DynDOLOD Output", "Later")]
+        entries = [{"name": n, "priority": i} for i, n in enumerate(("SomeMod", "DynDOLOD Output", "Later"))]
         for name, rows, plugins in (("A: first build, output row missing", "+ModOps - Conflict Patch\n+SomeMod\n+Later\n", "*A.esp\nB.esp\n*ModOps - Conflict Patch.esp\n"),
                                     ("B: output row disabled", "+ModOps - Conflict Patch\n+SomeMod\n-DynDOLOD Output\n+Later\n", "*A.esp\nB.esp\n*ModOps - Conflict Patch.esp\n"),
                                     ("C: row enabled, plugins missing or off", "+ModOps - Conflict Patch\n+SomeMod\n+DynDOLOD Output\n+Later\n", "*A.esp\nDynDOLOD.esp\nB.esp\n*ModOps - Conflict Patch.esp\n")):
