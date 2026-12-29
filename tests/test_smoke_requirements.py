@@ -5,6 +5,8 @@ from fixture import FakeMO2, click_page, modops, pm, pn, po, put, rbytes, rtxt, 
 import modops_requirements as requirements
 from modops_sources import NexusGithubAdapter
 import modops_stability as stability
+from fixture import af
+_jl = json.loads
 class RequirementsSmoke(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
@@ -54,7 +56,7 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
     def nexus_rows(self, n, start=100000): return [self.entry(f"P{i}", kind="nexus", modid=start + i, fileid=200000 + i) for i in range(n)]
     def gql_aliases(self, query): return [(int(a), int(m)) for a, m in re.findall(r'r(\d+):mod\(modId:"(\d+)"', query)]
     def gql_ok(self, query):
-        return {f"r{i}": {"modRequirements": {"nexusRequirements": {"nodes": []}, "dlcRequirements": []}} for i, _ in self.gql_aliases(query)}
+        return {f"r{i}": {"modRequirements": _jl('{"nexusRequirements":{"nodes":[]},"dlcRequirements":[]}')} for i, _ in self.gql_aliases(query)}
     def gql_audit(self, side_effect, **kw):
         with po(modops, "nexus_query", se=side_effect), pn(modops, "_nexus_next_call", 0.0):
             return requirements.audit(self.ctx, adapter=NexusGithubAdapter(), **kw)
@@ -65,7 +67,9 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         for p in overrides.values(): stack.enter_context(p)
     def test_satisfied_auto_added_chain_and_cycles(self):
         rows, report = self.audit({888: self.info(888, deps=[{"modId": 889}])}, [self.entry("Framework", kind="local", modid=889, tier=1000), self.parent()])
-        self.assertTrue({"Framework", "Parent"} == {r["name"] for r in rows} and "requires" not in next(r for r in rows if r["name"] == "Parent") and "CATALOGUE_MODID" in json.dumps(report) and report["summary"]["blocked"] == 0 and report["summary"]["satisfied"] >= 1)
+        at({"Framework",
+            "Parent"} == {r["name"] for r in rows} and "requires" not in next(r for r in rows if r["name"] == "Parent")
+            and "CATALOGUE_MODID" in json.dumps(report) and report["summary"]["blocked"] == 0 and report["summary"]["satisfied"] >= 1)
         self.setUp()
         rows, report = self.audit({888: self.info(888, deps=[{"modId": 889}]), 889: self.info(889)})
         ae((1, 1), (report["summary"]["auto_added"], report["summary"]["waiting_for_download"]), report)
@@ -85,7 +89,9 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         rows, report = self.audit({888: self.info(888, deps=[self.node(889, "Requirement 889")]), 889: self.info(889, deps=[self.node(888, "Parent")])})
         by_id = {e["modid"]: e for e in rows}
         saved = self.entries()
-        self.assertTrue(((1, 0, 0, {888, 889})) == ((report["summary"]["auto_added"], report["summary"]["blocked"], report["summary"]["warned"], set(by_id))) and ("Parent" not in by_id[889].get("requires", []) and next(e for e in saved if e["modid"] == 888)["enabled"] and "requirement_blocked" not in saved[0]))
+        at(((1, 0, 0, {888, 889})) == ((report["summary"]["auto_added"], report["summary"]["blocked"], report["summary"]["warned"],
+            set(by_id))) and ("Parent" not in by_id[889].get("requires",
+            []) and next(e for e in saved if e["modid"] == 888)["enabled"] and "requirement_blocked" not in saved[0]))
     def test_external_disabled_tier_and_owner_rules(self):
         for deps, reason, blocks, warns in (([{"externalRequirement": True, "url": "https://modpub.net/mod/1"}], "no approved source adapter", 0, 1), ([{"externalRequirement": True, "name": "Dawnguard"}], "missing required DLC master", 1, 0)):
             with self.subTest(deps=deps):
@@ -144,7 +150,9 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         rows, report = self.aud_cat([self.parent(plugins=["Parent.esp"]), self.entry("Child", requires=["Parent"], plugins=[])], {888: self.info(888)})
         ae(2, len(rows))
         self.write_plugin("Parent", "Parent.esp", ["Unprovided.esm"])
-        self.assertTrue(self.aim(rows, report) == [] and all(r["enabled"] for r in self.entries()) and report["summary"]["blocked"] >= 2 and "missing master with no enabled provider" in json.dumps(report) and (self.ctx.profile_dir / "modops-requirements.json").is_file())
+        at(self.aim(rows,
+            report) == [] and all(r["enabled"] for r in self.entries()) and report["summary"]["blocked"] >= 2
+            and "missing master with no enabled provider" in json.dumps(report) and (self.ctx.profile_dir / "modops-requirements.json").is_file())
         self.setUp()
         rows, report = self.aud_cat([self.entry("Provider", kind="local", plugins=["Shared.esm"]), self.parent(plugins=["Parent.esp"])], {888: self.info(888)})
         self.write_plugin("Parent", "Parent.esp", ["Shared.esm"])
@@ -181,9 +189,12 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
             on_ready(next(e for e in items if e["name"] == "Requirement"), self.base / "dependency.zip")
             ae(["Requirement", "Parent"], events)
             return {"Parent": self.base / "parent.zip", "Requirement": self.base / "dependency.zip"}
-        report = {"summary": {"satisfied": 0, "auto_added": 0, "waiting_for_download": 0, "blocked": 0}}
+        report = {"summary": _jl('{"satisfied":0,"auto_added":0,"waiting_for_download":0,"blocked":0}')}
         with contextlib.ExitStack() as stack:
-            self.go_stack(stack, install_one=mock.patch.object(modops, "install_one", side_effect=lambda c, e, a, replace=False: (events.append(e["name"]), (c.mo2 / "mods" / e["name"]).mkdir(parents=True, exist_ok=True))), acquire=mock.patch.object(modops, "acquire", side_effect=fake_acquire), audit=mock.patch.object(requirements, "audit", return_value=(entries, report)), masters=mock.patch.object(requirements, "audit_installed_masters", return_value=entries), write_profile=mock.patch.object(modops, "write_profile", side_effect=StopAfterInstall))
+            self.go_stack(stack, install_one=po(modops, "install_one", se=lambda c, e, a, replace=False: (events.append(e["name"]),
+                (c.mo2 / "mods" / e["name"]).mkdir(parents=True, exist_ok=True))), acquire=po(modops, "acquire", se=fake_acquire), audit=po(requirements,
+                "audit", (entries, report)), masters=po(requirements, "audit_installed_masters", entries), write_profile=po(modops, "write_profile",
+                se=StopAfterInstall))
             self.assertRaises(StopAfterInstall, lambda: modops.run_go(self.args))
         ae(["Requirement", "Parent"], events)
     def test_soft_unknown_quarantine_cascade_malformed_and_offline(self):
@@ -227,10 +238,16 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         rows, result = requirements.audit(self.ctx, adapter=self.adapter({}), offline=True, persist=False)
         at((rows, result["fetched"], self.cb()) == ([], 0, before) and not (self.pf("modops-requirements.json")).exists())
     def test_graphql_batch_validation_poison_and_quota(self):
-        calls, payload = [], {"r0": {"modRequirements": {"nexusRequirements": {"nodes": [{"modId": 889, "modName": "Dependency"}]}, "dlcRequirements": []}}, "r1": {"modRequirements": {"nexusRequirements": {"nodes": []}, "dlcRequirements": [{"gameExpansion": {"name": "Dawnguard"}}]}}}
+        calls, payload = [], _jl(
+            '{"r0":{"modRequirements":{"nexusRequirements":{"nodes":[{"modId":889,"modName":"Dependency"}]},"dlcR'
+            'equirements":[]}},"r1":{"modRequirements":{"nexusRequirements":{"nodes":[]},"dlcRequirements":[{"gam'
+            'eExpansion":{"name":"Dawnguard"}}]}}}'
+        )
         with po(modops, "nexus_query", se=lambda q, v: (calls.append((q, v)), payload)[1]):
             result = NexusGithubAdapter().requirements_batch([888, 900])
-        self.assertTrue(len(calls) == 1 and all(t in calls[0][0] for t in ('r0:mod(modId:"888"', 'r1:mod(modId:"900"', "modRequirements", "dlcRequirements{gameExpansion{name}}")) and all(t not in calls[0][0] for t in ("dlcName", "modFiles", "translations", "modFileContents")) and (result[888]["requirements"][0]["modId"], result[900]["requirements"][0]["name"]) == (889, "Dawnguard"))
+        at(len(calls) == 1 and all(t in calls[0][0] for t in ('r0:mod(modId:"888"', 'r1:mod(modId:"900"', "modRequirements",
+            "dlcRequirements{gameExpansion{name}}")) and all(t not in calls[0][0] for t in ("dlcName", "modFiles", "translations",
+            "modFileContents")) and (result[888]["requirements"][0]["modId"], result[900]["requirements"][0]["name"]) == (889, "Dawnguard"))
         self.catalog(self.nexus_rows(30))
         before, calls = self.cb(), []
         chosen, report = self.gql_audit(lambda q, _v: (calls.append(q), {"errors": [{"message": "Cannot query field dlcName", "extensions": {"code": "undefinedField"}}]})[1])
@@ -239,7 +256,10 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         self.reset([self.parent()])
         path = self.pf("modops-requirements-cache.json")
         key = requirements._cache_key(888, 990, "1.0")
-        modops.write_json(path, {"schema": "modops.requirements-cache.v1", "cursor": 17, "items": {key: {"checked_utc": "2026-11-11T14:00:00+00:00", "data": {"requirements_unverified": True, "requirements": [], "failure": "ModopsError"}}}})
+        modops.write_json(path, {"schema": "modops.requirements-cache.v1", "cursor": 17, "items": {key: _jl(
+            '{"checked_utc":"2026-11-11T14:00:00+00:00","data":{"requirements_unverified":true,"requirements":[],'
+            '"failure":"ModopsError"}}'
+        )}})
         calls = []
         selected, result = self.gql_audit(lambda q, _v: (calls.append(q), self.gql_ok(q))[1])
         at((len(calls), [e["name"] for e in selected], result["cached"], result["summary"]["unverified_this_run"]) == (1, ["Parent"], 0,
@@ -316,7 +336,9 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         mapping = {1000 + i: self.info(1000 + i, deps=[{"modId": 889}]) for i in range(10)}
         mapping[889] = self.info(889)
         selected, report = requirements.audit(self.ctx, adapter=self.adapter(mapping))
-        self.assertTrue(report["summary"]["auto_added"] == 1 and {f"P{i}" for i in range(10)} == set(next(r for r in selected if r.get("modid") == 889)["auto_requirement_of"]) and Path(report["catalogue_backup"]).is_relative_to(self.ctx.backup) and list(self.ctx.catalogue.parent.glob("*.backup-requirements-*")) == [])
+        at(report["summary"]["auto_added"] == 1 and {f"P{i}" for i in range(10)} == set(next(r for r in selected
+            if r.get("modid") == 889)["auto_requirement_of"]) and Path(report["catalogue_backup"]).is_relative_to(self.ctx.backup)
+            and list(self.ctx.catalogue.parent.glob("*.backup-requirements-*")) == [])
         for i in range(8):
             changed = modops.load_json(self.ctx.catalogue)
             changed["requirements_synthetic_revision"] = i
@@ -423,8 +445,9 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         self.ctx.requirements_call_budget, calls = 3, []
         _, report = self.gql_audit(lambda q, _: (calls.append(q), (_ for _ in ()).throw(modops.ModopsError("Nexus GraphQL metadata error")))[1])
         at(len(calls) <= 3 and report["fetched"] <= 3 and report["budget_exhausted"] and report["summary"]["blocked"] == 0)
-        for audit_patch, msg in ( (po(requirements, "audit", ([self.parent()], {"summary": {"satisfied": 0, "auto_added": 0, "waiting_for_download": 0,
-            "blocked": 0}})), "capacity overflow"), (po(requirements, "audit", se=RuntimeError("synthetic bad audit")), "fallback capacity overflow")):
+        for audit_patch, msg in ( (po(requirements, "audit", ([self.parent()], {"summary": _jl(
+            '{"satisfied":0,"auto_added":0,"waiting_for_download":0,"blocked":0}'
+        )})), "capacity overflow"), (po(requirements, "audit", se=RuntimeError("synthetic bad audit")), "fallback capacity overflow")):
             with self.subTest(msg=msg):
                 self.catalog([self.parent()])
                 cap = modops.ModopsError(f"synthetic {msg}")
@@ -450,9 +473,11 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         self.mk("Parent")
         ml, pl = self.set_profile(["+Parent", "-Pending"], ["*Parent.esp"])
         restored = []
-        report = {"summary": {"satisfied": 0, "auto_added": 0, "waiting_for_download": 0, "blocked": 0}}
+        report = {"summary": _jl('{"satisfied":0,"auto_added":0,"waiting_for_download":0,"blocked":0}')}
         with contextlib.ExitStack() as stack:
-            self.go_stack(stack, restore=mock.patch.object(modops, "restore_go_failure", side_effect=lambda *_: (restored.append(True), self.set_profile(["+Parent", "-Pending"], ["*Parent.esp"]))), acquire=mock.patch.object(modops, "acquire", return_value={}), audit=mock.patch.object(requirements, "audit", return_value=(entries, report)), masters=mock.patch.object(requirements, "audit_installed_masters", return_value=entries), write_profile=mock.patch.object(modops, "write_profile", side_effect=StopAfterInstall))
+            self.go_stack(stack, restore=po(modops, "restore_go_failure", se=lambda *_: (restored.append(True), self.set_profile(["+Parent", "-Pending"],
+                ["*Parent.esp"]))), acquire=po(modops, "acquire", {}), audit=po(requirements, "audit", (entries, report)), masters=po(requirements,
+                "audit_installed_masters", entries), write_profile=po(modops, "write_profile", se=StopAfterInstall))
             self.assertRaises(StopAfterInstall, lambda: modops.run_go(self.args))
         at(restored == [True] and "-Parent" in rtxt(ml) and "*Parent.esp" not in rtxt(pl) and self.entries()[1]["enabled"])
         self.reset(self.nexus_rows(60))
@@ -485,7 +510,9 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         for r in (fw, ov): self.write_plugin(r["name"], "SharedUSSEP.esm")
         ml, pl = self.set_profile(["+USSEP Framework", "+CHT USSEP Overlay"], ["*SharedUSSEP.esm"])
         before = (rbytes(ml), rbytes(pl))
-        self.assertTrue(self.dwp([fw, ov]) == ["USSEP Framework"] and before[0] != ml.read_bytes() and "-USSEP Framework" in ml.read_text("utf-8") and "+CHT USSEP Overlay" in ml.read_text("utf-8") and before[1] == pl.read_bytes())
+        at(self.dwp([fw,
+            ov]) == ["USSEP Framework"] and before[0] != ml.read_bytes() and "-USSEP Framework" in ml.read_text("utf-8")
+            and "+CHT USSEP Overlay" in ml.read_text("utf-8") and before[1] == pl.read_bytes())
         self.setUp()
         fw = self.entry("Framework", kind="local", plugins=["Shared.esm"], requires=["New Requirement"])
         ov = self.entry("CHT Overlay", kind="translation", plugins=["Shared.esm"], requires=["New Requirement"])
@@ -509,23 +536,29 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         self.mk(parent["name"])
         ml, pl = self.set_profile(["+Protected Framework", "-Requirement 889"], ["*Framework.esm"])
         before, entries = (rbytes(ml), rbytes(pl)), modops.read_catalogue(self.ctx)
-        report = {"summary": {"satisfied": 0, "auto_added": 1, "waiting_for_download": 1, "blocked": 0}}
+        report = {"summary": _jl('{"satisfied":0,"auto_added":1,"waiting_for_download":1,"blocked":0}')}
         captured = []
         page = self.ctx.downloads / "modops-nexus-click.html"
         real_resolve = modops.resolve_nexus
         with contextlib.ExitStack() as stack:
-            self.go_stack(stack, write_profile=mock.patch.object(modops, "write_profile", side_effect=RuntimeError("profile")), install_one=mock.patch.object(modops, "install_one", side_effect=AssertionError("must not install")), resolve=mock.patch.object(modops, "resolve_nexus", side_effect=lambda c, o, **kw: (captured.append((o, kw)), real_resolve(c, o, **kw))[1]), watch=mock.patch.object(modops, "_nexus_watch_files", side_effect=lambda c: list(c.downloads.iterdir())), audit=mock.patch.object(requirements, "audit", return_value=(entries, report)))
+            self.go_stack(stack, write_profile=po(modops, "write_profile", se=RuntimeError("profile")), install_one=po(modops, "install_one",
+                se=AssertionError("must not install")), resolve=po(modops, "resolve_nexus", se=lambda c, o, **kw: (captured.append((o, kw)), real_resolve(c,
+                o, **kw))[1]), watch=po(modops, "_nexus_watch_files", se=lambda c: list(c.downloads.iterdir())), audit=po(requirements, "audit", (entries,
+                report)))
             with pm("builtins.print") as printed, self.assertRaisesRegex(modops.ModopsError, "waiting for 2 manually clicked"):
                 modops.run_go(self.args)
         html = rtxt(page)
-        self.assertTrue((len(captured), sorted(e["modid"] for e in captured[0][0]), captured[0][1]["wait_seconds"]) == (1, [889, 890], 0) and callable(captured[0][1].get("on_ready")) and "mods/889?tab=files" in html and "mods/890?tab=files" in html and "waiting for 1 new requirement(s)" not in str(printed.call_args_list) and "unsafe deactivation skipped" in str(printed.call_args_list) and before == (ml.read_bytes(), pl.read_bytes()) and self.entries()[0]["enabled"])
+        at((len(captured), sorted(e["modid"] for e in captured[0][0]), captured[0][1]["wait_seconds"]) == (1, [889, 890],
+            0) and callable(captured[0][1].get("on_ready")) and "mods/889?tab=files" in html and "mods/890?tab=files" in html
+            and "waiting for 1 new requirement(s)" not in str(printed.call_args_list) and "unsafe deactivation skipped" in str(printed.call_args_list)
+            and before == (ml.read_bytes(), pl.read_bytes()) and self.entries()[0]["enabled"])
         self.setUp()
         class ProfileReached(Exception): pass
         self.catalog([parent, missing])
         self.mk(parent["name"])
         ml, pl = self.set_profile(["+Protected Framework", "-Requirement 889"], ["*Framework.esm"])
         original, entries = (rbytes(ml), rbytes(pl)), modops.read_catalogue(self.ctx)
-        record = {"summary": {"satisfied": 0, "auto_added": 1, "waiting_for_download": 1, "blocked": 0}}
+        record = {"summary": _jl('{"satisfied":0,"auto_added":1,"waiting_for_download":1,"blocked":0}')}
         installs = []
         reports = []
         def fake_install(ctx, entry, archive, replace=False):
@@ -535,7 +568,11 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
             modops.write_json(folder / ".modops-install.json", {"modid": entry["modid"], "fileid": entry["fileid"]})
         def once():
             with contextlib.ExitStack() as stack:
-                self.go_stack(stack, install_one=mock.patch.object(modops, "install_one", side_effect=fake_install), write_profile=mock.patch.object(modops, "write_profile", side_effect=lambda c, o: (reports.append([e["name"] for e in o]), (_ for _ in ()).throw(ProfileReached()))), payload=mock.patch.object(modops, "payload_report", return_value=[]), watch=mock.patch.object(modops, "_nexus_watch_files", side_effect=lambda c: list(c.downloads.iterdir())), hashes=mock.patch.object(modops, "nexus_hash_batch", side_effect=lambda ds: {d: [{"modId": 889, "fileId": 991}] for d in ds}), audit=mock.patch.object(requirements, "audit", return_value=(entries, record)), masters=mock.patch.object(requirements, "audit_installed_masters", return_value=entries))
+                self.go_stack(stack, install_one=po(modops, "install_one", se=fake_install), write_profile=po(modops, "write_profile", se=lambda c,
+                    o: (reports.append([e["name"] for e in o]), (_ for _ in ()).throw(ProfileReached()))), payload=po(modops, "payload_report", []),
+                    watch=po(modops, "_nexus_watch_files", se=lambda c: list(c.downloads.iterdir())), hashes=po(modops, "nexus_hash_batch",
+                    se=lambda ds: {d: [{"modId": 889, "fileId": 991}] for d in ds}), audit=po(requirements, "audit", (entries, record)),
+                    masters=po(requirements, "audit_installed_masters", entries))
                 with pm("builtins.print") as logs, self.assertRaises(ProfileReached): modops.run_go(self.args)
             return str(logs.call_args_list)
         page = self.ctx.downloads / "modops-nexus-click.html"
@@ -545,7 +582,9 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         put(self.ctx.downloads / "requirement-889.zip", b"fake Nexus archive")
         run2 = once()
         page_txt = rtxt(page)
-        self.assertTrue([n for n, _ in installs] == ["Requirement 889"] and (self.mo2 / "mods" / missing["name"]).is_dir() and original == (ml.read_bytes(), pl.read_bytes()) and "Protected Framework" in reports[-1] and "mods/889?tab=files" not in page_txt and "目前沒有需要你下載的檔案。" in page_txt and "waiting for 0 new requirement(s)" in run2)
+        at([n for n, _ in installs] == ["Requirement 889"] and (self.mo2 / "mods" / missing["name"]).is_dir() and original == (ml.read_bytes(),
+            pl.read_bytes()) and "Protected Framework" in reports[-1] and "mods/889?tab=files" not in page_txt and "目前沒有需要你下載的檔案。" in page_txt
+            and "waiting for 0 new requirement(s)" in run2)
         once()
         at((self.mp(missing["name"])).is_dir() and len(reports) >= 3)
     def test_dry_run_protection_flags_and_shared_master_providers(self):
@@ -561,7 +600,8 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
             c: (ae(cache_path, Path(p)), orig_write(p, c))[1]), pm("builtins.print") as log:
             ae(0, modops.run_requirements_dry_run(args, adapter=adapter))
         out = str(log.call_args_list)
-        self.assertTrue("DRY-RUN" in out and "would add" in out and original == self.cb() and set(self.ctx.profile_dir.iterdir()) - original_files == {cache_path} and not (self.ctx.profile_dir / "modops-requirements.json").exists())
+        at("DRY-RUN" in out and "would add" in out and original == self.cb() and set(self.ctx.profile_dir.iterdir()) - original_files == {cache_path}
+            and not (self.ctx.profile_dir / "modops-requirements.json").exists())
         with self.assertRaisesRegex(modops.ModopsError, "requires --dry-run"):
             args.dry_run = False
             modops.run_requirements_dry_run(args, adapter=adapter)
@@ -583,7 +623,9 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
             for p in row["plugins"]: self.write_plugin(row["name"], p, [master] if row is child else ())
         selected, report = self.audit()
         rec = next(r for r in report["parents"] if r["name"] == "Dependent")
-        self.assertTrue({"USSEP", "CHT - USSEP and Core Fixes", "Dependent"} == {r["name"] for r in selected} and rec["state"] == "SATISFIED" and "USSEP" in [r["name"] for r in rec["requirements"] if r["evidence"] == "TES4_HEADER"] and (3, 0) == (len(self.aim(selected, report)), report["summary"]["blocked"]))
+        at({"USSEP", "CHT - USSEP and Core Fixes",
+            "Dependent"} == {r["name"] for r in selected} and rec["state"] == "SATISFIED" and "USSEP" in [r["name"] for r in rec["requirements"]
+            if r["evidence"] == "TES4_HEADER"] and (3, 0) == (len(self.aim(selected, report)), report["summary"]["blocked"]))
         self.setUp()
         plugin = "Shared.esp"
         rows_in = [self.entry("CHT Overlay", kind="translation", plugins=[plugin]), self.entry("Base A", kind="local", plugins=[plugin]), self.entry("Base B", kind="local", plugins=[plugin]), self.entry("Dependent", kind="local", plugins=["Dependent.esp"])]
@@ -593,7 +635,8 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         ain("Base A", [r["name"] for r in next(r for r in report["parents"] if r["name"] == "Dependent")["requirements"] if r["evidence"] == "TES4_HEADER"])
         put(self.mp('Base A') / plugin, b"corrupt")
         after = [e["name"] for e in self.aim(entries, report)]
-        self.assertTrue("Base A" not in after and "Base B" in after and "Dependent" in after and next(r for r in report["parents"] if r["name"] == "Dependent")["state"] != "BLOCKED")
+        at("Base A" not in after and "Base B" in after and "Dependent" in after and next(r for r in report["parents"]
+            if r["name"] == "Dependent")["state"] != "BLOCKED")
         self.setUp()
         base = self.entry("Base Framework", kind="local", plugins=["Shared.esp"])
         overlay = self.entry("CHT Overlay", kind="translation", plugins=["Shared.esp"], requires=["Not Installed New Asset"])
@@ -604,13 +647,18 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         ml_txt = (ae(["CHT Overlay"], self.dwp([base, overlay, child])), rtxt(ml))[1]
         at("+Base Framework" in ml_txt and "-CHT Overlay" in ml_txt and "+Consumer" in ml_txt and rtxt(pl) == "*Shared.esp\n*Child.esp\n")
     def test_l4_m2_m3_dry_run_full_and_arrival(self):
-        data = {"summary": {"satisfied": 0, "auto_added": 0, "waiting_for_download": 0, "blocked": 1, "unverified_this_run": 1, "keep_last_good": 1}, "auto_added": [], "parents": [ {"name": "Installed Stable", "state": "METADATA_FAILURE", "action": "KEEP_LAST_GOOD", "requirements": []}, {"name": "Unverified New", "state": "REQUIREMENTS_UNVERIFIED_THIS_RUN", "action": "SKIP_THIS_RUN", "requirements": []}, {"name": "Proven Missing", "state": "BLOCKED", "action": "SKIP_THIS_RUN", "blocking": ["required DLC missing"], "requirements": []}]}
+        data = {"summary": _jl('{"satisfied":0,"auto_added":0,"waiting_for_download":0,"blocked":1,"unverified_this_run":1,"keep_last_good":1}'),
+            "auto_added": [], "parents": [ _jl('{"name":"Installed Stable","state":"METADATA_FAILURE","action":"KEEP_LAST_GOOD","requirements":[]}'),
+            _jl('{"name":"Unverified New","state":"REQUIREMENTS_UNVERIFIED_THIS_RUN","action":"SKIP_THIS_RUN","requirements":[]}'),
+            _jl('{"name":"Proven Missing","state":"BLOCKED","action":"SKIP_THIS_RUN","blocking":["required DLC missing"],"requirements":[]}')]}
         args = copy.copy(self.args)
         args.dry_run, args.full = True, False
         with po(requirements, "audit", ([], data)), po(requirements, "deactivate_waiting_parents", []), pm("builtins.print") as out:
             ae(0, modops.run_requirements_dry_run(args))
         lines = [str(c.args[0]) for c in out.call_args_list]
-        self.assertTrue(all(sum(pat in s or s.startswith(pat) for s in lines) == 1 for pat in ("would keep (metadata unavailable)", "[requirements] would hold ", "would skip (blocked: required DLC missing)")) and "would keep 1, would hold 1, would skip 1" in "\n".join(lines) and not any("would hold Installed Stable" in s for s in lines))
+        at(all(sum(pat in s or s.startswith(pat) for s in lines) == 1 for pat in ("would keep (metadata unavailable)", "[requirements] would hold ",
+            "would skip (blocked: required DLC missing)")) and "would keep 1, would hold 1, would skip 1" in "\n".join(lines)
+            and not any("would hold Installed Stable" in s for s in lines))
         self.reset(self.nexus_rows(40))
         self.ctx.requirements_call_budget, cache_path, calls = 3, self.pf("modops-requirements-cache.json"), []
         modops.write_json(cache_path, {"schema": requirements.CACHE_SCHEMA, "cursor": 37, "full_cursor": 0, "items": {}})
@@ -634,17 +682,25 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         self.set_profile(["+Protected Framework", "-Requirement 889", "-Requirement 890"], ["*Framework.esm"])
         md(self.ctx.downloads)
         put(self.ctx.downloads / "verified-889.zip", b"synthetic 889")
-        entries, installs, labels, report = modops.read_catalogue(self.ctx), [], [], {"summary": {"satisfied": 0, "auto_added": 2, "waiting_for_download": 2, "blocked": 0}}
+        entries, installs, labels, report = modops.read_catalogue(self.ctx), [], [], {"summary": _jl(
+            '{"satisfied":0,"auto_added":2,"waiting_for_download":2,"blocked":0}'
+        )}
         def install(ctx, item, archive, replace=False):
             installs.append(item["name"])
             f = ctx.mo2 / "mods" / item["name"]
             md(f)
             modops.write_json(f / ".modops-install.json", {"modid": item["modid"], "fileid": item["fileid"]})
         with contextlib.ExitStack() as stack:
-            self.go_stack(stack, install_one=mock.patch.object(modops, "install_one", side_effect=install), payload=mock.patch.object(modops, "payload_report", side_effect=lambda c, o, installed=(): (labels.extend(installed), [])[1]), write_profile=mock.patch.object(modops, "write_profile", side_effect=RuntimeError("reached")), watch=mock.patch.object(modops, "_nexus_watch_files", side_effect=lambda c: list(c.downloads.iterdir())), hashes=mock.patch.object(modops, "nexus_hash_batch", side_effect=lambda hs: {k: [{"modId": 889, "fileId": 991}] for k in hs}), audit=mock.patch.object(requirements, "audit", return_value=(entries, report)), masters=mock.patch.object(requirements, "audit_installed_masters", return_value=entries))
+            self.go_stack(stack, install_one=po(modops, "install_one", se=install), payload=po(modops, "payload_report", se=lambda c, o,
+                installed=(): (labels.extend(installed), [])[1]), write_profile=po(modops, "write_profile", se=RuntimeError("reached")), watch=po(modops,
+                "_nexus_watch_files", se=lambda c: list(c.downloads.iterdir())), hashes=po(modops, "nexus_hash_batch", se=lambda hs: {k: [{"modId": 889,
+                "fileId": 991}] for k in hs}), audit=po(requirements, "audit", (entries, report)), masters=po(requirements, "audit_installed_masters",
+                entries))
             with pm("builtins.print") as logger, self.assertRaises(RuntimeError): modops.run_go(self.args)
         page = rtxt(self.ctx.downloads / "modops-nexus-click.html")
-        self.assertTrue((installs, labels) == (["Requirement 889"], ["Requirement 889"]) and "waiting for 1 new requirement(s): Requirement 890" in str(logger.call_args_list) and "mods/889?tab=files" not in page and "還要下載 <b>1</b> 個檔案" in page and "mods/890?tab=files" in page)
+        at((installs, labels) == (["Requirement 889"],
+            ["Requirement 889"]) and "waiting for 1 new requirement(s): Requirement 890" in str(logger.call_args_list) and "mods/889?tab=files" not in page
+            and "還要下載 <b>1</b> 個檔案" in page and "mods/890?tab=files" in page)
     def test_p1_to_p4_resolution_cycles_aliases_and_dry_run(self):
         node = self.node(889, "Framework")
         adapter = NexusGithubAdapter()
@@ -656,7 +712,9 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         address = self.entry("Address Library for SKSE Plugins", kind="nexus", modid=32444, fileid=990, requires=["Existing 0"])
         chain = [self.entry(f"Existing {i}", kind="local", requires=[f"Existing {i + 1}" if i < 4 else "Address Library for SKSE Plugins"]) for i in range(5)]
         rows, report = self.audit({888: self.info(888), 32444: self.info(32444, name="Address Library for SKSE Plugins")}, [self.parent(requires=["Existing 0"])] + chain + [address])
-        self.assertTrue((len(rows), report["summary"]["blocked"]) == (7, 0) and not any("requirement recursion beyond 3 levels" in str(i) or "requirement cycle" in str(i) for i in report["parents"]) and next(r for r in report["parents"] if r["name"] == "Address Library for SKSE Plugins")["state"] == "SATISFIED")
+        at((len(rows), report["summary"]["blocked"]) == (7,
+            0) and not any("requirement recursion beyond 3 levels" in str(i) or "requirement cycle" in str(i) for i in report["parents"]) and next(r
+            for r in report["parents"] if r["name"] == "Address Library for SKSE Plugins")["state"] == "SATISFIED")
         self.setUp()
         self.mk("Parent")
         self.catalog([self.parent()])
@@ -673,7 +731,9 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         rows, report = self.audit({888: self.info(888, deps=nodes)}, catalogue)
         parent = next(r for r in report["parents"] if r["name"] == "Parent")
         txt = json.dumps(parent)
-        self.assertTrue((report["summary"]["blocked"], report["summary"]["warned"], len(rows)) == (0, 0, len(catalogue)) and [r["state"] for r in parent["requirements"]] == ["SATISFIED"] * len(nodes) and "CATALOGUE_ALIAS" in txt and "ACTIVE_ALTERNATIVE" in txt and "GAME_ROOT_SKSE" in txt)
+        at((report["summary"]["blocked"], report["summary"]["warned"], len(rows)) == (0, 0,
+            len(catalogue)) and [r["state"] for r in parent["requirements"]] == ["SATISFIED"] * len(nodes) and "CATALOGUE_ALIAS" in txt
+            and "ACTIVE_ALTERNATIVE" in txt and "GAME_ROOT_SKSE" in txt)
         self.setUp()
         self.mk("Parent")
         rows, report = self.aud_cat([self.parent(requires=["Missing Curated"])], {888: self.info(888, deps=[self.node(998877, "Optional Nexus")])})
@@ -686,7 +746,8 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
             ae(0, modops.run_requirements_dry_run(args, adapter=self.adapter({888: self.info(888, deps=[self.node(998877, "Unavailable Nexus")])})))
         lines = [str(c.args[0]) for c in log.call_args_list]
         counts = [s for s in lines if "dry-run classes:" in s]
-        self.assertTrue(len(counts) == 1 and "would keep 0, would hold 0, would skip 0, would warn 1, would add 0" in counts[0] and sum(s.startswith("[requirements] would warn Parent") for s in lines) == 1 and "METADATA_FAILURE" in "\n".join(lines))
+        at(len(counts) == 1 and "would keep 0, would hold 0, would skip 0, would warn 1, would add 0" in counts[0]
+            and sum(s.startswith("[requirements] would warn Parent") for s in lines) == 1 and "METADATA_FAILURE" in "\n".join(lines))
     def test_q1_to_q4_installed_masters_and_cli_drift(self):
         self.write_plugin("Katana", "KatanaPatch.esp", ["Katana.esp"])
         self.write_plugin("Katana", "Katana.esp")
@@ -720,7 +781,9 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         self.write_plugin(a["name"], "A.esp", ["B.esp"])
         self.write_plugin(b["name"], "B.esp", ["A.esp"])
         rows, report = self.aud_cat([a, b])
-        self.assertTrue(({e["name"] for e in rows}, report["summary"]["blocked"]) == ({"Khajiit Will Follow", "Forgotten City Patch"}, 0) and "dependency unavailable or cyclic" not in json.dumps(report) and all(p["state"] == "SATISFIED" and any(r["action"] == "INSTALLED_OWNER" for r in p["requirements"]) for p in report["parents"]) and (len(self.aim(rows, report)), report["summary"]["blocked"]) == (2, 0))
+        at(({e["name"] for e in rows}, report["summary"]["blocked"]) == ({"Khajiit Will Follow", "Forgotten City Patch"},
+            0) and "dependency unavailable or cyclic" not in json.dumps(report) and all(p["state"] == "SATISFIED" and any(r["action"] == "INSTALLED_OWNER"
+            for r in p["requirements"]) for p in report["parents"]) and (len(self.aim(rows, report)), report["summary"]["blocked"]) == (2, 0))
         self.setUp()
         gen = self.entry("PGPatcher Output", kind="generated", plugins=["PGPatcher.esp"])
         path = self.write_plugin(gen["name"], "PGPatcher.esp", ["NotBuiltYet.esp"])
@@ -740,13 +803,22 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         rows, report = self.aud_cat([self.entry("Disabled Provider", kind="local", enabled=False, plugins=[]), self.entry("Consumer", kind="local", plugins=["Consumer.esp"])])
         at((rows, report["summary"]["blocked"]) == ([], 1) and "missing master with no enabled eligible provider" in json.dumps(report))
         self.setUp()
-        report = {"parents": [{"name": "Installed", "state": "METADATA_FAILURE", "action": "KEEP_LAST_GOOD"}, {"name": "Deferred", "state": "REQUIREMENTS_UNVERIFIED_THIS_RUN", "action": "SKIP_THIS_RUN"}, {"name": "Blocked", "state": "BLOCKED", "action": "SKIP_THIS_RUN", "blocking": ["missing hard master"]}, {"name": "Generated", "state": "REVIEW", "action": "WARN", "requirements": [{"state": "REVIEW", "reason": "regenerate: missing master"}]}], "summary": {"satisfied": 0, "auto_added": 1, "waiting_for_download": 1, "blocked": 1, "unverified_this_run": 1, "warned": 1, "keep_last_good": 1, "reenabled": 0}, "auto_added": [{"name": "New", "required_by": "Parent"}]}
+        report = {"parents": [{"name": "Installed", "state": "METADATA_FAILURE", "action": "KEEP_LAST_GOOD"}, {"name": "Deferred",
+            "state": "REQUIREMENTS_UNVERIFIED_THIS_RUN", "action": "SKIP_THIS_RUN"},
+            _jl('{"name":"Blocked","state":"BLOCKED","action":"SKIP_THIS_RUN","blocking":["missing hard master"]}'),
+            _jl('{"name":"Generated","state":"REVIEW","action":"WARN","requirements":[{"state":"REVIEW","reason":"regenerate: missing master"}]}')],
+            "summary": _jl(
+            '{"satisfied":0,"auto_added":1,"waiting_for_download":1,"blocked":1,"unverified_this_run":1,"warned":1,"keep_last_good":1,"reenabled":0}'),
+            "auto_added": [{"name": "New", "required_by": "Parent"}]}
         args = copy.copy(self.args)
         args.dry_run, args.full = True, False
         with po(requirements, "audit", ([], report)), po(requirements, "deactivate_waiting_parents", []), pm("builtins.print") as logs:
             ae(0, modops.run_requirements_dry_run(args))
         lines = [str(c.args[0]) for c in logs.call_args_list]
-        self.assertTrue([s for s in lines if "dry-run classes:" in s] == ["[requirements] dry-run classes: would keep 1, would hold 1, would skip 1, would warn 1, would add 1"] and all(sum(phrase in line for line in lines) == 1 for phrase in ("would add New", "would keep (metadata unavailable) Installed", "would hold Deferred", "would skip (blocked: missing hard master)", "would warn Generated")))
+        at([s for s in lines
+            if "dry-run classes:" in s] == ["[requirements] dry-run classes: would keep 1, would hold 1, would skip 1, would warn 1, would add 1"]
+            and all(sum(phrase in line for line in lines) == 1 for phrase in ("would add New", "would keep (metadata unavailable) Installed",
+            "would hold Deferred", "would skip (blocked: missing hard master)", "would warn Generated")))
         invalid = copy.deepcopy(report)
         invalid["summary"]["warned"] = 0
         with po(requirements, "audit", ([], invalid)), pm("builtins.print"), self.assertRaisesRegex(modops.ModopsError,
@@ -758,10 +830,15 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         before, fetched = self.cb(), []
         responses = {888: self.info(888, deps=[self.node(889, "Requirement 889")]), 889: self.info(889)}
         rows, report = requirements.audit(self.ctx, adapter=NexusGithubAdapter(nexus=lambda m: (fetched.append(m), copy.deepcopy(responses[m]))[1], contents=lambda *_: ["Textures/synthetic.dds"]))
-        self.assertTrue((fetched, [r["name"] for r in rows], report["summary"]["auto_added"], report["summary"]["blocked"], report["summary"]["warned"], self.cb()) == ([888], ["Parent"], 0, 0, 1, before) and "suggested Requirement 889 (Nexus 889)" in json.dumps(report) and "catalogue_backup" not in report and 889 not in [e.get("modid") for e in self.entries()])
+        at((fetched, [r["name"] for r in rows], report["summary"]["auto_added"], report["summary"]["blocked"], report["summary"]["warned"],
+            self.cb()) == ([888], ["Parent"], 0, 0, 1,
+            before) and "suggested Requirement 889 (Nexus 889)" in json.dumps(report) and "catalogue_backup" not in report and 889 not in [e.get("modid")
+            for e in self.entries()])
         self.setUp()
         rows, report = self.audit({888: self.info(888, deps=[self.node(889, "Requirement 889")]), 889: self.info(889)})
-        self.assertEqual((1, 0, {888, 889}, [next(r for r in rows if r["modid"] == 889)["name"]], ["Parent"]), (report["summary"]["auto_added"], report["summary"]["warned"], {r["modid"] for r in rows}, next(r for r in rows if r["modid"] == 888)["requires"], next(r for r in rows if r["modid"] == 889)["auto_requirement_of"]))
+        ae((1, 0, {888, 889}, [next(r for r in rows if r["modid"] == 889)["name"]], ["Parent"]), (report["summary"]["auto_added"],
+            report["summary"]["warned"], {r["modid"] for r in rows}, next(r for r in rows if r["modid"] == 888)["requires"],
+            next(r for r in rows if r["modid"] == 889)["auto_requirement_of"]))
         self.reset([self.entry("Base Target", kind="local", plugins=[]), self.parent(name="New Patch", patch_for=["Base Target"])])
         before, fetched = self.cb(), []
         rows, report = requirements.audit(self.ctx, adapter=NexusGithubAdapter(nexus=lambda m: (fetched.append(m), self.info(m, deps=[self.node(889, "Requirement 889")] if m == 888 else []))[1]))
@@ -773,7 +850,9 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
                 self.catalog([self.parent(name=patch_name)])
                 before, attempted = self.cb(), []
                 rows, report = requirements.audit(self.ctx, adapter=NexusGithubAdapter(nexus=lambda m: (attempted.append(m), self.info(m, deps=deps if m == 888 else []))[1]))
-                self.assertTrue((attempted, report["summary"]["auto_added"], report["summary"]["warned"], [r["name"] for r in rows], self.cb()) == ([888], 0, 1, [patch_name], before) and "catalogue_backup" not in report and all(req["state"] == "REVIEW" for req in report["parents"][0]["requirements"]))
+                at((attempted, report["summary"]["auto_added"], report["summary"]["warned"], [r["name"] for r in rows], self.cb()) == ([888], 0, 1,
+                    [patch_name],
+                    before) and "catalogue_backup" not in report and all(req["state"] == "REVIEW" for req in report["parents"][0]["requirements"]))
         self.setUp()
         behavior = next(g for g in modops.load_json(modops.ROOT / 'config/modops-rules.json')["exclusive_groups"] if g["group"] == "behaviour-engine")
         at(3038 in behavior["modids"] and "Pandora Behaviour Engine" in behavior["mod_names"] and set(requirements._KNOWN_ALTERNATIVES[1]["modids"]) == {3038,
@@ -784,7 +863,7 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         for name in ("powerofthree's Tweaks VR", "Base Object Swapper VR", "VR", "Skyrim VR", "Standalone VR Plugin", "VR-only combat fix"):
             with self.subTest(name=name): at(requirements._different_runtime(name), name)
         for name in ("vray renderer", "VROverhaul", "overdrive", "NVram Fix", "vroom", "PowerObjectSaver"):
-            with self.subTest(name=name): self.assertFalse(requirements._different_runtime(name), name)
+            with self.subTest(name=name): af(requirements._different_runtime(name), name)
         self.setUp()
         rows, report = self.audit({888: self.info(888, deps=[self.node(889, "Base Object Swapper VR")]), 889: self.info(889)})
         at(([r["name"] for r in rows], report["summary"]["auto_added"], report["summary"]["warned"]) == (["Parent"], 0,
@@ -793,13 +872,18 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         self.write_plugin("FOMOD Parent", "Declared.esp")
         self.write_plugin("FOMOD Parent", "FOMOD-Choice.esp", ["ActuallyMissing.esm"])
         selected, report = self.aud_cat([self.entry("FOMOD Parent", kind="local", plugins=["Declared.esp"])])
-        self.assertTrue(([r["name"] for r in selected], report["summary"]["blocked"], self.aim(selected, report)) == (["FOMOD Parent"], 0, []) and (report["summary"]["blocked"], report["parents"][0]["state"]) == (1, "BLOCKED") and any(r["name"] == "ActuallyMissing.esm" and r["evidence"] == "INSTALLED_TES4" and r["state"] == "UNRESOLVABLE" for r in report["parents"][0]["requirements"]) and self.entries()[0]["enabled"])
+        at(([r["name"] for r in selected], report["summary"]["blocked"], self.aim(selected, report)) == (["FOMOD Parent"], 0,
+            []) and (report["summary"]["blocked"], report["parents"][0]["state"]) == (1,
+            "BLOCKED") and any(r["name"] == "ActuallyMissing.esm" and r["evidence"] == "INSTALLED_TES4" and r["state"] == "UNRESOLVABLE"
+            for r in report["parents"][0]["requirements"]) and self.entries()[0]["enabled"])
         self.setUp()
         self.write_plugin("Source", "HiddenMaster.esm")
         self.write_plugin("FOMOD Parent", "FOMOD-Choice.esp", ["HiddenMaster.esm"])
         selected, report = self.aud_cat([self.entry("Source", kind="local", plugins=[]), self.entry("FOMOD Parent", kind="local", plugins=[])])
         after = self.aim(selected, report)
-        self.assertTrue((report["summary"]["blocked"], {r["name"] for r in after}) == (0, {"Source", "FOMOD Parent"}) and any(r["name"] == "HiddenMaster.esm" and r["action"] == "ENABLED_MOD" for r in next(r for r in report["parents"] if r["name"] == "FOMOD Parent")["requirements"]))
+        at((report["summary"]["blocked"], {r["name"] for r in after}) == (0, {"Source",
+            "FOMOD Parent"}) and any(r["name"] == "HiddenMaster.esm" and r["action"] == "ENABLED_MOD" for r in next(r for r in report["parents"]
+            if r["name"] == "FOMOD Parent")["requirements"]))
         self.setUp()
         self.mk("Parent")
         self.catalog([self.entry("Framework", kind="local", modid=889, auto_requirement_of=["Another Parent"]), self.parent()])
@@ -812,7 +896,9 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         self.write_plugin("Owner", "OwnerOptional.esp", ["AbsentMaster.esp"])
         installed = requirements._installed_master_index(self.ctx, [owner], 1000)
         entries, report = self.aud_cat([owner])
-        self.assertTrue("ownermain.esp" in installed and "owneroptional.esp" not in installed and ([r["name"] for r in entries], report["summary"]["blocked"], [r["name"] for r in self.aim(entries, report)], report["summary"]["blocked"]) == (["Owner"], 0, ["Owner"], 0) and "AbsentMaster.esp" not in json.dumps(report) and self.entries()[0]["enabled"])
+        at("ownermain.esp" in installed and "owneroptional.esp" not in installed and ([r["name"] for r in entries], report["summary"]["blocked"],
+            [r["name"] for r in self.aim(entries, report)], report["summary"]["blocked"]) == (["Owner"], 0, ["Owner"],
+            0) and "AbsentMaster.esp" not in json.dumps(report) and self.entries()[0]["enabled"])
         self.setUp()
         owner = self.entry("Owner", kind="local", plugins=["OwnerMain.esp", "HiddenMaster.esm"], disabled_plugins=["HiddenMaster.esm"])
         consumer = self.entry("Consumer", kind="local", plugins=[])
@@ -820,7 +906,11 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         self.write_plugin("Owner", "HiddenMaster.esm")
         self.write_plugin("Consumer", "FomodSelected.esp", ["HiddenMaster.esm"])
         entries, report = self.aud_cat([owner, consumer])
-        self.assertTrue("hiddenmaster.esm" not in requirements._installed_master_index(self.ctx, [owner, consumer], 1000) and requirements._master_providers([owner, consumer], "HiddenMaster.esm", 1000, self.ctx) == [] and (len(entries), [r["name"] for r in self.aim(entries, report)], report["summary"]["blocked"]) == (2, ["Owner"], 1) and any(r["name"] == "HiddenMaster.esm" and r["state"] == "UNRESOLVABLE" for r in next(r for r in report["parents"] if r["name"] == "Consumer")["requirements"]))
+        at("hiddenmaster.esm" not in requirements._installed_master_index(self.ctx, [owner, consumer], 1000) and requirements._master_providers([owner,
+            consumer], "HiddenMaster.esm", 1000, self.ctx) == [] and (len(entries), [r["name"] for r in self.aim(entries, report)],
+            report["summary"]["blocked"]) == (2, ["Owner"],
+            1) and any(r["name"] == "HiddenMaster.esm" and r["state"] == "UNRESOLVABLE" for r in next(r for r in report["parents"]
+            if r["name"] == "Consumer")["requirements"]))
         catalogue = modops.load_json(modops.ROOT / 'config/modlist-catalog.json')["entries"]
         for name, (alias, repo) in {"Keyword Item Distributor 4.1.0 1.7.99+": (55728, "powerof3/Keyword-Item-Distributor"), "Frozen Electrocuted Combustion 6.1.3 1.7.99+": (3532, "powerof3/FEC"), "Pandora Behaviour Engine v5.0.0-beta": (133232, "Monitor221hz/Pandora-Behaviour-Engine-Plus"), "Faster HDT-SMP": (57339, "alandtse/hdtSMP64")}.items():
             with self.subTest(name=name):
@@ -832,4 +922,6 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         aliases = [(55728, "Keyword Item Distributor (KID)"), (3532, "Frozen Electrocuted Combustion"), (133232, "Pandora Behaviour Engine Plus"), (57339, "FSMP - Faster HDT-SMP")]
         rows, report = self.audit({888: self.info(888, deps=[self.node(m, lbl) for m, lbl in aliases])}, [self.entry(f"Existing {mid}", kind="local", modid=0, nexus_alias_modids=[mid]) for mid, _ in aliases] + [self.parent()])
         parent = next(r for r in report["parents"] if r["name"] == "Parent")
-        self.assertTrue((len(rows), report["summary"]["blocked"], report["summary"]["auto_added"], report["summary"]["warned"]) == (5, 0, 0, 0) and ([r["action"] for r in parent["requirements"]], {r["modid"] for r in parent["requirements"]}) == (["CATALOGUE_ALIAS"] * len(aliases), {m for m, _ in aliases}) and "requires" not in next(r for r in rows if r["name"] == "Parent"))
+        at((len(rows), report["summary"]["blocked"], report["summary"]["auto_added"], report["summary"]["warned"]) == (5, 0, 0,
+            0) and ([r["action"] for r in parent["requirements"]], {r["modid"] for r in parent["requirements"]}) == (["CATALOGUE_ALIAS"] * len(aliases),
+            {m for m, _ in aliases}) and "requires" not in next(r for r in rows if r["name"] == "Parent"))

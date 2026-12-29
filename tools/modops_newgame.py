@@ -55,8 +55,8 @@ def apply_defaults(ctx, spec, *, snapshot, restore, installed_names=()):
     if not _c0: return result
     digest = {rel: sha256_bytes(data) for rel, data in sitems(_c0)}
     receipt_path = target / RECEIPT
-    previous = read_json_or(receipt_path, {}, encoding="utf-8")
-    if is_dict(previous) and geq(previous, "files", digest) and all(isf(target / rel) for rel in digest): return result
+    if is_dict((previous := read_json_or(receipt_path, {}, encoding="utf-8"))) and geq(previous, "files", digest) and all(isf(target / rel) for rel
+            in digest): return result
     snap = snapshot(ctx, mods=[target.name])
     try:
         for rel, data in _c0.items():
@@ -67,10 +67,9 @@ def apply_defaults(ctx, spec, *, snapshot, restore, installed_names=()):
     except BaseException:
         restore(snap)
         raise
-    return dict(result, status="WRITTEN", snapshot=str(snap))
+    return mku(result, 'status snapshot', 'WRITTEN', str(snap))
 def resolve_saves_dir(ctx):
-    profile = ga(ctx, "profile_dir")
-    if profile is not None and isf(settings := Path(profile, "settings.ini")):
+    if (profile := ga(ctx, "profile_dir")) is not None and isf(settings := Path(profile, "settings.ini")):
         if amap(_QR104.match, rtext(settings, "utf-8-sig").splitlines()):
             return Path(profile, "saves")
     return ini_p(ctx, "Saves")
@@ -93,8 +92,8 @@ class KeySender:
         if hwnd: user32.SetForegroundWindow(hwnd)
         INPUT, KEYBDINPUT, _ = _input_types()
         for up in _QT105:
-            event = INPUT(type=1, ki=KEYBDINPUT(0, code & 0x7F, (0x0008 | (0x0001 if extended else 0) | (0x0002 if up else 0)), 0, 0))
-            _must_ng(user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(event)) == 1, "SendInput failed for " + key)
+            _must_ng(user32.SendInput(1, ctypes.byref((event := INPUT(type=1, ki=KEYBDINPUT(0, code & 0x7F, (0x0008 | (0x0001 if extended else 0)
+                    | (0x0002 if up else 0)), 0, 0)))), ctypes.sizeof(event)) == 1, "SendInput failed for " + key)
             time.sleep(0.06 if up else 0.08)
 def _exec_steps(steps, sender, pid, sleep, *, check_key=False, before_key=None, sent=None, on_hook=None):
     for step in steps:
@@ -103,8 +102,7 @@ def _exec_steps(steps, sender, pid, sleep, *, check_key=False, before_key=None, 
         if "key" in step:
             key = step["key"]
             _must_ng(not check_key or key in SCANCODES, "unknown key: " + str(key))
-            repeats = gi(step, "repeat", 1)
-            for idx in range(repeats):
+            for idx in range((repeats := gi(step, "repeat", 1))):
                 if before_key: before_key()
                 sender.send(pid, key)
                 if sent is not None: sent.append(key)
@@ -144,19 +142,26 @@ def owner_saves_untouched(before, after, slot=SAVE_SLOT):
 def new_cycle_saves(before, after, slot=SAVE_SLOT):
     mine = slot.lower() + "."
     return sorted(name for name in after if name not in before and nsw(name.lower(), mine))
-def cosave_status(saves_dir, slot=SAVE_SLOT):
+def cosave_status(saves_dir, slot=SAVE_SLOT, *, strict_binary=False):
     ess = Path(saves_dir, slot + ".ess")
     skse = Path(saves_dir, slot + ".skse")
     try:
         ess_size = fsz(ess) if isf(ess) else 0
         skse_size = fsz(skse) if isf(skse) else None
     except OSError: return {"status": "FAIL", "reason": "SAVE_UNREADABLE"}
-    return {"status": "FAIL", "reason": "ESS_MISSING_OR_EMPTY"} if not ess_size else ({"status": "FAIL", "reason": "COSAVE_MISSING" if skse_size is None else "COSAVE_ZERO_BYTES"}) if (skse_size is None or skse_size == 0) else (mk('status reason ess_bytes skse_bytes', "PASS", "COSAVE_OK", ess_size, skse_size))
+    if not ess_size: return {"status": "FAIL", "reason": "ESS_MISSING_OR_EMPTY"}
+    if skse_size is None or skse_size == 0: return {"status": "FAIL", "reason": "COSAVE_MISSING" if skse_size is None else "COSAVE_ZERO_BYTES"}
+    try: raw = skse.read_bytes()
+    except OSError: return {"status": "FAIL", "reason": "SAVE_UNREADABLE"}
+    if strict_binary or raw[:4] == b"ESKS" or ((skse_size >= 20 or raw[:4] == b"SKSE") and any(raw[4:])):
+        from modops_vfs_engine import SaveFormatError, parse_skse_cosave
+        try: parse_skse_cosave(raw)
+        except SaveFormatError as exc: return {"status": "FAIL", "reason": "COSAVE_CORRUPT", "detail": str(exc)}
+    return mk('status reason ess_bytes skse_bytes', "PASS", "COSAVE_OK", ess_size, skse_size)
 def cosave_log_gate(log_text):
     try: from modops_loggates import skse_cosave_problems
     except ImportError: return _unverified("SKSE_COSAVE_GATE_UNAVAILABLE", problems=[])
-    problems = lmap(str, skse_cosave_problems(log_text))
-    return {"status": "FAIL" if problems else "PASS", "reason": "COSAVE_LOG", "problems": problems}
+    return {"status": "FAIL" if (problems := lmap(str, skse_cosave_problems(log_text))) else "PASS", "reason": "COSAVE_LOG", "problems": problems}
 def runtime_formid(load_order, plugin, local, is_light=False):
     names = lmap(str, load_order)
     folded = cfl(names)
@@ -164,7 +169,7 @@ def runtime_formid(load_order, plugin, local, is_light=False):
     light = is_light if callable(is_light) else (lambda _name: bool(is_light))
     prefix = names[:folded.index(plugin.casefold())]
     if light(plugin): return "FE%03X%03X" % (sum(1 for n in prefix if light(n)), local & 0xFFF)
-    slot = sum(1 for n in prefix if not light(n))
+    slot = sum(not light(n) for n in prefix)
     _must_ng(slot <= 0xFD, "plugin index out of range")
     return "%02X%06X" % (slot, local & 0xFFFFFF)
 def resolve_ap_refs(plugin_path, load_order, *, is_light=False, plugin=AP_PLUGIN):
@@ -317,9 +322,8 @@ def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_s
                 autosave=prove_autosave(sender, pid, saves, sleep=sleep, slot=slot), cosave_log=cosave_log_gate(read_skse_log()),
             )
             shut(pid)
-            statuses = (second["status"], sub2(evidence, "reload_cosave", "status"), sub2(evidence, "autosave", "status"),
-                    sub2(evidence, "cosave_log", "status"))
-            evidence["status"] = "FAIL" if "FAIL" in statuses else ("UNVERIFIED" if "UNVERIFIED" in statuses else "PASS")
+            evidence["status"] = "FAIL" if "FAIL" in (statuses := (second["status"], sub2(evidence, "reload_cosave", "status"), sub2(evidence, "autosave",
+                    "status"), sub2(evidence, "cosave_log", "status"))) else ("UNVERIFIED" if "UNVERIFIED" in statuses else "PASS")
     except Exception as exc: _b0(status="FAIL", error=_err(exc))
     finally:
         from modops_worldqa import _try_or

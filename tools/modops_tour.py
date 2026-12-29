@@ -49,8 +49,8 @@ class Install:
                 elif "/" not in name and name.endswith(".bsa"): ap(self.archives, owner, path, size, mtime)
         borders = (gseq(gmap(read_json_or(pf(ctx, "modops-conflict-patch.json"), {}), "world"), "navmesh"))
         self.borders = {tuple(at) for row in borders for at in row["cells"]}  # shortcut: X6 names no world, so Skyrim's own is taken
-        implicit = __import__("modops").implicit_game_plugins(ctx)
-        for name in dict.fromkeys(n.casefold() for n in (*implicit, *active_plugins_list(ctx.profile_dir)) if cfin(n, self.plugins)):
+        for name in (dict.fromkeys((n.casefold() for n in (*__import__('modops').implicit_game_plugins(ctx),
+                *active_plugins_list(ctx.profile_dir)) if cfin(n, self.plugins)))):
             try: found = cells(sub2(self.plugins, name, 1))
             except (OSError, ValueError, IndexError, _serr): continue  # the plugin gates report it
             for row in found: push(self.index, row[:2], (name, *row[2:]))
@@ -69,11 +69,6 @@ class Install:
             with open(hit[2], "rb") as f: raw = v.bsa_member_data(f, hit[3], fsz(vp(hit, 2))) if hit[3] else f.read()
             return [(t["path"], veq(t, "slot", 0)) for t in v.texture_slots(raw)]
         except _E_OV: return []
-    def records(self, key):
-        for name, _world, pos, end in gt(self.index, key):
-            if (name, pos) not in self.sums:
-                with open(sub2(self.plugins, name, 1), "rb") as f: self.sums[name, pos] = (f.seek(abs(pos)), sha256_bytes(f.read(end - abs(pos))))[1]
-            yield name, self.sums[name, pos]
     def edid(self, name, pos):
         with open(sub2(self.plugins, name, 1), "rb") as f:
             size, flags = _upk("<II", (f.seek(pos + 4), f.read(8))[1])
@@ -85,15 +80,15 @@ class Install:
         home = _QT103
         for (plugin, fid), rows in self.index.items() if self.borders else ():
             if plugin == home[0] and veq(rows[0], 1, home) and vgt(rows[0], 2, 0) and (at := self.edid(plugin, sub2(rows, 0, 2))[1]) in self.borders:
-                _c0 = at[0]
-                _c1 = at[1]
-                yield mk('id zh en cell go out', 'border {} {}'.format(_c0, _c1), '路網接縫 {}, {}'.format(_c0, _c1), 'Road edge {}, {}'.format(_c0, _c1), '{}:{:06X}'.format(plugin, fid),
-                        'cow tamriel {} {}'.format(_c0, _c1), True)
+                c0 = at[0]
+                c1 = at[1]
+                yield mk('id zh en cell go out', 'border {} {}'.format(c0, c1), '路網接縫 {}, {}'.format(c0, c1),
+                         'Road edge {}, {}'.format(c0, c1), '{}:{:06X}'.format(plugin, fid), 'cow tamriel {} {}'.format(c0, c1), True)
         for (plugin, fid), rows in self.index.items():
             if not self.owner(plugin) or plugin in cfs(v.BASE_PLUGINS): continue
             for name, world, pos, end in rows:
-                if name == plugin and pos > 0 and (world is None or veq(world, 0, plugin)): best[plugin, world] = max(best.get((plugin, world), (0,)),
-                        (end - pos, fid, pos))
+                if name == plugin and pos > 0 and (world is None or veq(world, 0, plugin)):
+                    best[plugin, world] = max(best.get((plugin, world), (0,)), (end - pos, fid, pos))
         for (plugin, world), (size, fid, pos) in sk(best.items(), lambda b: -sub2(b, 1, 0)):
             edid, at = self.edid(plugin, pos)
             if world: edid = next((self.edid(plugin, -p)[0] for n, _, p, _ in gt(self.index, world) if n == plugin and p < 0), "")
@@ -102,15 +97,19 @@ class Install:
                 '{}:{:06x}'.format(plugin, fid), f"{self.owner(plugin)}：{edid}", f"{self.owner(plugin)}: {edid}", '{}:{:06X}'.format(plugin, fid),
                 'cow {} {} {}'.format(edid, at[0], at[1]) if world else f"coc {edid}", bool(world), False,
             )
-def fingerprint(stop, row,
-        install): return sha256_json([2, pick_g(stop, _QT4073), [[n, (install.file(n) or _QT4072)[1]] for n in gt(row,
-                "files")], list(install.records(_key(stop["cell"])))])
+def fingerprint(stop, row, install):
+    recs = []
+    for name, _world, pos, end in gt(install.index, _key(stop["cell"])):
+        if (name, pos) not in install.sums:
+            with open(sub2(install.plugins, name, 1), "rb") as f:
+                install.sums[name, pos] = (f.seek(abs(pos)), sha256_bytes(f.read(end - abs(pos))))[1]
+        ap(recs, name, install.sums[name, pos])
+    return sha256_json([2, pick_g(stop, _QT4073), [[n, (install.file(n) or _QT4072)[1]] for n in gt(row, "files")], recs])
 def plan(receipt, install):
-    kinds = [[*CFG["places"], *install.added()], CFG["states"], CFG["menus"]]
-    every = [dict(s, kind=k) for k, stops in zip(KINDS, kinds) for s in stops if cfin(s["cell"].rsplit(":", 1)[0], install.plugins)]
+    every = [dict(s, kind=k) for k, stops in zip(KINDS, [[*CFG['places'], *install.added()], CFG['states'], CFG['menus']])
+             for s in stops if cfin(s['cell'].rsplit(':', 1)[0], install.plugins)]
     receipt["stops"] = {s["id"]: sub2(receipt, "stops", s["id"]) for s in every if vin(s, "id", receipt["stops"])}
-    def fresh(s): return (r := vget(receipt, "stops", s["id"])) and vnin(r, "status", OPEN) and veq(r, "print", fingerprint(s, r, install))
-    todo = [s for s in every if not fresh(s)]
+    todo = [s for s in every if not ((r := vget(receipt, "stops", s["id"])) and vnin(r, "status", OPEN) and veq(r, "print", fingerprint(s, r, install)))]
     fixed = sum(vne(s, "kind", "place") for s in todo)
     places = by_veq(todo, "kind", "place")[:max(0, LIMITS["stops"] - fixed)]
     receipt["left"] = len(todo) - fixed - len(places)
@@ -128,66 +127,60 @@ def run_stage(tour, *, native, sender, view, wait, sample, alive, crash_probe, s
     rows = tour["rows"]
     def owner_is_back(): return stability._last_input_tick() not in (first_tick, ga(sender, "_last_injected_tick"))
     def ask(command):  # a refused command proves nothing that follows it
-        if gnis(reply := native.request(command), "ok"): raise RuntimeError("REFUSED " + command)
+        ban(gnis((reply := native.request(command)), 'ok'), 'REFUSED ' + command, RuntimeError)
         return reply
-    def do(line):
-        verb, _, rest = line.partition(" ")
-        if verb == "wait": return wait(float(rest))
-        sender.key(rest) if verb == "key" else ask(verb[1:] if veq(verb, 0, "!") else "tour " + line)
-        return wait(0.3)
-    def here():  # ids without the load-order part, so a stop needs no load order
-        got = sample()
-        return dict(got,
-                cell=dict(got["cell"], formId=f"{_low(i16(sub2(got, 'cell', 'formId'))):08X}", worldspaceFormId="00000000")) if got.get("cell") else got
-    def go(stop):
-        spec = mk('command editor_id form_id kind worldspace_form_id exact',
-            stop["go"], stop["id"], _low(_key(stop["cell"])[1]), "exterior" if stop.get("out") else "interior", 0, True,
-        )
-        def send(_before): return ask("tour " + stop["go"]) and {"status": "SENT"}
-        return visits.run_visit(spec, send=send, sample=here, tick=wait, alive=alive, crash_probe=crash_probe, clock=clock, sleep_s=0.5, arrival_timeout=60.0, stable_s=2.0)
-    def look(stop, shoot):
-        kind = stop["kind"]
-        label = "tour-" + _QR107.sub("_", stop["id"])
-        frames = []
-        seen = []
-        ask("camera_first" if kind == "place" else "camera_third")
-        sky = f"fw {sub2(CFG, 'weathers', stop['weather'])}" if stop.get("weather") else "releaseweatheroverride"
-        if amap(do, (sky, f"set gamehour to {stop['hour']}", "!perf_reset", "!perf_start", *(gt(stop, "do") if shoot else ()),
-            "wait 2")): return
-        for n in range(1 if not shoot else 2 if kind == "menu" else 3):
-            if n and kind != "menu": ask("camera_first" if kind == "state" and n == 2 else f"tour player.setangle z {n * 120}")
-            if n and wait(0.7): return
-            if shoot: frames.append(view(f"{label}-{n}"))
-            if shoot and not n and kind == "place": again = view(label + "-same")  # the same view twice: surfaces that flicker differ
-            seen.append(ask("survey"))
-        perf = cq.native_perf(ask("perf_stop")) or {}
-        last = seen[-1]
-        surveys = [gmap(r, "survey") for r in seen]
-        s = surveys[-1]
-        if kind == "menu": ask("menus_close")
-        if veq(stop, "id", "m-race"): native.request("equipment_restore")  # undo race-menu edits before endurance laps & final restore
-        images = [f["image"] for f in frames if f.get("image")]
-        want = gmap(stop, "want")
-        reached = want in (gseq(last, "open_menus")) if is_text(want) else all(geq({**last, **s}, k, x) for k, x in want.items())
-        why = "STATE_NOT_REACHED" if not reached else "NO_FRAME" if any(ng(f, "path") for f in frames) else ""
-        facts = pick_g(s, _QT108)
-        tour.setdefault("settings", s.get("settings"))
-        upd_k(facts, 'fps p1 vram_mb purple luma flicker', perf.get("median_fps"), perf.get("p1_low_fps"), vram(),
-                max((g0(i, "purple_share") for i in images), default=0), max((plki(images, "mean_luma")),
-                        default=None), wq.grid_luminance_difference(images[0],
-                                again["image"]) if shoot and kind == "place" and images and again.get("image") else None)
-        return mk('status why facts frames objects suspects',
-            "UNREACHED" if why else "SEEN", why, facts, [f["path"] for f in frames if f.get("path")],
-            sorted({tuple(r) for x in surveys for r in gseq(x, "seen")}), [r for x in surveys for r in gseq(x, "suspects")][:8],
-        )
     def visit(stop, shoot=True):
         try:
             ask("menus_close")  # of a stop that broke off
-            arrived, stopped = go(stop)
+            spec = mk('command editor_id form_id kind worldspace_form_id exact',
+                stop["go"], stop["id"], _low(_key(stop["cell"])[1]), "exterior" if stop.get("out") else "interior", 0, True,
+            )
+            arrived, stopped = visits.run_visit(
+                spec, send=lambda _b: ask("tour " + stop["go"]) and {"status": "SENT"},
+                sample=lambda: (dict(got, cell=mku(got['cell'], 'formId worldspaceFormId', f"{_low(i16(sub2(got, 'cell', 'formId'))):08X}",
+                                                   '00000000')) if (got := sample()).get("cell") else got),
+                tick=wait, alive=alive, crash_probe=crash_probe, clock=clock, sleep_s=0.5, arrival_timeout=60.0, stable_s=2.0,
+            )
             if stopped or vin(arrived, "reason", _QT109): return
-            return {"status": "UNREACHED",
-                "why": arrived["reason"]} if vne(arrived, "status", "PASS") and vne(arrived, "reason", "ALREADY_AT_TARGET") else (row := look(stop,
-                shoot)) and dict(row, arrival_s=arrived["arrival_s"])
+            if vne(arrived, "status", "PASS") and vne(arrived, "reason", "ALREADY_AT_TARGET"):
+                return {"status": "UNREACHED", "why": arrived["reason"]}
+            kind = stop["kind"]
+            label = "tour-" + _QR107.sub("_", stop["id"])
+            frames = []
+            seen = []
+            ask("camera_first" if kind == "place" else "camera_third")
+            for line in (f"fw {sub2(CFG, 'weathers', stop['weather'])}" if stop.get('weather') else 'releaseweatheroverride',
+                         f"set gamehour to {stop['hour']}", '!perf_reset', '!perf_start', *(gt(stop, 'do') if shoot else ()), 'wait 2'):
+                verb, _, rest = line.partition(" ")
+                if (wait(float(rest)) if verb == "wait"
+                        else ((sender.key(rest) if verb == "key" else ask(verb[1:] if veq(verb, 0, "!") else "tour " + line)), wait(0.3))[1]):
+                    return
+            for n in range(1 if not shoot else 2 if kind == "menu" else 3):
+                if n and kind != "menu": ask("camera_first" if kind == "state" and n == 2 else f"tour player.setangle z {n * 120}")
+                if n and wait(0.7): return
+                if shoot: frames.append(view(f"{label}-{n}"))
+                if shoot and not n and kind == "place": again = view(label + "-same")
+                seen.append(ask("survey"))
+            perf = cq.native_perf(ask("perf_stop")) or {}
+            last = seen[-1]
+            surveys = [gmap(r, "survey") for r in seen]
+            s = surveys[-1]
+            if kind == "menu": ask("menus_close")
+            if veq(stop, "id", "m-race"): native.request("equipment_restore")
+            images = [f["image"] for f in frames if f.get("image")]
+            want = gmap(stop, "want")
+            why = ('STATE_NOT_REACHED' if not (want in gseq(last, 'open_menus') if is_text(want) else all(geq({**last, **s}, k, x) for k, x in want.items()))
+                   else 'NO_FRAME' if any(ng(f, 'path') for f in frames) else '')
+            facts = pick_g(s, _QT108)
+            tour.setdefault("settings", s.get("settings"))
+            upd_k(facts, 'fps p1 vram_mb purple luma flicker', perf.get("median_fps"), perf.get("p1_low_fps"), vram(),
+                  max((g0(i, "purple_share") for i in images), default=0), max((plki(images, "mean_luma")), default=None),
+                  wq.grid_luminance_difference(images[0], again["image"]) if shoot and kind == "place" and images and again.get("image") else None)
+            return mk('status why facts frames objects suspects arrival_s',
+                "UNREACHED" if why else "SEEN", why, facts, [f["path"] for f in frames if f.get("path")],
+                sorted({tuple(r) for x in surveys for r in gseq(x, "seen")}),
+                [r for x in surveys for r in gseq(x, "suspects")][:8], arrived["arrival_s"],
+            )
         except Exception as exc:  # a refused key or a lost reply spoils one stop, never the tour
             return None if crash_probe() or not alive() else {"status": "UNREACHED", "why": f"{ename(exc)}:{exc}"[:100]}
     def end(why):
@@ -208,7 +201,7 @@ def run_stage(tour, *, native, sender, view, wait, sample, alive, crash_probe, s
         for stop in places:
             if owner_is_back(): return end("OWNER_BACK")
             tour["at"] = stop["id"]
-            if (row := visit(dict(stop, weather=None, hour=12), shoot=False)) is None: return True
+            if (row := visit(mku(stop, 'weather hour', None, 12), shoot=False)) is None: return True
             lap[stop["id"]] = gmap(row, "facts")
     end("DONE")
 def endurance(laps):
@@ -227,9 +220,9 @@ def endurance(laps):
 def judge(row, stop, look, lang="zh"):
     choices = {"clean": "No clear defect",
             **{k: ((d.get(f"see_{lang}") or d["see"])) for k, d in DEFECTS.items() if "see" in d and gin(d, "of", (None, stop["kind"], stop.get("id")))}}
-    tpl = stop.get("ask") or vget(CFG, "questions", f"{stop['kind']}_{lang}") or sub2(CFG, "questions", stop["kind"])
-    question = tpl.format((stop.get(lang) or stop["zh"]), sex="woman" if vget(row, "facts", "female") else "man") + sub2(CFG, "questions", "words")
-    if not (asked := [look(p, question, choices, "clean") for p in row["frames"]]): return dict(row, status="UNREACHED", why="NO_FRAME")
+    question = (stop.get('ask') or vget(CFG, 'questions', f"{stop['kind']}_{lang}") or sub2(CFG, 'questions', stop['kind'])).format(stop.get(lang)
+            or stop['zh'], sex='woman' if vget(row, 'facts', 'female') else 'man') + sub2(CFG, 'questions', 'words')
+    if not (asked := [look(p, question, choices, "clean") for p in row["frames"]]): return mku(row, 'status why', 'UNREACHED', 'NO_FRAME')
     if any(gs_s(a, "reason").startswith("VISION_NO_VERIFIED_BACKEND") for a in asked): return dict(row,
             status="SEEN" if (n := g0(row, "unjudged") + 1) < 3 else "DOUBT", why="NO_JUDGE", unjudged=n)
     facts = row["facts"]
@@ -265,8 +258,9 @@ def _homes(ctx, tool):
     if "mod" not in at and veq(at, "file", rules.MARKS):
         p = pf(ctx, at["file"])
         return [(p, read_json_dict(p), at["field"])] if isf(p) or isd(ctx.profile_dir) else []
-    roots = [mp(ctx, m) for m in enabled_mods(ctx.profile_dir) if rules._owned(m, [at["mod"]])] if "mod" in at else [pf(ctx)]
-    return [(r / at["file"], data, at["field"]) for r in roots if (data := read_json_or(r / at["file"], {}))]
+    return [(r / at['file'], data,
+            at['field']) for r in ([mp(ctx, m) for m in enabled_mods(ctx.profile_dir) if rules._owned(m,
+            [at['mod']])] if 'mod' in at else [pf(ctx)]) if (data := read_json_or(r / at['file'], {}))]
 def stale(ctx, tool):
     for path, data, field in (homes := _homes(ctx, tool)): write_json(path, {**data, field: None})
     return bool(homes)
@@ -287,7 +281,7 @@ def finish(ctx, receipt, stops, install, look, *, pre=None):
             tools = {t for d in gt(row, "defects") if (t := sub2(DEFECTS, d, "tool")) and vnin(stop, "id", gt(receipt["tried"], t))}
             if again := [t for t in sorted(tools) if t in receipt["redo"] or stale(ctx, t)]: row["status"] = "REPAIRING"
             for t in again: receipt["redo"], receipt["tried"][t] = sorted({*receipt["redo"], t}), [*gt(receipt["tried"], t), stop["id"]]
-            row.update(print=fingerprint(stop, row, install), mods={d: attribute(row, d, install, stop) for d in gt(row, "defects")})
+            upd_k(row, 'print mods', fingerprint(stop, row, install), {d: attribute(row, d, install, stop) for d in gt(row, 'defects')})
             if veq(row, "status", "CLEAN"):
                 for p in row.pop("frames"): unlink_ok(Path(p))
                 row.pop("crashes", None)
@@ -301,8 +295,8 @@ def state(ctx):
     return ("tour_not_viewed", n) if n else ("tour_done" if receipt.get("state_hash") else "tour_none", seen)
 def settings(ctx, got):
     text = jn((profile_text(p) for n in _QT113 if isf(p := pf(ctx, n))))
-    want = lambda name, fixed: (fixed if fixed is not None else nx(map(float, re.findall(rf"(?mi)^{name.split(':')[0]}\s*=\s*([\d.]+)", text)[-1:])))
-    return [[name, want(name, fixed), (got or {}).get(name)] for name, fixed in vit(CFG, "settings")]
+    return [[name, nn(fixed, nx(map(float, re.findall(f"(?mi)^{name.split(':')[0]}\\s*=\\s*([\\d.]+)", text)[-1:]))),
+            (got or {}).get(name)] for name, fixed in vit(CFG, 'settings')]
 def _lang(ctx): return "en" if getattr(ctx, "lang", "zh") == "en" else "zh"
 def _where(sid, row, lang): return row.get(lang) or row.get("zh", sid)
 def report(receipt, lang="zh"):
@@ -318,11 +312,11 @@ def report(receipt, lang="zh"):
         where = _where(sid, row, lang)
         if "error_notice" in (gseq(row, "doubts")): out.append(vfmt(say, "notice", where, words))
         for name in gseq(row, "defects"):
-            mods = say["join"].join(gseq(gmap(row, "mods"), name)) or say["who"]
             d = DEFECTS[name]
             out.append(vfmt(say, "defect", where, d[lang], words if name in _QT114 else "") + (say["once"] if veq(row, "status", "AGAIN")
                 else vfmt(say, "redo", sub2(_rul_RULES, d["tool"], "label")) if veq(row, "status",
-                        "REPAIRING") and d["tool"] else vfmt(say, "advice", vfmt(d, "fix_en" if lang == "en" else "fix", mods))))
+                        "REPAIRING") and d["tool"] else vfmt(say, "advice", vfmt(d, "fix_en" if lang == "en" else "fix",
+                                (say["join"].join(gseq(gmap(row, "mods"), name)) or say["who"])))))
     end = gmap(receipt, "endurance")
     return out + ([vfmt(say, "long", say["join"].join(say[b] for b in end["bad"]) or say["steady"])] if gin(end, "status", _QT115) else [])
 def blockers(ctx):
@@ -384,7 +378,7 @@ def run(ctx, *, probe=None, look=None, install=None):
             finish(ctx, receipt, stops, install, look, pre=bg_futs)
         finally:
             if bg_pool is not None: bg_pool.shutdown(wait=True)
-    receipt.update(state_hash=modops_ready.state_hash(ctx), report=(lines := report(receipt, _lang(ctx))))
+    upd_k(receipt, 'state_hash report', modops_ready.state_hash(ctx), (lines := report(receipt, _lang(ctx))))
     _save(ctx, receipt)
     path = pf(ctx, "modops-report.txt")  # what the window opens: Settings -> Report
     old = re.split("|".join(w["head"].split("{", 1)[0] for w in vvals(CFG, "words")), rtext_s(path))[0].rstrip() if isf(path) else ""

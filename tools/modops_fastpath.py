@@ -2,17 +2,11 @@ import modops_rules
 from modops_shared import use_shared
 use_shared(globals(), 'fastpath_c')
 from modops_vfs_engine import watched
+from modops_win32 import mft_change_time_ns
 from modops_rules import changed as _rul_changed
+_FP_SKIP_RUNTIME = ("modops-repair-ledger.json", "modops-deferred-vision.jsonl")
 # a change here makes the game QA due again, never an install step
 def digest(path): return hash_file(path)
-def _safe_file(path, dirs=None):
-    if nisf(p := Path(path)) or p.is_symlink(): return False
-    if dirs is None: return nany(map(is_link, p.parents))
-    for q in p.parents:
-        if (ok := dirs.get(q)) is not None: return ok
-        if is_link(q): return dirs.setdefault(q, False)
-    for q in p.parents: dirs.setdefault(q, True)
-    return True
 def _watch_configs():
     base = REPO_ROOT / "config"
     return {f"watch/config/{relp(p, base)}": p for g in CONFIG_GLOBS for p in base.glob(g)}
@@ -20,7 +14,8 @@ def _diff_choices(was, now):
     return sorted(k for k, v in (now or {}).items() if None not in (v, og(was, k)) and v != was[k])
 def install_digests(ctx):
     groups = {}
-    for name, value in sorted((n, v) for n, v in modops_rules.inputs(ctx, "install").items() if nfm(LISTS, n)):
+    for name, value in sorted((n, v) for n, v in modops_rules.inputs(ctx, "install").items()
+                              if nfm(LISTS, n) and not n.endswith(_FP_SKIP_RUNTIME)):
         push(groups, "install/" + "/".join(sp_s(name)[:3]), [name, value])
     out = {**{k: modops_rules.digest(v) for k, v in groups.items()},
            "install/enabled mods": modops_rules.digest(enabled_mods(ctx.profile_dir)),
@@ -34,12 +29,12 @@ def install_digests(ctx):
                 for e in it:
                     if isf_ns(e) and cf_end(e.name, ".cgid"):
                         st = stat_ns(e)
-                        cgid_rows.append('{}:{}:{}'.format(ncf(e), st.st_size, st.st_mtime_ns))
+                        cgid_rows.append('{}:{}:{}:{}'.format(ncf(e), st.st_size, st.st_mtime_ns, mft_change_time_ns(e.path)))
             if cgid_rows:
                 cgid_rows.sort()
                 out["install/grass cache"] = sha256_bytes((hash_file(rec_p) + "\n" + jn(cgid_rows)).encode())
         if "install/grass cache" not in out and (rows := sorted(
-            '{}:{}:{}'.format(r, (st := stat_ns(e)).st_size, st.st_mtime_ns)
+            '{}:{}:{}:{}'.format(r, (st := stat_ns(e)).st_size, st.st_mtime_ns, mft_change_time_ns(e.path))
             for r, e in scan_tree(gdir) if r.endswith(".cgid")
         )):
             out["install/grass cache"] = sha256_bytes(jn(rows).encode())
@@ -50,8 +45,8 @@ def manifest(ctx, entries):
         metadata, files = watched(ctx, entries)
         files.update(_watch_configs())
         if (cat := ga(ctx, "catalogue")) and isf(cat): files["catalogue"] = Path(cat)
-        safe_dirs = {}
-        if nall((_safe_file(p, safe_dirs) for p in files.values())): raise OSError("watched file is missing or linked")
+        ban(any(nisf(q := Path(p)) or q.is_symlink() or any(map(is_link, q.parents)) for p in files.values()),
+            'watched file is missing or linked', OSError)
         items = [(n, p) for n, p in files.items() if nfm(LISTS, n)]
         read = dict(zip((n for n, _ in items), hash_files_many((p for _, p in items), fn=digest)))
         inst = install_digests(ctx)
@@ -62,8 +57,7 @@ def manifest(ctx, entries):
     )
 def _receipt(ctx): return pf(ctx, RECEIPT)
 def proof(ctx):
-    d = read_json_or(_receipt(ctx))
-    return (d if is_dict(d) and geq(d, "schema", SCHEMA) and gis(d, "prelaunch_complete")
+    return (d if is_dict((d := read_json_or(_receipt(ctx)))) and geq(d, "schema", SCHEMA) and gis(d, "prelaunch_complete")
             and is_dict(m := d.get("manifest")) and m.get("files") else {})
 def current(ctx, entries, *, requires_install):
     ctx._fastpath_install = ctx._fastpath_meta = None
@@ -74,9 +68,9 @@ def current(ctx, entries, *, requires_install):
         if new := _diff_choices(before.get("choices"), now.get("choices")):
             return bool(print("[tool] fast path RAN (changed: " + jc(new) + ")"))
         import modops_vfs_engine as _ov
-        why = ("install" if any(requires_install(ctx, e) for e in entries) else "overwrite" if _ov.pending(ctx, entries)
-               else "tour repair" if isf(pf(ctx, "modops-tour.json")) and __import__("modops_tour").repairs_pending(ctx) else "")
-        if not why: ctx._fastpath_install, ctx._fastpath_meta = now["files"], (now["metadata"], gmap(now, "choices"))
+        if (not (why := ('install' if any((requires_install(ctx, e) for e in entries)) else 'overwrite' if _ov.pending(ctx,
+                entries) else 'tour repair' if isf(pf(ctx, 'modops-tour.json')) and __import__('modops_tour').repairs_pending(ctx) else ''))):
+            ctx._fastpath_install, ctx._fastpath_meta = now["files"], (now["metadata"], gmap(now, "choices"))
         return not why or bool(pfm('[tool] fast path RAN ({} pending)', why))
     except _E_OVKTA as exc:
         return bool(pfm('[tool] fast path RAN ({}: {})', ename(exc), exc))
@@ -107,10 +101,9 @@ def untested(ctx, *, install_files=None):
         return ("metadata changed: " + jc(b)) if (b := [k for k in now_m if k in was_m and vne(was_m, k, now_m[k])]) else ""
     except _E_OVTA as exc: return "install unreadable: " + ename(exc)
 def stored_pipeline_started(ctx):
-    val = proof(ctx).get("pipeline_started")
-    return float(val) if is_num(val) and nis(val, bool) else None
+    return float(val) if is_num((val := proof(ctx).get("pipeline_started"))) and nis(val, bool) else None
 def seal(ctx, entries, *, tested=False, pipeline_started=None):
-    st = (pipeline_started if pipeline_started is not None else stored_pipeline_started(ctx))
+    st = (nn(pipeline_started, stored_pipeline_started(ctx)))
     data = {"schema": SCHEMA, "prelaunch_complete": True, "tested": tested, "manifest": manifest(ctx, entries),
             **({} if st is None else {"pipeline_started": float(st)})}
     atomic_replace_bytes(_receipt(ctx), json.dumps(data, separators=_QT100, sort_keys=True).encode(), suffix=".new")

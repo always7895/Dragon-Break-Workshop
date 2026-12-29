@@ -3,6 +3,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 from fixture import modops, put, zip_file, po, rbytes, rtxt, md, ae, af, at
+import json
+_jl = json.loads
 
 class ArchiveSafetySmoke(unittest.TestCase):
     def setUp(self):
@@ -43,8 +45,11 @@ class ArchiveSafetySmoke(unittest.TestCase):
         for name in ("../x", "/x", "\\\\server\\share", "C:foo", "x:stream", "CON.txt", "dir/LPT1.ini",
                      "COM¹.txt", "dir/name.", "dir/name ", "dir//name", "dir/./name", "a/\x01b", "dir/a?b"):
             self.assertRaises(modops.ModopsError, modops.safe_target, self.out, name)
-        for names in (["good.txt", "../escape"], ["good.txt", "NUL.txt"], ["good.txt", "file:stream"], ["good.txt", "file."],
-                      ["good.txt", "a/../b"], ["one", "one/two"], ["One", "one/two"], ["x/a", "x/A"], ["same", "same"], ["Foo/a", "foo/", "Foo"], ["a", "A/"]):
+        for names in _jl(
+            '[["good.txt","../escape"],["good.txt","NUL.txt"],["good.txt","file:stream"],["good.txt","file."],["g'
+            'ood.txt","a/../b"],["one","one/two"],["One","one/two"],["x/a","x/A"],["same","same"],["Foo/a","foo/"'
+            ',"Foo"],["a","A/"]]'
+        ):
             self.make_zip(names)
             self.assertRaises(modops.ModopsError, modops.extract, self.archive, self.out)
             af(self.out.exists())
@@ -63,7 +68,7 @@ class ArchiveSafetySmoke(unittest.TestCase):
                 z.writestr(info, b"../escape")
             self.assertRaises(modops.ModopsError, modops.extract, self.archive, self.out)
             af(self.out.exists())
-        self.make_zip(["Meshes/", "Meshes/x.nif", "meshes/y.nif", "meshes/", "Textures/a/b.dds", "textures/A/c.dds"])
+        self.make_zip(_jl('["Meshes/","Meshes/x.nif","meshes/y.nif","meshes/","Textures/a/b.dds","textures/A/c.dds"]'))
         modops.extract(self.archive, self.out)
         ae((["Meshes", "Textures"], ["x.nif", "y.nif"], {"b.dds", "c.dds"}),
                          (sorted(p.name for p in self.out.iterdir()), sorted(p.name for p in (self.out / "Meshes").iterdir()), {p.name for p in (self.out / "Textures/a").iterdir()}))
@@ -156,7 +161,10 @@ class ArchiveSafetySmoke(unittest.TestCase):
         self.assertRaises(modops.ModopsError, modops.assemble_fomod, asrc, self.root / "bad2", {}, {"name": "test"})
         self.assertRaises(modops.ModopsError, modops.install_sources, ET.fromstring('<files><file source="unconditional.txt" destination="good"/><file source="Option/a" destination="NUL.txt"/></files>'), asrc, self.out)
         af((self.root / "bad2").exists() or self.out.exists())
-        for s, d in (("unconditional.txt", "../bad"), ("C:foo", "ok"), ("../file", "ok"), ("unconditional.txt", "C:/bad"), ("unconditional.txt", "a/../../bad")):
+        for s, d in _jl(
+            '[["unconditional.txt","../bad"],["C:foo","ok"],["../file","ok"],["unconditional.txt","C:/bad"],["unc'
+            'onditional.txt","a/../../bad"]]'
+        ):
             node = ET.Element("files")
             ET.SubElement(node, "file", source=s, destination=d)
             self.assertRaises(modops.ModopsError, modops.install_sources, node, asrc, self.root / "inst3")
@@ -168,11 +176,14 @@ class ArchiveSafetySmoke(unittest.TestCase):
         modops.install_sources(ET.fromstring('<files><folder source="\\" destination=""/></files>'), wsrc, self.root / "whole")
         ae(("esp", "esp", "root", "", "a/.."), (rtxt(self.root / "winst/Chests.esp"), rtxt(self.root / "winst/Sub/Chests.esp"),
                           rtxt(self.root / "whole/root.txt"), modops._fomod_path(""), modops._fomod_path("a\\..\\")))
-        for nm in ("Plugin.esp", "Slash.esp", "Backslash.esp", "a.dds", "b.dds", "Renamed.dds"):
+        for nm in _jl('["Plugin.esp","Slash.esp","Backslash.esp","a.dds","b.dds","Renamed.dds"]'):
             put(wsrc / "Opt" / nm, nm.encode("ascii"))
         put(wsrc / "Opt/mesh_dir/model.nif", b"mesh")
         nodes = ET.Element("files")
-        for nm, dst in (("Plugin.esp", ""), ("Slash.esp", "/"), ("Backslash.esp", "\\"), ("a.dds", "textures/sub/"), ("b.dds", "textures\\sub\\"), ("Renamed.dds", "textures/new-name.dds")):
+        for nm, dst in _jl(
+            '[["Plugin.esp",""],["Slash.esp","/"],["Backslash.esp","\\\\"],["a.dds","textures/sub/"],["b.dds","text'
+            'ures\\\\sub\\\\"],["Renamed.dds","textures/new-name.dds"]]'
+        ):
             ET.SubElement(nodes, "file", source="Opt/" + nm, destination=dst)
         ET.SubElement(nodes, "folder", source="Opt/mesh_dir", destination="meshes/custom/")
         modops.install_sources(nodes, wsrc, self.out)
@@ -226,7 +237,10 @@ class ArchiveSafetySmoke(unittest.TestCase):
         ae([("Data/meshes/1Silver", True), ("Data/meshes/1Silver/a.nif", False), ("Data/Hidden", True), ("Data/Unix", True), ("Data/Mode", True),
             ("Data/file.txt", False)], entries)
         modops._preflight_paths(self.root / "out", entries)
-        for attr, is_dir in {"RD dr-xr-xr-x": True, "RDI": True, "DAP": True, "Ds": True, "DAs": True, "D 0x00000010": True, "As": False, "HSAI": False, "A -rw-rw-rw-": False, "d": False, "8D": True, "-rw-r--r--": False}.items():
+        for attr, is_dir in _jl(
+            '{"RD dr-xr-xr-x":true,"RDI":true,"DAP":true,"Ds":true,"DAs":true,"D 0x00000010":true,"As":false,"HSA'
+            'I":false,"A -rw-rw-rw-":false,"d":false,"8D":true,"-rw-r--r--":false}'
+        ).items():
             ae([("item", is_dir)], modops._seven_zip_members(self.seven_listing(f"Path = item\nAttributes = {attr}\n\n")))
         ae([("SKSE", True), ("SKSE/Plugins/x.dll", False)],
                          modops._seven_zip_members(self.seven_listing("Path = .\nFolder = +\n\nPath = .\\SKSE\nFolder = +\n\nPath = .\\SKSE\\Plugins\\x.dll\nFolder = -\n\n")))
@@ -239,10 +253,13 @@ class ArchiveSafetySmoke(unittest.TestCase):
         bw = self.seven_listing("Path = good.txt\nFolder = -\n\n", warning=True, trailer="Warnings: 1\n")
         for bad_l in (*[self.seven_listing("Path = good.txt\nFolder = -\n\n", warning=True, trailer="Warnings: 1\n\n" + s)
                         for s in ("Path = ../escape\nFolder = -\n", "Path = good.txt\nSymbolic Link = ../escape\n", "Size = 1\n", "unparsed payload\n", "Warnings: 2\n")],
-                      *[self.seven_listing(m) for m in ("Path = item\nFolder = -\nAttributes = D\n\n", "Path = item\nFolder = +\nAttributes = A\n\n",
-                        "Path = good\nFolder = -\n\nunparsed payload\n", "Path = good\nPath = ../escape\nFolder = -\n", "Folder = -\nPath = good\n",
-                        "Path = ../escape\nFolder = -\n", "Path = linked\nSymbolic Link = ../escape\n", "Path = linked\nHard Link = good\n",
-                        "Path = linked\nAttributes = A lrwxrwxrwx\n", "Path = encrypted\nEncrypted = +\n", "Path = streamed\nAlternate Stream = +\n")],
+                      *[self.seven_listing(m) for m in _jl(
+                          '["Path = item\\nFolder = -\\nAttributes = D\\n\\n","Path = item\\nFolder = +\\nAttributes = A\\n\\n","Path ='
+                          ' good\\nFolder = -\\n\\nunparsed payload\\n","Path = good\\nPath = ../escape\\nFolder = -\\n","Folder = -\\n'
+                          'Path = good\\n","Path = ../escape\\nFolder = -\\n","Path = linked\\nSymbolic Link = ../escape\\n","Path ='
+                          ' linked\\nHard Link = good\\n","Path = linked\\nAttributes = A lrwxrwxrwx\\n","Path = encrypted\\nEncrypt'
+                          'ed = +\\n","Path = streamed\\nAlternate Stream = +\\n"]'
+                      )],
                       bw.replace("Cannot open the file as [7z] archive", "There are data after the end of archive"),
                       bw.replace("Type = zip", "Type = zip\nTail Size = 20"), bw.replace("Type = zip", "Type = zip\nType = 7z"), bw.replace("Type = zip", "Type = zip\nWARNINGS:\nHeaders Error")):
             self.assertRaises(modops.ModopsError, modops._seven_zip_members, bad_l)

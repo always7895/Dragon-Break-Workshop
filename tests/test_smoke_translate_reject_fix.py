@@ -8,6 +8,7 @@ from unittest import mock
 import fixture  # noqa: F401  a quiet PC
 import modops_translate as tr
 import modops_model_translate as mt
+_jl = json.loads
 class KeptSourceValidationSmoke(unittest.TestCase):
     def test_cipher_fonts_short_codes_prose_and_corpus_rules(self):
         for face in ("MageScriptFont", "DwemerFont", "DaedricFont", "FalmerFont", "DragonFont"):
@@ -21,21 +22,24 @@ class KeptSourceValidationSmoke(unittest.TestCase):
             not (tr.keep_source_text("<font face='$HandwrittenFont'>A lengthy message</font>"))
             and not (tr.keep_source_text("<font face='$DwemerFont'>A</font> Honest prose"))
         )
-        for code in ("BFCO", "ARMR", "CBBE 3BA", "MH-101", "I", "K", "V", "VI", "VII", "VIII", "A", "ChJSh\t", "OohQ\t", "NOTUSED", "PDGAXP", "PLAYSTATION"):
+        for code in _jl('["BFCO","ARMR","CBBE 3BA","MH-101","I","K","V","VI","VII","VIII","A","ChJSh\\t","OohQ\\t","NOTUSED","PDGAXP","PLAYSTATION"]'):
             with self.subTest(code=code):
                 at(tr.keep_source_text(code) and mt.check_answer({"en": code, "terms": []}, code) is None and tr.batch_problems(code, code) is None)
-        for src in ("Junk It", "SKY UI", "Iron Sword", "Press the button", "The Jarl returned", "Temp", "Back", "Exit", "Open", "Save", "xxx", "basdfggggg", "MASTeleport"):
+        for src in _jl(
+            '["Junk It","SKY UI","Iron Sword","Press the button","The Jarl returned","Temp","Back","Exit","Open",'
+            '"Save","xxx","basdfggggg","MASTeleport"]'
+        ):
             with self.subTest(source=src):
                 af(tr.keep_source_text(src))
                 ae("value is not Traditional Chinese", mt.check_answer({"en": src, "terms": []}, src))
         official = frozenset(("back", "exit", "menu", "help", "wait", "next", "quit", "left", "right", "reset", "skill", "enter", "shift", "goto", "upto", "ba"))
         for corpus in ((), official):
-            for src in ("BACK", "EXIT", "MENU", "HELP", "WAIT", "NEXT", "QUIT", "LEFT", "RIGHT", "RESET", "SKILL", "ENTER", "SHIFT", "GoTo", "UpTo"):
+            for src in _jl('["BACK","EXIT","MENU","HELP","WAIT","NEXT","QUIT","LEFT","RIGHT","RESET","SKILL","ENTER","SHIFT","GoTo","UpTo"]'):
                 with self.subTest(source=src, corpus=bool(corpus)):
                     af(tr.keep_source_text(src, english_words=corpus))
                     ae(('value is not Traditional Chinese', 'value is not Traditional Chinese'),
                         (tr.batch_problems(src, src, english_words=corpus), mt.check_answer({'en': src, 'terms': []}, src, lowercase_words=corpus)))
-            for code in ("NPC", "HP", "HUD", "DLC", "BFCO", "MH-101", "VI", "XBOX", "ARMR", "FEC", "CBBE 3BA", "ChJSh\t"):
+            for code in _jl('["NPC","HP","HUD","DLC","BFCO","MH-101","VI","XBOX","ARMR","FEC","CBBE 3BA","ChJSh\\t"]'):
                 with self.subTest(code=code, corpus=bool(corpus)):
                     at(tr.keep_source_text(code, english_words=corpus) and tr.batch_problems(code, code, english_words=corpus) is None)
         at(tr.keep_source_text("PSST") and not tr.keep_source_text("PSST", english_words=frozenset(("psst",))))

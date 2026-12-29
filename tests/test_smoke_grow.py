@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest import mock
 from fixture import FakeMO2, modops, pn, po, put, rbytes, rtxt, wjson, md, ae, at
 from modops_sort import CATEGORIES, entry_category
+_jl = json.loads
 
 class PageStructure(HTMLParser):
     def __init__(self, html):
@@ -52,7 +53,10 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
     def test_pluginless_rejections_boundaries_and_policy(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            _, adds, _, _ = self.plan([self.candidate("Light Alternative", plugins=["Long.esp"], light=False, variants=[{"name": "Full ESP", "fileid": 456}, {"name": "SPID release", "fileid": 999, "light": True, "plugins": []}])])
+            _, adds, _, _ = self.plan([self.candidate("Light Alternative", plugins=["Long.esp"], light=False, variants=[{"name": "Full ESP", "fileid": 456},
+                _jl(
+                '{"name":"SPID release","fileid":999,"light":true,"plugins":[]}'
+            )])])
         at("pluginless variant chosen" in out.getvalue() and (adds[0]["fileid"], adds[0]["plugins"], adds[0]["pluginless_variant_chosen"]) == (999, [], True))
         existing = self.entry("Existing", kind="nexus", modid=123, fileid=456, plugins=["Seen.esp"])
         for cand in (self.candidate("EXISTING", modid=5, fileid=6), self.candidate("New"), self.candidate("New", modid=5, fileid=6, plugins=["seen.ESP"])):
@@ -61,7 +65,7 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
             with self.assertRaisesRegex(modops.ModopsError, "missing"): self.plan([row])
         with self.assertRaisesRegex(modops.ModopsError, "full 245/244"): self.plan([self.candidate(plugins=[f"P{i}.esp" for i in range(240)], light=None)])
         with self.assertRaisesRegex(modops.ModopsError, "light 3801/3800"): self.plan([self.candidate(plugins=[f"L{i}.esl" for i in range(3801)], light=True)])
-        for total in (199, 200, 201, 232, 244, 245):
+        for total in _jl('[199,200,201,232,244,245]'):
             row = self.candidate(plugins=[f"P{i}.esp" for i in range(total - len(modops.BASE_MASTERS))])
             if total == 245:
                 with self.assertRaisesRegex(modops.ModopsError, "full 245/244"): self.plan([row])
@@ -70,18 +74,18 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
             out_b = io.StringIO()
             with contextlib.redirect_stdout(out_b): modops.print_plugin_budget("grow", budget)
             at((budget["full"], "WARNING" in out_b.getvalue()) == (total, total >= 200) and "PROVISIONAL: P0.esp" in out_b.getvalue())
-        cat = {"entries": [], "scale": {"plugin_budget": {"soft_full": 7, "hard_full": 12, "reserve_full": 2, "light": 2}}}
+        cat = _jl('{"entries":[],"scale":{"plugin_budget":{"soft_full":7,"hard_full":12,"reserve_full":2,"light":2}}}')
         _, _, _, b2 = modops.grow_plan(cat, {"entries": [self.candidate(plugins=[f"P{i}.esp" for i in range(5)])]})
         out2 = io.StringIO()
         with contextlib.redirect_stdout(out2): modops.print_plugin_budget("grow", b2, modops.plugin_budget_policy(cat))
         for tok in ("full 10/10", "soft full 7, hard full 12, reserve 2", "WARNING"): self.assertIn(tok, out2.getvalue())
         with self.assertRaisesRegex(modops.ModopsError, "full 11/10"): modops.grow_plan(cat, {"entries": [self.candidate(plugins=[f"P{i}.esp" for i in range(6)])]})
         with self.assertRaisesRegex(modops.ModopsError, "light 3/2"): modops.grow_plan(cat, {"entries": [self.candidate(plugins=[f"L{i}.esl" for i in range(3)], light=True)]})
-        for invalid in ({"hard_full": 255}, {"reserve_full": -1}, {"light": True}, {"soft_full": 245}, {"hard_full": 5, "reserve_full": 6}):
+        for invalid in _jl('[{"hard_full":255},{"reserve_full":-1},{"light":true},{"soft_full":245},{"hard_full":5,"reserve_full":6}]'):
             with self.assertRaisesRegex(modops.ModopsError, "scale.plugin_budget"): modops.grow_plan({"entries": [], "scale": {"plugin_budget": invalid}}, {"entries": [self.candidate(requires=["Missing"])]})
         cat_p = self.base / "budget-catalog.json"
         batch_p = self.base / "budget-batch.json"
-        wjson(cat_p, {"entries": [], "scale": {"plugin_budget": {"soft_full": 210, "hard_full": 250, "reserve_full": 10, "light": 1000}}})
+        wjson(cat_p, _jl('{"entries":[],"scale":{"plugin_budget":{"soft_full":210,"hard_full":250,"reserve_full":10,"light":1000}}}'))
         wjson(batch_p, {"entries": [self.candidate(plugins=[f"P{i}.esp" for i in range(232 - len(modops.BASE_MASTERS))])]})
         before = rbytes(cat_p)
         out3 = io.StringIO()
@@ -97,7 +101,11 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
                 self.candidate("Untranslated", modid=18, fileid=19, category=CATEGORIES[4], cht=902)]
         res, adds, untran, _ = self.plan(rows, [base, other])
         ordered = [e["name"] for e in res["entries"]]
-        for a, b in (("Old Texture", "Old Framework"), ("Texture", "Old Texture"), ("Texture", "Old Framework"), ("Addon", "Old Texture"), ("UI - Traditional Chinese", "UI"), ("Patch", "Addon"), ("Patch", "Old Framework"), ("Patch", "Texture")):
+        for a, b in _jl(
+            '[["Old Texture","Old Framework"],["Texture","Old Texture"],["Texture","Old Framework"],["Addon","Old'
+            ' Texture"],["UI - Traditional Chinese","UI"],["Patch","Addon"],["Patch","Old Framework"],["Patch","T'
+            'exture"]]'
+        ):
             self.assertLess(ordered.index(a), ordered.index(b))
         ae((["Old Texture"], [("Untranslated", 902)], 6, ordered), (next(e for e in res["entries"] if e["name"] == "Addon")["dependencies"], untran,
             len(adds), modops.sort_mods(res["entries"])))

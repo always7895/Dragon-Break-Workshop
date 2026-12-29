@@ -12,12 +12,16 @@ from unittest import mock
 import fixture  # noqa: F401  a quiet PC
 import modops_models as models  # noqa: E402
 import modops_vision as vision  # noqa: E402
+import json
+_jl = json.loads
 
 CHOICES = {"a": "A", "b": "B"}
-LISTING = {"jobs": {"vision": [{"backend": "claude-cli"},
-                               {"backend": "agy", "model": "gemini-3.8-flash-medium"}, {"backend": "none"}]},
-           "backends": [{"name": "agy", "status": "AVAILABLE"}, {"name": "claude-cli", "status": "AVAILABLE"}]}
-GOOD = {"ok": True, "answer": {"choice": "a", "confidence": .95, "reason": "ok"}}
+LISTING = _jl(
+    '{"jobs":{"vision":[{"backend":"claude-cli"},{"backend":"agy","model":"gemini-3.8-flash-medium"},{"ba'
+    'ckend":"none"}]},"backends":[{"name":"agy","status":"AVAILABLE"},{"name":"claude-cli","status":"AVAI'
+    'LABLE"}]}'
+)
+GOOD = _jl('{"ok":true,"answer":{"choice":"a","confidence":0.95,"reason":"ok"}}')
 QUOTA = {"ok": False, "status": "QUOTA_EXHAUSTED", "error": "QUOTA_EXHAUSTED"}
 
 class VisionRouteTests(unittest.TestCase):
@@ -33,11 +37,14 @@ class VisionRouteTests(unittest.TestCase):
         return vision.judge(self.img, "q", CHOICES, "a", listing=listing, invoke=invoke, **kw)
 
     def test_an_answer_out_of_form_is_asked_for_once_more(self):
-        good = {"ok": True, "answer": {"choice": "a", "confidence": 0.95, "reason": "ok"}}
+        good = _jl('{"ok":true,"answer":{"choice":"a","confidence":0.95,"reason":"ok"}}')
         bad = {"ok": True, "answer": {"choice": "maybe"}}
         for answers, status, asked in (([bad, good], "PASS", 2), ([bad, bad, good], "UNVERIFIED", 2)):
             calls = []
-            res = vision.judge(self.img, "q", CHOICES, "a", listing={"backends": [{"name": "claude-cli", "status": "AVAILABLE"}], "jobs": {"vision": [{"backend": "claude-cli"}]}}, invoke=lambda *a: calls.append(a) or answers[len(calls) - 1])
+            res = vision.judge(self.img, "q", CHOICES, "a", listing=_jl(
+                '{"backends":[{"name":"claude-cli","status":"AVAILABLE"}],"jobs":{"vision":[{"backend":"claude-cli"}]'
+                '}}'
+            ), invoke=lambda *a: calls.append(a) or answers[len(calls) - 1])
             ae((status, asked), (res["status"], len(calls)), res)
     def test_routing_order_and_quota_fallback(self):
         calls = []
@@ -81,8 +88,10 @@ class VisionRouteTests(unittest.TestCase):
         got2 = probe(clock_val=[0.0])
         self.assertAlmostEqual(35, got2["claude-cli"], delta=0.01)
         self.assertAlmostEqual(15, got2["agy"], delta=0.01)
-        got3 = probe(listing={"jobs": {"vision": [{"backend": "claude-cli"}, {"backend": "agy"}, {"backend": "none"}]},
-                              "backends": [{"name": "claude-cli", "status": "AVAILABLE"}, {"name": "agy", "status": "UNAVAILABLE"}]})
+        got3 = probe(listing=_jl(
+            '{"jobs":{"vision":[{"backend":"claude-cli"},{"backend":"agy"},{"backend":"none"}]},"backends":[{"nam'
+            'e":"claude-cli","status":"AVAILABLE"},{"name":"agy","status":"UNAVAILABLE"}]}'
+        ))
         self.assertAlmostEqual(vision.MODEL_TIMEOUT, got3["claude-cli"], delta=0.5)
 
     @unittest.skipUnless(os.name == "nt", "CREATE_NO_WINDOW is Windows only")
@@ -104,7 +113,7 @@ class VisionRouteTests(unittest.TestCase):
         ae("22s", seen["argv"][seen["argv"].index("--print-timeout") + 1])
         seen_m = []
         self.judge(lambda b, m, *a: seen_m.append(m) or GOOD,
-                   listing={"jobs": {"vision": [{"backend": "agy"}]}, "backends": [{"name": "agy", "status": "AVAILABLE"}]})
+                   listing=_jl('{"jobs":{"vision":[{"backend":"agy"}]},"backends":[{"name":"agy","status":"AVAILABLE"}]}'))
         ae(["gemini-4-hydrogen-medium"], seen_m)
         held = [vision._AGY_SEMAPHORE.acquire() for _ in range(6)]
         self.addCleanup(lambda: [vision._AGY_SEMAPHORE.release() for _ in held])

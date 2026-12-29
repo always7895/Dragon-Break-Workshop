@@ -20,7 +20,50 @@
   "FLST": "EDID LNAM",
   "ENCH": "EDID OBND FULL ENIT EFID EFIT CTDA CIS1 CIS2",
   "MISC": "EDID VMAD OBND FULL MODL MODT MODS ICON MICO DEST DSTD DMDL DMDT DMDS DSTF YNAM ZNAM KSIZ KWDA DATA",
-  "RACE": "EDID FULL DESC SPCT SPLO WNAM BOD2 KSIZ KWDA DATA MNAM ANAM MODT FNAM MTNM VTCK DNAM HCLF PNAM UNAM ATKD ATKE NAM1 INDX MODL GNAM NAM3 NAM4 NAM5 ONAM LNAM NAME VNAM QNAM UNES TINL PHWT NAM0 HEAD MPAI MPAV AHCM AHCF TINI TINT TINP TIND TINC TINV TIRS NAM8 NAM7 RPRM RPRF FTSM FTSF DFTM DFTF PHTN WKMV RNMV SWMV FLMV SNMV MTYP SPED RNAM"
+  "RACE": "EDID FULL DESC SPCT SPLO WNAM BOD2 KSIZ KWDA DATA MNAM ANAM MODT FNAM MTNM VTCK DNAM HCLF PNAM UNAM ATKD ATKE NAM1 INDX MODL GNAM NAM3 NAM4 NAM5 ONAM LNAM NAME VNAM QNAM UNES TINL PHWT NAM0 HEAD MPAI MPAV AHCM AHCF TINI TINT TINP TIND TINC TINV TIRS NAM8 NAM7 RPRM RPRF FTSM FTSF DFTM DFTF PHTN WKMV RNMV SWMV FLMV SNMV MTYP SPED RNAM",
+  "ADDN": "EDID OBND MODL MODT DATA SNAM DNAM",
+  "APPA": "EDID OBND FULL MODL MODT DATA QUAL DESC",
+  "ARTO": "EDID OBND MODL MODT DNAM",
+  "AVIF": "EDID FULL DESC ANAM CNAM AVSK PNAM FNAM XNAM YNAM HNAM VNAM SNAM INAM",
+  "BPTD": "EDID MODL MODT BPTN BPNN BPNT BPNI BPND NAM1 NAM4 NAM5",
+  "CAMS": "EDID MODL MODT DATA MNAM",
+  "CLMT": "EDID WLST FNAM GNAM MODL MODT TNAM",
+  "DOOR": "EDID VMAD OBND FULL MODL MODT MODS SNAM ANAM BNAM FNAM",
+  "ECZN": "EDID DATA",
+  "EFSH": "EDID DATA ICON ICO2 NAM7 NAM8 NAM9",
+  "EXPL": "EDID OBND FULL MODL MODT EITM MNAM DATA",
+  "FLOR": "EDID VMAD OBND FULL MODL MODT MODS PNAM RNAM FNAM PFIG SNAM PFPC",
+  "FURN": "EDID VMAD OBND FULL MODL MODT MODS KSIZ KWDA PNAM FNAM KNAM MNAM WBDT NAM1 ENAM NAM0 FNMK FNPR XMRK",
+  "GRAS": "EDID OBND MODL MODT DATA",
+  "HAZD": "EDID OBND FULL MODL MODT MNAM DATA",
+  "IDLE": "EDID CTDA CIS1 CIS2 DNAM ENAM ANAM DATA",
+  "IMAD": "EDID DNAM BNAM VNAM TNAM NAM3 RNAM SNAM UNAM NAM1 NAM2 WNAM XNAM YNAM NAM4",
+  "IMGS": "EDID ENAM HNAM CNAM TNAM DNAM",
+  "IPCT": "EDID MODL MODT DATA DODT DNAM ENAM SNAM NAM1 NAM2",
+  "IPDS": "EDID PNAM",
+  "KEYM": "EDID VMAD OBND FULL MODL MODT MODS ICON MICO YNAM ZNAM KSIZ KWDA DATA",
+  "MATO": "EDID MODL MODT DNAM DATA",
+  "MATT": "EDID PNAM MNAM CNAM BNAM FNAM HNAM",
+  "MSTT": "EDID OBND MODL MODT MODS DATA SNAM",
+  "MUSC": "EDID FNAM PNAM WNAM TNAM",
+  "PACK": "EDID VMAD PKDT PSDT CTDA CIS1 CIS2 PKCU ANAM CNAM PLDT PTDA IDLF IDLC IDLT IDLA QNAM",
+  "PERK": "EDID VMAD FULL DESC ICON CTDA CIS1 CIS2 DATA NNAM PRKE PRKC EPFT EPFD EPF2 EPF3 PRKF",
+  "PROJ": "EDID OBND FULL MODL MODT DATA NAM1 NAM2 VNAM",
+  "REGN": "EDID RCLR WNAM RPLI RPLD RDAT RDWT RDMP RDGS RDMO RDSA",
+  "REVB": "EDID DATA",
+  "SHOU": "EDID FULL MDOB DESC SNAM",
+  "SNCT": "EDID FULL FNAM PNAM VNAM UNAM",
+  "SOUN": "EDID OBND FNAM SDSC",
+  "SPGD": "EDID DATA ICON",
+  "TREE": "EDID OBND MODL MODT PFIG SNAM PFPC FULL CNAM",
+  "VTYP": "EDID DNAM",
+  "WOOP": "EDID FULL TNAM",
+  "WTHR": "EDID DNAM CNAM ANAM BNAM MNAM NNAM LNAM DATA NAM0 FNAM DALC SNAM TNAM IMSP JNAM RNAM QNAM PNAM",
+  "REFR": "EDID VMAD NAME XOWN XRNK XGLB XESP DATA XSCL",
+  "WRLD": "EDID RNAM MHDT FULL WCTR LTMP XEZN XLCN WNAM PNAM CNAM NAM2 NAM3 NAM4 DNAM ICON MODL MODT MNAM ONAM NAMA",
+  "STAT": "EDID OBND MODL MODT MODS DNAM MNAM WNAM",
+  "FACT": "EDID FULL XNAM DATA JAIL WAIT STOL PLCN CRGR JOUT CRVA RNAM MNAM FNAM VENC VENV PLVD CITC CTDA CIS1 CIS2",
+  "MESG": "EDID DESC FULL INAM QNAM DNAM TNAM ITXT CTDA CIS1 CIS2"
  },
  "one_sided": {
   "ACTI": "MODL MODT MODS|SNAM|VNAM|FNAM|KNAM",
@@ -39,7 +82,29 @@
   "FLST": "LNAM",
   "ENCH": "ENIT|EFID EFIT CTDA CIS1 CIS2",
   "MISC": "MODL MODT MODS|YNAM|ZNAM|DATA",
-  "RACE": "WNAM|VTCK|DNAM|HCLF|GNAM|ONAM|LNAM|NAM8|RNAM"
+  "RACE": "WNAM|VTCK|DNAM|HCLF|GNAM|ONAM|LNAM|NAM8|RNAM",
+  "REFR": "XOWN XRNK",
+  "WRLD": "CNAM|NAM2|NAM3|NAM4|XEZN|XLCN|MNAM|DNAM",
+  "DOOR": "MODL MODT MODS|SNAM|ANAM|BNAM|FNAM",
+  "FURN": "MODL MODT MODS|KNAM|MNAM",
+  "KEYM": "MODL MODT MODS|YNAM|ZNAM|DATA",
+  "FLOR": "MODL MODT MODS|PFIG|SNAM|PFPC",
+  "TREE": "MODL MODT|PFIG|SNAM|PFPC|CNAM",
+  "GRAS": "MODL MODT|DATA",
+  "SHOU": "MDOB|SNAM",
+  "ECZN": "DATA",
+  "MUSC": "FNAM|PNAM|WNAM|TNAM",
+  "SNCT": "FNAM|PNAM|VNAM|UNAM",
+  "SOUN": "SDSC",
+  "WTHR": "DATA|NAM0|FNAM|DALC|SNAM|TNAM|IMSP",
+  "CLMT": "WLST|TNAM",
+  "PROJ": "MODL MODT|DATA",
+  "EXPL": "MODL MODT|EITM|MNAM|DATA",
+  "HAZD": "MODL MODT|MNAM|DATA",
+  "MSTT": "MODL MODT MODS|DATA|SNAM",
+  "STAT": "MODL MODT MODS|DNAM",
+  "FACT": "DATA|JAIL|WAIT|STOL|PLCN|CRGR|JOUT",
+  "MESG": "INAM|QNAM|DNAM|TNAM"
  },
  "ctda": {
   "rn": [
@@ -2176,6 +2241,718 @@
     4
    ],
    "BNAM": "raw"
+  },
+  "ADDN": {
+   "EDID": "raw",
+   "OBND": [
+    "raw",
+    12
+   ],
+   "MODL": "raw",
+   "MODT": "raw",
+   "DATA": [
+    "raw",
+    4
+   ],
+   "SNAM": "fid",
+   "DNAM": [
+    "raw",
+    4
+   ]
+  },
+  "APPA": {
+   "EDID": "raw",
+   "OBND": [
+    "raw",
+    12
+   ],
+   "FULL": "lstr",
+   "MODL": "raw",
+   "MODT": "raw",
+   "DATA": [
+    "raw",
+    8
+   ],
+   "QUAL": [
+    "raw",
+    4
+   ],
+   "DESC": "lstr"
+  },
+  "ARTO": {
+   "EDID": "raw",
+   "OBND": [
+    "raw",
+    12
+   ],
+   "MODL": "raw",
+   "MODT": "raw",
+   "DNAM": [
+    "raw",
+    4
+   ]
+  },
+  "AVIF": {
+   "EDID": "raw",
+   "FULL": "lstr",
+   "DESC": "lstr",
+   "ANAM": "raw",
+   "CNAM": [
+    "raw",
+    4
+   ],
+   "AVSK": "raw",
+   "PNAM": "fid",
+   "FNAM": [
+    "raw",
+    4
+   ],
+   "XNAM": [
+    "raw",
+    4
+   ],
+   "YNAM": [
+    "raw",
+    4
+   ],
+   "HNAM": [
+    "raw",
+    4
+   ],
+   "VNAM": [
+    "raw",
+    4
+   ],
+   "SNAM": "fid",
+   "INAM": [
+    "raw",
+    4
+   ]
+  },
+  "BPTD": {
+   "EDID": "raw",
+   "MODL": "raw",
+   "MODT": "raw",
+   "BPTN": "lstr",
+   "BPNN": "raw",
+   "BPNT": "raw",
+   "BPNI": "raw",
+   "BPND": [
+    "fid",
+    84,
+    [
+     12,
+     16,
+     40,
+     44
+    ]
+   ],
+   "NAM1": "raw",
+   "NAM4": "raw",
+   "NAM5": "raw"
+  },
+  "CAMS": {
+   "EDID": "raw",
+   "MODL": "raw",
+   "MODT": "raw",
+   "DATA": "raw",
+   "MNAM": "fid"
+  },
+  "CLMT": {
+   "EDID": "raw",
+   "WLST": [
+    "arr",
+    12,
+    [
+     0,
+     8
+    ]
+   ],
+   "FNAM": "raw",
+   "GNAM": "raw",
+   "MODL": "raw",
+   "MODT": "raw",
+   "TNAM": [
+    "raw",
+    6
+   ]
+  },
+  "DOOR": {
+   "EDID": "raw",
+   "VMAD": "vmad",
+   "OBND": [
+    "raw",
+    12
+   ],
+   "FULL": "lstr",
+   "MODL": "raw",
+   "MODT": "raw",
+   "MODS": "alttex",
+   "SNAM": "fid",
+   "ANAM": "fid",
+   "BNAM": "fid",
+   "FNAM": [
+    "raw",
+    1
+   ]
+  },
+  "ECZN": {
+   "EDID": "raw",
+   "DATA": [
+    "fid",
+    12,
+    [
+     0,
+     4
+    ]
+   ]
+  },
+  "EFSH": {
+   "EDID": "raw",
+   "DATA": "raw",
+   "ICON": "raw",
+   "ICO2": "raw",
+   "NAM7": "raw",
+   "NAM8": "raw",
+   "NAM9": "raw"
+  },
+  "EXPL": {
+   "EDID": "raw",
+   "OBND": [
+    "raw",
+    12
+   ],
+   "FULL": "lstr",
+   "MODL": "raw",
+   "MODT": "raw",
+   "EITM": "fid",
+   "MNAM": "fid",
+   "DATA": [
+    "fid",
+    52,
+    [
+     0,
+     4,
+     8,
+     12,
+     16,
+     44
+    ]
+   ]
+  },
+  "FLOR": {
+   "EDID": "raw",
+   "VMAD": "vmad",
+   "OBND": [
+    "raw",
+    12
+   ],
+   "FULL": "lstr",
+   "MODL": "raw",
+   "MODT": "raw",
+   "MODS": "alttex",
+   "PNAM": [
+    "raw",
+    4
+   ],
+   "RNAM": "lstr",
+   "FNAM": [
+    "raw",
+    2
+   ],
+   "PFIG": "fid",
+   "SNAM": "fid",
+   "PFPC": [
+    "raw",
+    4
+   ]
+  },
+  "FURN": {
+   "EDID": "raw",
+   "VMAD": "vmad",
+   "OBND": [
+    "raw",
+    12
+   ],
+   "FULL": "lstr",
+   "MODL": "raw",
+   "MODT": "raw",
+   "MODS": "alttex",
+   "KSIZ": [
+    "raw",
+    4
+   ],
+   "KWDA": "arr",
+   "PNAM": [
+    "raw",
+    4
+   ],
+   "FNAM": [
+    "raw",
+    2
+   ],
+   "KNAM": "fid",
+   "MNAM": [
+    "raw",
+    4
+   ],
+   "WBDT": [
+    "raw",
+    2
+   ],
+   "NAM1": [
+    "raw",
+    4
+   ],
+   "ENAM": [
+    "raw",
+    4
+   ],
+   "NAM0": [
+    "raw",
+    4
+   ],
+   "FNMK": [
+    "raw",
+    4
+   ],
+   "FNPR": [
+    "raw",
+    4
+   ],
+   "XMRK": "raw"
+  },
+  "GRAS": {
+   "EDID": "raw",
+   "OBND": [
+    "raw",
+    12
+   ],
+   "MODL": "raw",
+   "MODT": "raw",
+   "DATA": [
+    "raw",
+    32
+   ]
+  },
+  "HAZD": {
+   "EDID": "raw",
+   "OBND": [
+    "raw",
+    12
+   ],
+   "FULL": "lstr",
+   "MODL": "raw",
+   "MODT": "raw",
+   "MNAM": "fid",
+   "DATA": [
+    "fid",
+    40,
+    [
+     24,
+     28,
+     32,
+     36
+    ]
+   ]
+  },
+  "IDLE": {
+   "EDID": "raw",
+   "CTDA": "ctda",
+   "CIS1": "raw",
+   "CIS2": "raw",
+   "DNAM": "raw",
+   "ENAM": "raw",
+   "ANAM": [
+    "arr",
+    4,
+    [
+     0
+    ]
+   ],
+   "DATA": "raw"
+  },
+  "IMAD": {
+   "EDID": "raw",
+   "DNAM": "raw",
+   "BNAM": "raw",
+   "VNAM": "raw",
+   "TNAM": "raw",
+   "NAM3": "raw",
+   "RNAM": "raw",
+   "SNAM": "raw",
+   "UNAM": "raw",
+   "NAM1": "raw",
+   "NAM2": "raw",
+   "WNAM": "raw",
+   "XNAM": "raw",
+   "YNAM": "raw",
+   "NAM4": "raw"
+  },
+  "IMGS": {
+   "EDID": "raw",
+   "ENAM": "raw",
+   "HNAM": "raw",
+   "CNAM": "raw",
+   "TNAM": "raw",
+   "DNAM": "raw"
+  },
+  "IPCT": {
+   "EDID": "raw",
+   "MODL": "raw",
+   "MODT": "raw",
+   "DATA": "raw",
+   "DODT": "raw",
+   "DNAM": "fid",
+   "ENAM": "fid",
+   "SNAM": "fid",
+   "NAM1": "fid",
+   "NAM2": "fid"
+  },
+  "IPDS": {
+   "EDID": "raw",
+   "PNAM": [
+    "fid",
+    8,
+    [
+     0,
+     4
+    ]
+   ]
+  },
+  "KEYM": {
+   "EDID": "raw",
+   "VMAD": "vmad",
+   "OBND": [
+    "raw",
+    12
+   ],
+   "FULL": "lstr",
+   "MODL": "raw",
+   "MODT": "raw",
+   "MODS": "alttex",
+   "ICON": "raw",
+   "MICO": "raw",
+   "YNAM": "fid",
+   "ZNAM": "fid",
+   "KSIZ": [
+    "raw",
+    4
+   ],
+   "KWDA": "arr",
+   "DATA": [
+    "raw",
+    8
+   ]
+  },
+  "MATO": {
+   "EDID": "raw",
+   "MODL": "raw",
+   "MODT": "raw",
+   "DNAM": "raw",
+   "DATA": "raw"
+  },
+  "MATT": {
+   "EDID": "raw",
+   "PNAM": "fid",
+   "MNAM": "raw",
+   "CNAM": [
+    "raw",
+    12
+   ],
+   "BNAM": [
+    "raw",
+    4
+   ],
+   "FNAM": [
+    "raw",
+    4
+   ],
+   "HNAM": "fid"
+  },
+  "MSTT": {
+   "EDID": "raw",
+   "OBND": [
+    "raw",
+    12
+   ],
+   "MODL": "raw",
+   "MODT": "raw",
+   "MODS": "alttex",
+   "DATA": [
+    "raw",
+    1
+   ],
+   "SNAM": "fid"
+  },
+  "MUSC": {
+   "EDID": "raw",
+   "FNAM": [
+    "raw",
+    4
+   ],
+   "PNAM": [
+    "raw",
+    4
+   ],
+   "WNAM": [
+    "raw",
+    4
+   ],
+   "TNAM": "arr"
+  },
+  "PACK": {
+   "EDID": "raw",
+   "VMAD": "vmad",
+   "PKDT": [
+    "raw",
+    12
+   ],
+   "PSDT": [
+    "raw",
+    12
+   ],
+   "CTDA": "ctda",
+   "CIS1": "raw",
+   "CIS2": "raw",
+   "PKCU": [
+    "fid",
+    12,
+    [
+     4
+    ]
+   ],
+   "ANAM": "raw",
+   "CNAM": "raw",
+   "PLDT": "raw",
+   "PTDA": "raw",
+   "IDLF": [
+    "raw",
+    1
+   ],
+   "IDLC": [
+    "raw",
+    1
+   ],
+   "IDLT": [
+    "raw",
+    4
+   ],
+   "IDLA": "arr",
+   "QNAM": "fid"
+  },
+  "PERK": {
+   "EDID": "raw",
+   "VMAD": "vmad",
+   "FULL": "lstr",
+   "DESC": "lstr",
+   "ICON": "raw",
+   "CTDA": "ctda",
+   "CIS1": "raw",
+   "CIS2": "raw",
+   "DATA": [
+    "raw",
+    5
+   ],
+   "NNAM": "fid",
+   "PRKE": [
+    "raw",
+    3
+   ],
+   "PRKC": [
+    "raw",
+    1
+   ],
+   "EPFT": [
+    "raw",
+    1
+   ],
+   "EPFD": "raw",
+   "EPF2": "lstr",
+   "EPF3": [
+    "raw",
+    4
+   ],
+   "PRKF": [
+    "raw",
+    0
+   ]
+  },
+  "PROJ": {
+   "EDID": "raw",
+   "OBND": [
+    "raw",
+    12
+   ],
+   "FULL": "lstr",
+   "MODL": "raw",
+   "MODT": "raw",
+   "DATA": [
+    "fid",
+    84,
+    [
+     24,
+     28,
+     32,
+     36,
+     40,
+     56,
+     68,
+     72
+    ]
+   ],
+   "NAM1": "raw",
+   "NAM2": "raw",
+   "VNAM": [
+    "raw",
+    4
+   ]
+  },
+  "REGN": {
+   "EDID": "raw",
+   "RCLR": [
+    "raw",
+    4
+   ],
+   "WNAM": "fid",
+   "RPLI": [
+    "raw",
+    4
+   ],
+   "RPLD": "raw",
+   "RDAT": [
+    "raw",
+    8
+   ],
+   "RDWT": [
+    "arr",
+    12,
+    [
+     0,
+     8
+    ]
+   ],
+   "RDMP": "lstr",
+   "RDGS": [
+    "arr",
+    8,
+    [
+     0
+    ]
+   ],
+   "RDMO": "fid",
+   "RDSA": [
+    "arr",
+    12,
+    [
+     0
+    ]
+   ]
+  },
+  "REVB": {
+   "EDID": "raw",
+   "DATA": "raw"
+  },
+  "SHOU": {
+   "EDID": "raw",
+   "FULL": "lstr",
+   "MDOB": "fid",
+   "DESC": "lstr",
+   "SNAM": [
+    "fid",
+    12,
+    [
+     0,
+     4
+    ]
+   ]
+  },
+  "SNCT": {
+   "EDID": "raw",
+   "FULL": "lstr",
+   "FNAM": [
+    "raw",
+    4
+   ],
+   "PNAM": "fid",
+   "VNAM": [
+    "raw",
+    4
+   ],
+   "UNAM": [
+    "raw",
+    4
+   ]
+  },
+  "SOUN": {
+   "EDID": "raw",
+   "OBND": [
+    "raw",
+    12
+   ],
+   "FNAM": "raw",
+   "SDSC": "fid"
+  },
+  "SPGD": {
+   "EDID": "raw",
+   "DATA": "raw",
+   "ICON": "raw"
+  },
+  "TREE": {
+   "EDID": "raw",
+   "OBND": [
+    "raw",
+    12
+   ],
+   "MODL": "raw",
+   "MODT": "raw",
+   "PFIG": "fid",
+   "SNAM": "fid",
+   "PFPC": [
+    "raw",
+    4
+   ],
+   "FULL": "lstr",
+   "CNAM": "raw"
+  },
+  "VTYP": {
+   "EDID": "raw",
+   "DNAM": [
+    "raw",
+    1
+   ]
+  },
+  "WOOP": {
+   "EDID": "raw",
+   "FULL": "lstr",
+   "TNAM": "lstr"
+  },
+  "WTHR": {
+   "EDID": "raw",
+   "DNAM": "raw",
+   "CNAM": "raw",
+   "ANAM": "raw",
+   "BNAM": "raw",
+   "MNAM": "raw",
+   "NNAM": "raw",
+   "LNAM": "raw",
+   "DATA": "raw",
+   "NAM0": "raw",
+   "FNAM": "raw",
+   "DALC": "raw",
+   "SNAM": [
+    "fid",
+    8,
+    [
+     0
+    ]
+   ],
+   "TNAM": "arr",
+   "IMSP": "arr",
+   "JNAM": "raw",
+   "RNAM": "raw",
+   "QNAM": "raw",
+   "PNAM": "raw"
   }
  },
  "l2_compact": {

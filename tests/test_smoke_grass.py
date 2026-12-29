@@ -4,6 +4,8 @@ from pathlib import Path
 from unittest import mock
 from fixture import CHILD_LIMIT, FakeMO2, modops, put, pm, pn, po, rbytes, rtxt, md, ae, at
 import modops_rules, modops_stability as stability
+import json
+_jl = json.loads
 FAKE_GENERATOR = 'import argparse, os, sys, time\nfrom pathlib import Path\np = argparse.ArgumentParser()\nfor n in (\'data\', \'plugins\', \'out\', \'world\', \'reject\', \'placement\', \'game-ini-dir\', \'seasons\'): p.add_argument(\'--\' + n, required=True)\np.add_argument(\'--write-empty-cells\', action=\'store_true\', required=True)\na = p.parse_args()\nif a.reject != \'cpu\' or a.placement != \'vanilla\': sys.exit(9)\nout = Path(a.out)\nif list(out.iterdir()): sys.exit(8)\nmf = Path(a.data) / \'fake-grass-mode.txt\'\nmode = mf.read_text() if mf.exists() else \'ok\'\nworlds = [(\'Tamriel\', \'0000003C\', [(0, 0), (-1, 2)]), (\'RiftenWorld\', \'00016BB4\', [(0, 0)])]\nif a.world != \'all\': worlds = [w for w in worlds if int(w[1], 16) in {int(x, 16) for x in a.world.split(\',\')}]\nelse: print(f\'{len(worlds)} worldspace(s) with LAND records\')\nif mode == \'missing_world\': worlds = worlds[:1]\ncount = 0\nfor world, fid, cells in worlds:\n    print(f\'world {world} ({fid}): {len(cells)} cell(s) -> {out}\')\n    seasons = [\'plain\', \'WIN\'] if a.seasons == \'on\' else [\'plain\']\n    if len(seasons) > 1: print(\'seasons: pass 1 of 1: plain, WIN\')\n    for x, y in cells:\n        for s in seasons:\n            if (mode == \'missing_cell\' and x == -1) or (mode == \'missing_season\' and s == \'WIN\' and x == -1): continue\n            (out / f\'{world}x{x:04}y{y:04}{"" if s == "plain" else "." + s}.cgid\').write_bytes(b\'\\0\' if mode == \'truncated\' else b\'\\0\' * 4 if mode == \'some_empty\' and x == -1 else b\'\\1\\0\\0\\0B\')\n            count += 1\nif mode == \'changed_input\': (Path(a.data) / \'meshes\' / \'terrain.nif\').write_bytes(b\'changed in generator\')\nif mode == \'timeout\': (Path(a.data) / \'fake-grass-child.pid\').write_text(str(os.getpid()), encoding=\'ascii\'), time.sleep(60)\nif mode == \'nonzero\': sys.exit(7)\nif mode != \'no_summary\': print(f\'{"all " + str(len(worlds)) + " worldspace(s): " if len(worlds) > 1 else ""}wrote {count} file(s), skipped {int(mode == "skipped")}, empty 0, failed {int(mode == "failed")}, blades=0 rejected=0 in 0.01s\')'
 _REAL_POPEN = subprocess.Popen
 class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
@@ -16,7 +18,11 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
         put(self.game / 'Data/Skyrim.esm', b'synthetic plugin input')
         (self.game / 'Data/meshes').mkdir()
         put(self.game / 'Data/meshes/terrain.nif', b'original mesh')
-        self.config = {'backend': 'fasterngio', 'version': '1.6', 'url': 'https://github.com/panthuncia/FasterNGIO/releases/download/1.6/FasterNGIO-Windows.zip', 'worlds': ['all'], 'reject': 'cpu', 'placement': 'vanilla', 'seasons': 'auto', 'empty_cells': 'write', 'output_mod': 'Grass Cache'}
+        self.config = _jl(
+            '{"backend":"fasterngio","version":"1.6","url":"https://github.com/panthuncia/FasterNGIO/releases/dow'
+            'nload/1.6/FasterNGIO-Windows.zip","worlds":["all"],"reject":"cpu","placement":"vanilla","seasons":"a'
+            'uto","empty_cells":"write","output_mod":"Grass Cache"}'
+        )
         put(self.ctx.tools / 'fasterngio/pinned/FasterNGIO.exe', FAKE_GENERATOR.encode('utf-8'))
         self.save_config()
         self.output, self.real_popen, self.commands = (self.mp('Grass Cache'), _REAL_POPEN, [])
@@ -110,7 +116,7 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
         prev = self.accepted_bytes()
         before = rbytes(self.pf('modlist.txt'))
         self.stale()
-        for mode in ('missing_cell', 'missing_world', 'no_summary', 'truncated', 'nonzero', 'failed', 'skipped', 'changed_input'):
+        for mode in _jl('["missing_cell","missing_world","no_summary","truncated","nonzero","failed","skipped","changed_input"]'):
             with self.subTest(mode=mode):
                 self.mode(mode)
                 with self.assertRaises(ValueError): self.generate()
@@ -360,7 +366,7 @@ class Mo2ErrorDialogGuard(unittest.TestCase):
         ae((((0, []), [(77, 5)]), (0, [])),
             ((self.close(verify=lambda pid, start: seen.append((pid, start)) or False, mo2_start=5), seen),
             self.close(verify=lambda pid, start: start == 5, mo2_start=6)))
-        for pid in (True, False, 0, -1, None, 77.0):
+        for pid in _jl('[true,false,0,-1,null,77.0]'):
             with self.subTest(pid=pid): ae((0, []), self.close(pid=pid, verify=lambda *a: self.fail('verified a bad pid')))
     def test_guard_polls_only_real_or_injected_processes(self):
         with po(stability, 'close_mo2_error_dialogs', se=AssertionError('fake proc touched OS windows')) as real:

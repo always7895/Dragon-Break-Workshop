@@ -21,14 +21,14 @@ def body(text):
     return PAGEBREAK.sub(" ", TAG.sub(" ", text))
 def has_hangul(text): return isinstance(text, str) and HANGUL.search(TAG.sub(" ", text)) is not None
 def has_cyrillic(text): return isinstance(text, str) and CYRILLIC.search(TAG.sub(" ", text)) is not None
-def script_class(text, simplified_only=frozenset()):
-    visible = TAG.sub(" ", text)
-    if HANGUL.search(visible): return "KR"
-    return "JA" if KANA.search(visible) else "RU" if CYRILLIC.search(visible) else "CHS" if any(ch in simplified_only for ch in visible) else None
-def leak_counts(strings, simplified_only=frozenset()):
+def script_class(text, simplified_only=frozenset(), jp_shinjitai=frozenset()):
+    if HANGUL.search((visible := TAG.sub(' ', text))): return "KR"
+    if KANA.search(visible) or (jp_shinjitai and any(ch in jp_shinjitai for ch in visible)): return "JA"
+    return "RU" if CYRILLIC.search(visible) else "CHS" if any(ch in simplified_only for ch in visible) else None
+def leak_counts(strings, simplified_only=frozenset(), jp_shinjitai=frozenset()):
     counts = dict.fromkeys(COUNT_KEYS.values(), 0)
     for s in strings:
-        if (kind := script_class(s, simplified_only)):
+        if (kind := script_class(s, simplified_only, jp_shinjitai)):
             k = "cyrillic_left" if kind == "RU" else COUNT_KEYS[kind]
             counts[k] = counts.get(k, 0) + 1
     return counts

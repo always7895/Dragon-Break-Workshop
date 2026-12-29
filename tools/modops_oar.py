@@ -3,6 +3,7 @@ So an unconditional submod silences every other mod's conditional submod below i
 from modops_shared import use_shared
 use_shared(globals())
 MOD_NAME = "ModOps - MCM Presets"
+OVERRIDES_MOD = "ModOps_OAR_Overrides"
 STATE = ".modops-animation-order.json"
 FALLBACK = 10  # below 10 the author wants every other mod to win
 _IN = _QR4001
@@ -69,9 +70,8 @@ def equal_priority_ties(rows, *, moved=None):
                     stk.extend(ov_c[cur] & gset - seen)
             if llt(comp, 2): continue
             oc = sk(comp, lambda idx: (-idx, sub2(rows, idx, "folder")))
-            sh = set().union(*(sub2(rows, a, "files") & sub2(rows, b, "files") for k, a in enumerate(oc)
-                               for b in oc[k + 1:] if vne(rows[a], "owner", sub2(rows, b, "owner"))))
-            if sh: ap(comps, p, oc, len(sh))
+            if (sh := set().union(*(sub2(rows, a, "files") & sub2(rows, b, "files") for k, a in enumerate(oc) for b in oc[k + 1:] if vne(rows[a], "owner",
+                    sub2(rows, b, "owner"))))): ap(comps, p, oc, len(sh))
     def _shift(start, d, allow_p=False):
         if sub2(rows, start, "player") and not allow_p: return False
         cand = list(prio)
@@ -91,19 +91,16 @@ def equal_priority_ties(rows, *, moved=None):
         prio[:] = cand
         return True
     for _ in range(n * n + 1):
-        pair = nx(((lo, hi) for hi in range(n - 1, -1, -1)
-                     for lo in srev((j for j in ov_c[hi] if j < hi and veq(prio, j, prio[hi])))))
-        if pair is None: break
+        if (pair := nx(((lo, hi) for hi in range(n - 1, -1, -1) for lo in srev((j for j in ov_c[hi] if j < hi and veq(prio, j, prio[hi])))))) is None: break
         lo, hi = pair
         if not (_shift(lo, -1) or _shift(hi, 1, sub2(rows, lo, "player") and sub2(rows, hi, "player")) or _shift(hi, 1, True) or _shift(lo, -1, True)): break
-    offsets = {sub2(rows, i, "folder"): prio[i] for i in range(n) if vne(prio, i, orig[i])}
     return [mk('priority owners folders shared_files offsets',
         p, uniq((sub2(rows, i, "owner") for i in oc)), [sub2(rows, i, "folder") for i in oc], ns, {sub2(rows, i,
                 "folder"): prio[i] for i in oc if vne(prio, i, orig[i])},
-    ) for p, oc, ns in comps], offsets
-def apply(ctx, trees=None, *, resolve_ties=False):
+    ) for p, oc, ns in comps], {sub2(rows, i, "folder"): prio[i] for i in range(n) if vne(prio, i, orig[i])}
+def apply(ctx, trees=None, *, resolve_ties=False, out_mod=None):
     rows = submods(__import__("modops_rules").scan(ctx) if trees is None else trees)
-    (moved, silent), folder = order(rows), mp(ctx, MOD_NAME)
+    (moved, silent), folder = order(rows), mp(ctx, out_mod or MOD_NAME)
     ties, tie_offsets = equal_priority_ties(rows, moved=moved)
     effective = {**moved, **tie_offsets} if resolve_ties else moved
     old = gd(read_json_or(folder / STATE, {}), "files")
@@ -112,8 +109,9 @@ def apply(ctx, trees=None, *, resolve_ties=False):
         at + "/user.json": jdump({**r["data"], "priority": effective[at]}, indent=1).encode()
         for r in rows if (at := r["folder"]) in effective
     }
-    result = mk('moved silenced ties changed',
-        sorted(effective), {f"{a} < {b}": n for (a, b), n in sitems(silent)}, ties, 0,
+    shadows = sorted((r['folder'] for r in rows if r['player'] and vin(r, 'folder', effective)))
+    result = mk('moved silenced ties changed overwrite_shadows',
+        sorted(effective), {f"{a} < {b}": n for (a, b), n in sitems(silent)}, ties, 0, shadows,
     )
     if gaf(ctx, "dry") or not files and not old: return result
     for rel in sorted({*old, *files}):

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest import mock
 from fixture import FakeMO2, modops, put, quiet, pn, po, rbytes, rjson, rtxt, md, ae, ain, at
 import modops_mcm
+_jl = json.loads
 DEFAULTS = "[General]\nbOn=0\nsCap=abc\n\n[Debug]\nbDraw=0\n"
 _w = lambda path, data: put(path, data, "\n")
 
@@ -28,7 +29,8 @@ class McmPresetSmoke(unittest.TestCase):
         rep = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets({"bOn": 1, "bMissing": 1}))
         text = rtxt(self.target)
         ae(("written", [{"key": "General.bMissing", "reason": "unknown key"}]), (rep["presets"]["Synth"]["file"], rep["presets"]["Synth"]["skipped_keys"]))
-        self.assertTrue("[General]" in text and "bOn=1" in text and "sCap" not in text and "bMissing" not in text and modops_mcm.SCHEMA in (self.folder / modops_mcm.RECEIPT).read_text("utf-8"))
+        at("[General]" in text and "bOn=1" in text and "sCap" not in text and "bMissing" not in text
+            and modops_mcm.SCHEMA in (self.folder / modops_mcm.RECEIPT).read_text("utf-8"))
         first = rbytes(self.target)
         rep2 = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets({"bOn": 1}))
         ae(("kept", "unchanged", first), (rep2["presets"]["Synth"]["file"], rep2["receipt"], rbytes(self.target)))
@@ -218,15 +220,14 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         _w(self.pf("Skyrim.ini"), "[General]\nuGridsToLoad=5\n")
         _w(self.mo2 / "mods" / "Engine" / "SKSE" / "Plugins" / "EngineFixes.toml", f"[Fixes]\nbAnimationLoadSignedCrash = {signed_crash}\n[Patches]\nbFormCaching = true\n[Debug]\nbDisableTBB = false\n[MemoryManager]\nbOverrideMemoryManager = true\n")
         _w(self.mp('Display/SKSE/Plugins/SSEDisplayTweaks.ini'), f"[HAVOK]\nDynamicMaxTimeScaling={dyn_havok}\n[Render]\nFullscreen=false\n")
-        _w(self.mp('Shaders/SKSE/Plugins/CommunityShaders/SettingsUser.json'), json.dumps({
-            "Advanced": {"Compiler Threads": 2},
-            "Menu": {"FirstTimeSetupCompleted": False},
-            "Image Based Lighting": {"EnableIBL": 0},
-            "Extended Materials": {"EnableTerrain": 0},
-            "Screen Space Shadows": {"SampleCount": 1},
-            "Disable at Boot": {"Effects11": False},
-            "Upscaling": {"frameGenerationMode": 0, "frameGenerationForceEnable": 0, "frameGenerationAllowInMenus": False, "frameLimitMode": 0, "reflexLowLatencyBoost": False, "reflexUseMarkersToOptimize": False, "reflexUseFPSLimit": False, "presetDLSS": 0, "sharpnessEnabledDLSS": False, "reflexLowLatencyMode": False, "upscaleMethod": 3, "qualityMode": 0},
-        }, indent=1) + "\n")
+        _w(self.mp('Shaders/SKSE/Plugins/CommunityShaders/SettingsUser.json'), json.dumps(_jl(
+            '{"Advanced":{"Compiler Threads":2},"Menu":{"FirstTimeSetupCompleted":false},"Image Based Lighting":{'
+            '"EnableIBL":0},"Extended Materials":{"EnableTerrain":0},"Screen Space Shadows":{"SampleCount":1},"Di'
+            'sable at Boot":{"Effects11":false},"Upscaling":{"frameGenerationMode":0,"frameGenerationForceEnable"'
+            ':0,"frameGenerationAllowInMenus":false,"frameLimitMode":0,"reflexLowLatencyBoost":false,"reflexUseMa'
+            'rkersToOptimize":false,"reflexUseFPSLimit":false,"presetDLSS":0,"sharpnessEnabledDLSS":false,"reflex'
+            'LowLatencyMode":false,"upscaleMethod":3,"qualityMode":0}}'
+        ), indent=1) + "\n")
         _w(self.mp('OAR_A/SKSE/Plugins/OpenAnimationReplacer.ini'), "[General]\nuAnimationLimit = 32767\n[UI]\nbShowWelcomeBanner = true\n")
         _w(self.mp('OAR_B/SKSE/Plugins/OpenAnimationReplacer.ini'), "[General]\nuAnimationLimit = 32767\n")
         _w(self.mo2 / "mods" / "Precision" / "MCM" / "Config" / "Precision" / "settings.ini", "[AttackCollisions]\nbAttackCollisionsEnabled=1\nbEnableJumpIframes=1\nbNoPlayerTeammateAttackCollision=1\n[Debug]\nbDebug=0\n[Trails]\nbDisplayTrails=1\n[Hitstop]\nbEnableHitstop=1\nbApplyHitstopToTarget=1\n[Recoil]\nbRecoilPlayer=1\nbRecoilNPC=1\nbRecoilPowerAttack=1\n")
@@ -235,7 +236,7 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
     def test_runtime_settings_tune_zero_conflict_oar_gate_and_audit(self):
         import modops_stability as st
         self._seed_stack(signed_crash="true", dyn_havok="true")
-        hw = {"width": 1920, "height": 1080, "refresh_hz": 120, "vrr": True, "gpu": "NVIDIA RTX 4090"}
+        hw = _jl('{"width":1920,"height":1080,"refresh_hz":120,"vrr":true,"gpu":"NVIDIA RTX 4090"}')
         st.tune(self.ctx, hardware=hw)
         dry = quiet(modops_mcm.apply_runtime_settings, self.ctx, dry_run=True, cpu_cores=16, ram_gb=64)
         ae(("DRY_RUN", 12, False), (dry["status"], dry["hardware"]["compiler_threads"], (self.pf(modops_mcm.AUDIT_FILE)).exists()))
@@ -246,8 +247,10 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
              modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=10, ram_gb=12)["status"],),
         )
         oar = st._tune_values(rtxt(self.mp('OAR_A/SKSE/Plugins/OpenAnimationReplacer.ini')))
-        ae((["false"], ["1"], ["65534"], ["true"]), tuple(oar.get(k) for k in (("filtering", "bfilteroutduplicateanimations"), ("general",
-            "uparsingworkercount"), ("general", "uanimationlimit"), ("experimental", "bincreaseanimationlimit"))))
+        ae((["false"], ["1"], ["65534"], ["true"]), tuple(oar.get(tuple(k)) for k in _jl(
+            '[["filtering","bfilteroutduplicateanimations"],["general","uparsingworkercount"],["general","uanimat'
+            'ionlimit"],["experimental","bincreaseanimationlimit"]]'
+        )))
         ae((['true'], 'PASS'), (oar.get(('experimental', 'bdisablepreloading')), st.readback(self.ctx, hardware=hw)['status']))
         self.assertNotIn("fmaxtime", rtxt(self.pf("Skyrim.ini")).lower())
         ae(71, rep["classic_papyrus_mcms"]["total"])
@@ -277,7 +280,10 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         mods = self.mo2 / "mods"
         run = lambda: quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12)["bos_swap_configs"]
         _w(self.pf("modlist.txt"), rtxt(self.pf("modlist.txt")) + "+Rules\n+KID\n+SPID\n")
-        for rel, body in (("Rules/Bows_KID.ini", "Keyword = Bow"), ("Rules/Bows_DISTR.ini", "Spell = X"), ("KID/SKSE/Plugins/po3_KeywordItemDistributor.dll", "4.1"), ("SPID/SKSE/Plugins/po3_SpellPerkItemDistributor.dll", "7.3")): _w(mods / rel, body)
+        for rel, body in _jl(
+            '[["Rules/Bows_KID.ini","Keyword = Bow"],["Rules/Bows_DISTR.ini","Spell = X"],["KID/SKSE/Plugins/po3_'
+            'KeywordItemDistributor.dll","4.1"],["SPID/SKSE/Plugins/po3_SpellPerkItemDistributor.dll","7.3"]]'
+        ): _w(mods / rel, body)
         ae(("NOT_APPLICABLE", True), (run()["status"], (mods / "Rules/Bows_KID.ini").is_file()))
         _w(mods / "KID/SKSE/Plugins/po3_KeywordItemDistributor.dll", "5.0 {} not loaded. Move them to Data\\KeywordItemDistributor")
         ae(("APPLIED", 1, "Keyword = Bow", False, True), ((r := run())["status"], r["migrated_count"],
@@ -289,7 +295,10 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         run = lambda **kw: quiet(modops_mcm.apply_runtime_settings, self.ctx, cpu_cores=10, ram_gb=12, **kw)
         verify, sw, bd = lambda: modops_mcm.verify_runtime_settings(self.ctx, cpu_cores=10, ram_gb=12), mods / "Swaps", mods / "Swaps/BaseObjectSwapper"
         _w(self.pf("modlist.txt"), rtxt(self.pf("modlist.txt")) + "+Swaps\n")
-        for rel, body in (("a_SWAP.ini", "ruleA"), ("b_SWAP.ini", "same"), ("BaseObjectSwapper/b_SWAP.ini", "same"), ("c_SWAP.ini", "rootC"), ("BaseObjectSwapper/c_SWAP.ini", "subC"), ("c__root_SWAP.ini", "rootC2")): _w(sw / rel, body)
+        for rel, body in _jl(
+            '[["a_SWAP.ini","ruleA"],["b_SWAP.ini","same"],["BaseObjectSwapper/b_SWAP.ini","same"],["c_SWAP.ini",'
+            '"rootC"],["BaseObjectSwapper/c_SWAP.ini","subC"],["c__root_SWAP.ini","rootC2"]]'
+        ): _w(sw / rel, body)
         _w(ov := self.mo2 / 'overwrite/ov_SWAP.ini', "ovRule")
         roots = lambda: sorted(p.name for p in sw.glob("*_SWAP.ini"))
         ae(("NOT_APPLICABLE", 4), (verify()["bos_swap_configs"]["status"], len(roots())))
@@ -317,7 +326,7 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
     def test_fsmp_wind_off_overlay_beats_clobbering_mod_and_restores(self):
         mods, run, verify = self._settled("+Helmet Toggle 2 - SMP Hair Fix\n+Faster HDT-SMP\n")
         rel = "SKSE/Plugins/hdtSkinnedMeshConfigs/configs.json"
-        hot = {"wind": {"enabled": True, "windStrength": 2.0}, "smp": {"maximumActiveSkeletons": 5}}
+        hot = _jl('{"wind":{"enabled":true,"windStrength":2.0},"smp":{"maximumActiveSkeletons":5}}')
         _w(mods / "Faster HDT-SMP" / rel, json.dumps({**hot, "solver": {"numIterations": 8}}))
         clob = _w(mods / "Helmet Toggle 2 - SMP Hair Fix" / rel, json.dumps(hot))
         ow = _w(self.mo2 / "overwrite" / rel, json.dumps({"wind": {"enabled": True}}))
@@ -328,7 +337,9 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         rep = run()
         ov = mods / modops_mcm.MOD_NAME / rel
         cfg, owc = (rjson(p) for p in (ov, ow))
-        self.assertEqual(("APPLIED", "Faster HDT-SMP", False, 0.0, 20, 8, True, True), (rep["fsmp"]["status"], rep["fsmp"]["base_owner"], cfg["wind"]["enabled"], cfg["wind"]["windStrength"], cfg["smp"]["maximumActiveSkeletons"], cfg["solver"]["numIterations"], cfg["smp"]["autoAdjustMaxSkeletons"], cfg["smp"]["disable1stPersonViewPhysics"]))
+        ae(("APPLIED", "Faster HDT-SMP", False, 0.0, 20, 8, True, True), (rep["fsmp"]["status"], rep["fsmp"]["base_owner"], cfg["wind"]["enabled"],
+            cfg["wind"]["windStrength"], cfg["smp"]["maximumActiveSkeletons"], cfg["solver"]["numIterations"], cfg["smp"]["autoAdjustMaxSkeletons"],
+            cfg["smp"]["disable1stPersonViewPhysics"]))
         ae((False, 0.0, 20, before[clob]), (owc["wind"]["enabled"], owc["wind"]["windStrength"], owc["smp"]["maximumActiveSkeletons"],
             rbytes(clob)))
         ae(("PASS", [], "OK"), ((v := verify())["status"], v["differences"], v["fsmp"]["status"]))
@@ -374,7 +385,8 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
         ae(("APPLIED", "Kontrol", 2, healed, source), (rep["controlmap"]["status"], rep["controlmap"]["source_owner"],
             rep["controlmap"]["repaired_hotkeys"], rbytes(target).decode(), rbytes(mods / "Kontrol" / rel).decode()))
         ehs, wheel = (rtxt(mods / modops_mcm.MOD_NAME / "SKSE/Plugins" / n) for n in ("ExtendedHotkeySystem.ini", "wheeler/wheelBehavior.ini"))
-        self.assertTrue("sWhitelist = 2,3,4,5,6,7,8,9,10,11\n[Other]\nKeep=1" in ehs and wheel == "[Other]\nVerbose = true\n[MainWheel.Debug]\nVerbose = false\nLogInput = false\n")
+        at("sWhitelist = 2,3,4,5,6,7,8,9,10,11\n[Other]\nKeep=1" in ehs
+            and wheel == "[Other]\nVerbose = true\n[MainWheel.Debug]\nVerbose = false\nLogInput = false\n")
         ae(
             (("PASS", []), ([], "OK"),),
             ((verify()["status"], verify()["differences"]), ((again := run())["written_files"], again["controlmap"]["status"]),),
@@ -419,7 +431,10 @@ class RuntimeSettingsAuditSmoke(FakeMO2, unittest.TestCase):
     def test_mcm_presets_expanded_coverage_and_overwrite_shadow(self):
         presets = rjson(modops_mcm.PRESETS_FILE)
         ae(set(), set(presets["__policy__"]["defaults_ok"]) & set(presets))
-        for pid in ("AMatterOfTime", "Atlas Map Markers", "Azurite Weathers - MCM", "FloatingSubtitles", "Missives", "PotionDrinkingGrantsAlchemyXP", "SkyUI_SE", "CompassNavigationOverhaul"):
+        for pid in _jl(
+            '["AMatterOfTime","Atlas Map Markers","Azurite Weathers - MCM","FloatingSubtitles","Missives","Potion'
+            'DrinkingGrantsAlchemyXP","SkyUI_SE","CompassNavigationOverhaul"]'
+        ):
             ain(pid, presets)
         md(self.ctx.profile_dir)
         _w(self.pf("modlist.txt"), f"+{modops_mcm.MOD_NAME}\n+Source\n")

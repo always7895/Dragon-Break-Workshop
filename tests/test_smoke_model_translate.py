@@ -7,6 +7,7 @@ import modops_model_translate as trans
 import modops_models as models
 import modops_translate as tr
 from _helpers import bsa_file, strings_file
+_jl = json.loads
 def sha256_hex(raw): return hashlib.sha256(raw).hexdigest()
 def fixture_scan(*texts):
     rows = [v if isinstance(v, dict) else {"text": v} for v in texts]
@@ -163,9 +164,11 @@ class ModelTranslationSmoke(unittest.TestCase):
         tzh = ('古老羊皮紙記載<font face="Times Roman" size="18"> [pagebreak] '
                '[SURV=Swim unharmed in freezing cold water.] [SomeToken] $PLAYER %s {0} [著重號為筆者所加]')
         at(trans._book_import_atoms_match(tsrc, tzh))
-        for bef, aft in (("[pagebreak]", "[PAGEBREAK]"), ('<font face="Times Roman" size="18">', '<font face="Times Roman" size="19">'),
-                         ("[SURV=Swim unharmed in freezing cold water.]", "[SURV=Cold water is safe.]"),
-                         ("[SomeToken]", "[ChangedToken]"), ("$PLAYER", "$NPC"), ("%s", "%d"), ("{0}", "{1}")):
+        for bef, aft in _jl(
+            '[["[pagebreak]","[PAGEBREAK]"],["<font face=\\"Times Roman\\" size=\\"18\\">","<font face=\\"Times Roman\\'
+            '" size=\\"19\\">"],["[SURV=Swim unharmed in freezing cold water.]","[SURV=Cold water is safe.]"],["[So'
+            'meToken]","[ChangedToken]"],["$PLAYER","$NPC"],["%s","%d"],["{0}","{1}"]]'
+        ):
             af(trans._book_import_atoms_match(tsrc, tzh.replace(bef, aft)))
         prose = "The note reads [emphasis mine]."
         page = "[pagebreak]"
@@ -268,8 +271,10 @@ class ModelTranslationSmoke(unittest.TestCase):
         at(occ >= 4 and (imp["accepted"], imp["rejected"], imp["malformed"]) == (1, 0, 0)
                         and trans._book_import_atoms_match(source, parent) and not any(k.startswith("modops.book.") for k in learned))
         at(all(old not in parent and new in parent for old, new in repls))
-        at(all(source.count(t) == parent.count(t) for t in (
-            "[pagebreak]", '<font face="Times Roman" size="18">', "[SURV=Swim unharmed in freezing cold water.]", "[SomeToken]", "$PLAYER", "%s", "{0}")))
+        at(all(source.count(t) == parent.count(t) for t in _jl(
+            '["[pagebreak]","<font face=\\"Times Roman\\" size=\\"18\\">","[SURV=Swim unharmed in freezing cold water'
+            '.]","[SomeToken]","$PLAYER","%s","{0}"]'
+        )))
         before = self.state_bytes()
         at(
             ((0, before)) == ((self.import_queue(scan, queue)["accepted"], self.state_bytes()))
@@ -611,7 +616,7 @@ class ModelTranslationSmoke(unittest.TestCase):
     def test_corpus_support_noise_filtering_and_manual_repairs(self):
         self._fresh("cs_1")
         self.official.update(entries={"Black": "黑色", "Optional": "其它可選材料", "Khajiit": "虎人", "Skyrim": "天際省", "Tamriel": "泰姆瑞爾大陸", "Magicka": "法力"},
-                             case_counts={"black": [158, 399], "optional": [0, 69], "khajiit": [3, 150], "skyrim": [1, 1242], "tamriel": [0, 449], "magicka": [189, 347]})
+                             case_counts=_jl('{"black":[158,399],"optional":[0,69],"khajiit":[3,150],"skyrim":[1,1242],"tamriel":[0,449],"magicka":[189,347]}'))
         static = {k: v for n in range(5) for c in (chr(97 + n),) for k, v in ((f"Black Books chapter {c} is ready.", "古代書籍已完成。"), (f"Optional quest {c} has a note.", "任務備註。"),
             (f"Khajiit trader {c} visits.", "虎人來訪。"), (f"Skyrim travel notes {c} are ready.", "天際省旅行筆記。"),
             (f"Tamriel atlas {c} is on the table.", "泰姆瑞爾地圖。"), (f"Magicka study {c} begins.", "法力研究開始。" if n < 4 else "研究開始。"))}
@@ -860,7 +865,7 @@ class ModelTranslationSmoke(unittest.TestCase):
         ov = {"Fortify Health": "強化生命力"}
         self.official.update(entries={}, ambiguous={"Whiterun": {"白漫": 12, "白漫城": 5}, "Winterhold": {"冬堡": 6, "冬堡學院": 2},
                              "Fortify Health": {"強化生命力": 7, "強化生命值": 3}, "Official Variant": {"官方變體甲": 2, "官方變體乙": 2}},
-                             case_counts={"whiterun": [1, 459], "winterhold": [1, 100], "credits": [0, 100]})
+                             case_counts=_jl('{"whiterun":[1,459],"winterhold":[1,100],"credits":[0,100]}'))
         t1 = "Travel to Whiterun and Winterhold before the meeting."
         t2 = "Use Fortify Health when you cross the valley."
         t3 = "Check Official Variant and CREDITS in the journal."
@@ -885,8 +890,10 @@ class ModelTranslationSmoke(unittest.TestCase):
         ae((1, [["Whiterun", "白漫"]]), (out2["accepted_strings"], pr2[0][0]["terms"]))
         sw_ent = {"Your": "你的", "his": "他的", "To": "前往", "her": "她的", "Me.": "我", "Font Size": "字體大小", "Cobalt Moth Talon": "鈷藍飛蛾之爪"}
         sw_idx = tr.glossary_index(sw_ent)
-        for word, src in (("Your", "Your lantern is ready."), ("his", "his book is open on the table."), ("To", "To enter the room, press the lever."),
-                          ("her", "The candle is beside her."), ("Me.", "Me. I want to read the story.")):
+        for word, src in _jl(
+            '[["Your","Your lantern is ready."],["his","his book is open on the table."],["To","To enter the room'
+            ', press the lever."],["her","The candle is beside her."],["Me.","Me. I want to read the story."]]'
+        ):
             row = {"en": src, "where": "BOOK.DESC Synthetic.esp", "terms": [[word, sw_ent[word]]]}
             at(tr.is_glossary_stopword(word) and " ".join(word.lower().split()) not in sw_idx
                             and not any(tr.is_glossary_stopword(t[0]) for t in tr.glossary_hits(src, sw_idx)) and trans.check_answer(row, "這是正確且完整的繁體中文合成句子。") is None
@@ -895,11 +902,14 @@ class ModelTranslationSmoke(unittest.TestCase):
             row = {"en": src, "where": "BOOK.DESC Dummy.esp", "terms": [[term, zh]]}
             at(not tr.is_glossary_stopword(term) and any(h[0] == term for h in tr.glossary_hits(src, sw_idx))
                             and trans.check_answer(row, "請使用替代說法而不加入專用名稱。") == "glossary term not preserved: " + term and trans.check_answer(row, f"請保留{zh}的官方名稱。") is None)
-        cnts = tr.corpus_case_counts(["The Whiterun banner hangs near Skyrim and Khajiit.", "I met Whiterun, Skyrim, and Khajiit beside Alduin.",
-            "I saw Dragonborn, Argonian, Nord, and Daedra at Whiterun.", "The Draugr follows Jarl to Solitude.",
-            "The Whiterun guard meets Imperial and Dwemer.", "The khajiit typo was written once beside alduin.",
-            "https://creations.bethesda.net/skyrim", "img:textures/skyrim/khajiit.dds", "<Quest Skyrim Whiterun Khajiit>",
-            "C:/textures/whiterun/skyrim.dds", "They like to go and fight for the hold.", "I like the place; here we go again.", "She likes the place and knows the time."])
+        cnts = tr.corpus_case_counts(_jl(
+            '["The Whiterun banner hangs near Skyrim and Khajiit.","I met Whiterun, Skyrim, and Khajiit beside Al'
+            'duin.","I saw Dragonborn, Argonian, Nord, and Daedra at Whiterun.","The Draugr follows Jarl to Solit'
+            'ude.","The Whiterun guard meets Imperial and Dwemer.","The khajiit typo was written once beside aldu'
+            'in.","https://creations.bethesda.net/skyrim","img:textures/skyrim/khajiit.dds","<Quest Skyrim Whiter'
+            'un Khajiit>","C:/textures/whiterun/skyrim.dds","They like to go and fight for the hold.","I like the'
+            ' place; here we go again.","She likes the place and knows the time."]'
+        ))
         ae((0, [1, 2], [1, 1], [0, 4], [2, 0], [2, 0], [1, 0], False),
                          (cnts["skyrim"][0], cnts["khajiit"], cnts["alduin"], cnts["whiterun"], cnts["like"], cnts["go"], cnts["fight"], "textures" in cnts))
         com_w = trans._corpus_lowercase_words({"case_counts": cnts, "lowercase_words": ["skyrim"], "sources": [], "entries": {}, "ambiguous": {}}, "synthetic-rule-id")
@@ -907,10 +917,10 @@ class ModelTranslationSmoke(unittest.TestCase):
                         and tr.is_enforced_glossary_term("Skyrim", com_w) and not tr.is_enforced_glossary_term("Like", com_w))
         rid_h2 = "identical-rules-across-injected-loaders"
         first_h2 = trans._corpus_lowercase_words({"lowercase_words": []}, rid_h2)
-        sec_h2 = {"case_counts": {"like": [50, 1], "skyrim": [1, 100]}, "lowercase_words": ["skyrim"]}
+        sec_h2 = _jl('{"case_counts":{"like":[50,1],"skyrim":[1,100]},"lowercase_words":["skyrim"]}')
         obs_h2 = trans._corpus_lowercase_words(sec_h2, rid_h2)
         at("like" not in first_h2 and "like" in obs_h2 and "skyrim" not in obs_h2 and obs_h2 is trans._corpus_lowercase_words(sec_h2, rid_h2)
-                        and "like" not in trans._corpus_lowercase_words({"case_counts": {"like": [1, 20], "skyrim": [1, 100]}}, rid_h2))
+                        and "like" not in trans._corpus_lowercase_words({"case_counts": _jl('{"like":[1,20],"skyrim":[1,100]}')}, rid_h2))
         cands, prop_w = ("Like", "Never", "GO", "Right", "Well", "Place", "TIME", "Fight", "Here."), ("S'ariq", "Bikhai", "Falskaar")
         c_ent = {**{w: "官方專有翻譯" for w in (*cands, *prop_w)}, "Font Size": "字體大小", "Her Grace": "殿下"}
         low_w = tr.lowercase_corpus_words(["We like to fight and go right. Never say never: the time and place are here, and we are well."])
@@ -1486,7 +1496,7 @@ class ModelTranslationSmoke(unittest.TestCase):
                     ae(1, modops.main(["translate", act, str(q2), *opts2]))
             at(len(buf.getvalue().splitlines()) == 1 and "PROFILE_BUSY" in buf.getvalue() and not q2.exists())
         with po(trans, "export_translation_queue", {"status": "EXPORTED", "batches": 2, "strings": 4, "new_prompts": 2, "rules_id": "0" * 64}) as ec, \
-             po(trans, "import_translation_answers", {"status": "COMPLETE", "accepted": 3, "rejected": 0, "missing": 1, "stale": 0, "malformed": 0}) as ic, \
+             po(trans, "import_translation_answers", _jl('{"status":"COMPLETE","accepted":3,"rejected":0,"missing":1,"stale":0,"malformed":0}')) as ic, \
              po(trans.models, "run", se=AssertionError("model")), po(modops, "run_go", se=AssertionError("go")), \
              contextlib.redirect_stdout(io.StringIO()):
             ae((0, 0), (modops.main(["translate", "--export-queue", str(q2), *opts2]), modops.main(["translate", "--import-answers", str(q2), *opts2])))
@@ -1635,8 +1645,11 @@ class ModelTranslationSmoke(unittest.TestCase):
         ae(("OFF", 0, 1, "鈷藍飛蛾之爪", str(self.profile / trans.LEARNED_FILE), True),
                          (o13["status"], o13["calls"], len(self.prints), self.learned()["Cobalt Moth Talon"], o13["dictionary_path"], (self.profile / trans.OFFICIAL_FILE).is_file()))
         self._fresh("cl_15")
-        tb15 = {"backends": [{"name": "claude-cli", "status": "UNAVAILABLE", "reason": "NOT_INSTALLED", "models": []},
-                             {"name": "agy", "status": "AVAILABLE", "reason": "FAKE_SUBSCRIPTION", "models": ["gemini-4-carbon-high"]}], "jobs": models._job_order({})}
+        tb15 = {"backends": [_jl('{"name":"claude-cli","status":"UNAVAILABLE","reason":"NOT_INSTALLED","models":[]}'),
+                             _jl(
+                                 '{"name":"agy","status":"AVAILABLE","reason":"FAKE_SUBSCRIPTION",'
+                                 '"models":["gemini-4-carbon-high"]}')], "jobs": models._job_order(
+                                 {})}
         ae(("claude-cli", "claude-opus-5-6"), tuple(tb15["jobs"]["translate"][0].values())[:2])
         c15 = []
         o15 = self.run_job(fixture_scan("The xzvory lantern glows over the harbor."),
@@ -1658,9 +1671,13 @@ class ModelTranslationSmoke(unittest.TestCase):
         put(exe, b"MZ")
         wjson(cfg_path, {"models": {"executables": {"agy": str(exe)}}})
         cfg = models._settings(cfg_path)
-        events = {"events": [{"type": "tool_call", "id": "t1", "tool": "write_file"}, {"type": "tool_result", "tool_call_id": "t1", "status": "denied"}], "result": '{"isolated":true}'}
+        events = _jl(
+            '{"events":[{"type":"tool_call","id":"t1","tool":"write_file"},{"type":"tool_result","tool_call_id":"'
+            't1","status":"denied"}],"result":"{\\"isolated\\":true}"}'
+        )
         good = {"status": "OK", "stdout": json.dumps(events).encode(), "stderr": b"", "code": 0, "reason": "", "child_processes_observed": 0, "child_observation_method": "windows-job-total-processes"}
-        tbl = {"backends": [{"name": "agy", "status": "AVAILABLE", "reason": "FAKE", "models": ["gemini-4-argon-high"]}], "jobs": {"translate": [{"backend": "agy", "model": "gemini-4-argon-high"}]}}
+        tbl = {"backends": [_jl('{"name":"agy","status":"AVAILABLE","reason":"FAKE","models":["gemini-4-argon-high"]}')],
+            "jobs": {"translate": [{"backend": "agy", "model": "gemini-4-argon-high"}]}}
         with po(models.shutil, "which", None), po(models, "_find_installed", None), po(models, "_safe_prompt_root", self.root), \
              po(models, "run_hidden", se=lambda argv, **kw: seen.append(argv[0]) or SimpleNamespace(returncode=0, stdout="1.5.22\n")), \
              po(models, "_process", se=lambda argv, **kw: seen.append(argv[0]) or {"status": "OK", "stdout": b"gemini-4-hydrogen-low\tHydrogen\n"}):

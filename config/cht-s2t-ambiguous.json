@@ -3133,6 +3133,59 @@
         ]
       ],
       "context": "keep source form, warn on inconsistency"
+    },
+    {
+      "s": "著",
+      "t": [
+        "著",
+        "着"
+      ],
+      "rule": "TW standard uses 著 for both aspect/action and authorship (拿著, 穿著, 著作, 顯著)",
+      "examples": [
+        [
+          "拿着",
+          "拿著"
+        ],
+        [
+          "穿着",
+          "穿著"
+        ]
+      ]
+    },
+    {
+      "s": "布",
+      "t": [
+        "布",
+        "佈"
+      ],
+      "rule": "布 for cloth/proclaim/distribute in ROC MOE TW (布甲, 宣布, 發布, 分布); 佈 for arrange/layout (佈置, 佈局)",
+      "examples": [
+        [
+          "布甲",
+          "布甲"
+        ],
+        [
+          "布置",
+          "佈置"
+        ]
+      ]
+    },
+    {
+      "s": "广",
+      "t": [
+        "廣"
+      ],
+      "rule": "廣 for wide/broad/square (廣場, 廣闊, 廣泛)",
+      "examples": [
+        [
+          "广场",
+          "廣場"
+        ],
+        [
+          "广泛",
+          "廣泛"
+        ]
+      ]
     }
   ]
 }

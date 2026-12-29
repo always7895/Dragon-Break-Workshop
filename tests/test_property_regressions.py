@@ -44,6 +44,7 @@ import modops_stability as mstab
 import modops_translate as mtr
 import modops_vfs_engine as vfs
 import modops_worldqa as mwq
+_jl = json.loads
 
 def _shrink_list(items):
     n = len(items)
@@ -201,7 +202,7 @@ class PropertyRegressionTests(unittest.TestCase):
 
     def test_w35_safe_name_reserved_windows_names_and_uniqueness(self):
         reserved = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
-        tricky = ["CON", "prn.txt", "NUL", "COM1", "LPT9.esp", "a/b:c*d?e\"f<g>h|i", "   ...  ", "", "Normal Mod"]
+        tricky = _jl('["CON","prn.txt","NUL","COM1","LPT9.esp","a/b:c*d?e\\"f<g>h|i","   ...  ","","Normal Mod"]')
 
         def gen(rng):
             return [(rng.choice(tricky), rng.randint(1, 99999)) for _ in range(rng.randint(2, 12))]
@@ -509,23 +510,20 @@ class PropertyRegressionTests(unittest.TestCase):
                     self.assertLess(r_hi, r_lo, f"{hi} ({r_hi}) should outrank {lo} ({r_lo})")
 
     def test_w22_w17_normalized_exclusions_and_runtime_incompatible_dlls(self):
-        bad_entries = [
-            {"exclude_files": ["textures\\a.dds"]},
-            {"exclude_files": ["../escape.dds"]},
-            {"exclude_files": ["meshes/a.nif", "MESHES/A.NIF"]},
-            {"exclude_files": ["Foo.esp"], "plugins": ["Foo.esp"]},
-            {"exclude_files": ["Foo.bsa"]},
-            {"exclude_files": ["scripts/foo.pex"]},
-            {"exclude_files": ["skse/plugins/bad.dll"]},
-            {"exclude_files": ["skse/plugins/ok.dll"], "required_files": ["skse/plugins/ok.dll"], "runtime_incompatible_dlls": ["skse/plugins/ok.dll"]},
-        ]
+        bad_entries = _jl(
+            '[{"exclude_files":["textures\\\\a.dds"]},{"exclude_files":["../escape.dds"]},{"exclude_files":["meshes'
+            '/a.nif","MESHES/A.NIF"]},{"exclude_files":["Foo.esp"],"plugins":["Foo.esp"]},{"exclude_files":["Foo.'
+            'bsa"]},{"exclude_files":["scripts/foo.pex"]},{"exclude_files":["skse/plugins/bad.dll"]},{"exclude_fi'
+            'les":["skse/plugins/ok.dll"],"required_files":["skse/plugins/ok.dll"],"runtime_incompatible_dlls":["'
+            'skse/plugins/ok.dll"]}]'
+        )
         for entry in bad_entries:
             with self.assertRaises(modops.ModopsError, msg=f"accepted bad exclusion: {entry}"):
                 modops.normalized_exclusions(entry)
-        good = {
-            "exclude_files": ["meshes/bad.nif", "skse/plugins/old1597.dll", "OptionalPatch.esp"],
-            "runtime_incompatible_dlls": ["skse/plugins/old1597.dll"],
-        }
+        good = _jl(
+            '{"exclude_files":["meshes/bad.nif","skse/plugins/old1597.dll","OptionalPatch.esp"],"runtime_incompat'
+            'ible_dlls":["skse/plugins/old1597.dll"]}'
+        )
         ae(["meshes/bad.nif", "skse/plugins/old1597.dll", "OptionalPatch.esp"], modops.normalized_exclusions(good))
 
     def test_w20_w19_fomod_assembly_priority_dtd_and_lock_stale_guards(self):
@@ -582,7 +580,7 @@ class PropertyRegressionTests(unittest.TestCase):
             ain("PRESET_STALE", str(cm.exception))
 
     def test_w19_w17_size_tier_assignment_monotonicity_and_cycle_rejection(self):
-        policy = msize.size_policy({"scale": {"size_base": 1000, "size_unit": 500, "size_max": 5000, "size": 1000}})
+        policy = msize.size_policy({"scale": _jl('{"size_base":1000,"size_unit":500,"size_max":5000,"size":1000}')})
 
         def gen(rng):
             n = rng.randint(2, 8)
@@ -661,26 +659,21 @@ class PropertyRegressionTests(unittest.TestCase):
             ae((['test.esp'], []), (msaves.unsafe(save, [old_d], [new_drop_d], active), msaves.unsafe(save, [old_d], [new_add_d], active)))
 
     def test_w17_w35_owner_click_and_url_security_invariants(self):
-        bad_urls = [
-            "http://www.nexusmods.com/skyrimspecialedition/mods/123",
-            "javascript:alert(1)",
-            "https://www.nexusmods.com/skyrim/mods/123",
-            "https://www.nexusmods.com/skyrimspecialedition/mods/0",
-            "https://www.nexusmods.com/skyrimspecialedition/mods/123?file_id=1&file_id=2",
-            "https://github.com/../evil/repo",
-            "https://user:pass@github.com/a/b",
-            "https://github.com/a/b#frag",
-            "-flag-injection",
-        ]
+        bad_urls = _jl(
+            '["http://www.nexusmods.com/skyrimspecialedition/mods/123","javascript:alert(1)","https://www.nexusmo'
+            'ds.com/skyrim/mods/123","https://www.nexusmods.com/skyrimspecialedition/mods/0","https://www.nexusmo'
+            'ds.com/skyrimspecialedition/mods/123?file_id=1&file_id=2","https://github.com/../evil/repo",'
+            '"https://user:pass@github.com/a/b","https://github.com/a/b#frag","-flag-injection"]'
+        )
         for u in bad_urls:
             res = madd.parse_url(u)
             ain("verdict", res, f"bad URL unexpectedly accepted: {u}")
 
         # owner_click_plan: duplicate (modid, fileid) never emits duplicate cards
         items = [
-            {"name": "ModA", "modid": 100, "fileid": 200, "url": "https://www.nexusmods.com/skyrimspecialedition/mods/100?tab=files&file_id=200"},
-            {"name": "ModA dup", "modid": 100, "fileid": 200, "url": "https://www.nexusmods.com/skyrimspecialedition/mods/100?tab=files&file_id=200"},
-            {"name": "ModB", "modid": 101, "fileid": 201, "url": "https://www.nexusmods.com/skyrimspecialedition/mods/101?tab=files&file_id=201"},
+            _jl('{"name":"ModA","modid":100,"fileid":200,"url":"https://www.nexusmods.com/skyrimspecialedition/mods/100?tab=files&file_id=200"}'),
+            _jl('{"name":"ModA dup","modid":100,"fileid":200,"url":"https://www.nexusmods.com/skyrimspecialedition/mods/100?tab=files&file_id=200"}'),
+            _jl('{"name":"ModB","modid":101,"fileid":201,"url":"https://www.nexusmods.com/skyrimspecialedition/mods/101?tab=files&file_id=201"}'),
         ]
         plan = moc.owner_click_plan(required=items)
         keys = [(r.get("modid"), r.get("fileid")) for r in plan["groups"]["required"]]
@@ -769,30 +762,17 @@ class PropertyRegressionTests(unittest.TestCase):
 
         def prop(sample):
             full, light = sample
-            cat = {
-                "scale": {"size_base": 1000, "size_unit": 500, "size_max": 5000, "size": 1000},
-                "entries": [{"name": "BaseMod", "tier": 1000, "enabled": True, "plugins": ["Base.esp"], "light": False}],
-            }
+            cat = _jl(
+                '{"scale":{"size_base":1000,"size_unit":500,"size_max":5000,"size":1000},"entries":[{"name":"BaseMod"'
+                ',"tier":1000,"enabled":true,"plugins":["Base.esp"],"light":false}]}'
+            )
             batch = {
-                "entries": [{
-                    "name": "NewMod",
-                    "tier": 1000,
-                    "plugins": ["New.esp"],
-                    "light": False,
-                    "kind": "nexus",
-                    "modid": 12345,
-                    "fileid": 67890,
-                    "category": "Core",
-                    "version": "1.0",
-                    "file_name": "NewMod 1.0",
-                    "file_version": "1.0",
-                    "runtime_evidence": "verified",
-                    "why": "test grow_plan",
-                    "sources": ["https://www.nexusmods.com/skyrimspecialedition/mods/12345"],
-                    "requires": [],
-                    "archive": "",
-                    "cht": None,
-                }]
+                "entries": [_jl(
+                    '{"name":"NewMod","tier":1000,"plugins":["New.esp"],"light":false,"kind":"nexus","modid":12345,"filei'
+                    'd":67890,"category":"Core","version":"1.0","file_name":"NewMod 1.0","file_version":"1.0","runtime_ev'
+                    'idence":"verified","why":"test grow_plan","sources":["https://www.nexusmods.com/skyrimspecialedition'
+                    '/mods/12345"],"requires":[],"archive":"","cht":null}'
+                )]
             }
             measured = {
                 "full": full,
@@ -866,19 +846,19 @@ class PropertyRegressionTests(unittest.TestCase):
                 put(mo2 / "mods/TargetMod/Target.esp", _tes4(masters=["Skyrim.esm"]))
                 mods = ["TargetMod"]
                 plugs = ["*Target.esp"]
-                entries = [{"name": "TargetMod", "plugins": ["Target.esp"], "enabled": True}]
+                entries = [_jl('{"name":"TargetMod","plugins":["Target.esp"],"enabled":true}')]
                 if has_modops:
                     md(mo2 / "mods/ModOps - CHT Fill")
                     put(mo2 / "mods/ModOps - CHT Fill/ModOps - CHT Fill - Target.esp", _tes4(masters=["Skyrim.esm", "Target.esp"]))
                     mods.insert(0, "ModOps - CHT Fill")
                     plugs.append("*ModOps - CHT Fill - Target.esp")
-                    entries.append({"name": "ModOps - CHT Fill", "plugins": ["ModOps - CHT Fill - Target.esp"], "enabled": True})
+                    entries.append(_jl('{"name":"ModOps - CHT Fill","plugins":["ModOps - CHT Fill - Target.esp"],"enabled":true}'))
                 if has_reg:
                     md(mo2 / "mods/ConsumerMod")
                     put(mo2 / "mods/ConsumerMod/Consumer.esp", _tes4(masters=["Skyrim.esm", "Target.esp"]))
                     mods.insert(0, "ConsumerMod")
                     plugs.append("*Consumer.esp")
-                    entries.append({"name": "ConsumerMod", "plugins": ["Consumer.esp"], "enabled": True})
+                    entries.append(_jl('{"name":"ConsumerMod","plugins":["Consumer.esp"],"enabled":true}'))
                 put(prof / "modlist.txt", "\n".join("+" + m for m in mods) + "\n")
                 put(prof / "plugins.txt", "\n".join(plugs) + "\n")
                 ctx = SimpleNamespace(mo2=mo2, profile_dir=prof, game=None, catalogue=None)
@@ -933,7 +913,7 @@ class PropertyRegressionTests(unittest.TestCase):
 
         def prop(seq):
             cache = {}
-            base_item = {"id": "c1", "nexus_modid": 999, "trigger_plugin": "A.esp", "patch_plugins": ["A_B.esp"], "patch_files": [], "status": "NEEDS_FILE"}
+            base_item = _jl('{"id":"c1","nexus_modid":999,"trigger_plugin":"A.esp","patch_plugins":["A_B.esp"],"patch_files":[],"status":"NEEDS_FILE"}')
             key = mcp._cache_key(base_item)
             last_non_transient = None
             for step, st in enumerate(seq):
@@ -1141,7 +1121,7 @@ class PropertyRegressionTests(unittest.TestCase):
                         "tier": 1000,
                     })
                     ml_lines.append(f"+{hn}")
-                cat_doc = {"scale": {"size_base": 1000, "size_unit": 500, "size_max": 5000, "size": 1000}, "entries": entries}
+                cat_doc = {"scale": _jl('{"size_base":1000,"size_unit":500,"size_max":5000,"size":1000}'), "entries": entries}
                 modops.write_json(cat_path, cat_doc)
                 ml = prof / "modlist.txt"
                 orig_ml = "\n".join(ml_lines) + "\n"
@@ -1158,26 +1138,13 @@ class PropertyRegressionTests(unittest.TestCase):
                     command="add",
                     lang="zh",
                 )
-                new_entry = {
-                    "name": "NewQuest 2.0",
-                    "kind": "nexus",
-                    "modid": 91999,
-                    "fileid": 2,
-                    "version": "2.0",
-                    "file_name": "NewQuest 2.0",
-                    "file_version": "2.0",
-                    "category": "9 Quests, new lands, dungeons, followers",
-                    "runtime_evidence": "verified",
-                    "why": "replace test",
-                    "sources": ["https://www.nexusmods.com/skyrimspecialedition/mods/91999"],
-                    "requires": [],
-                    "archive": "",
-                    "cht": None,
-                    "enabled": True,
-                    "plugins": ["NewQuest.esp"],
-                    "light": False,
-                    "tier": 1000,
-                }
+                new_entry = _jl(
+                    '{"name":"NewQuest 2.0","kind":"nexus","modid":91999,"fileid":2,"version":"2.0","file_name":"NewQuest'
+                    ' 2.0","file_version":"2.0","category":"9 Quests, new lands, dungeons, followers","runtime_evidence":'
+                    '"verified","why":"replace test","sources":["https://www.nexusmods.com/skyrimspecialedition/mods/9199'
+                    '9"],"requires":[],"archive":"","cht":null,"enabled":true,"plugins":["NewQuest.esp"],"light":false,"t'
+                    'ier":1000}'
+                )
                 row = {"url": "https://www.nexusmods.com/skyrimspecialedition/mods/91999", "file_id": 2, "verdict": "ACCEPT", "entry": new_entry}
                 plan = {
                     "decision": "REPLACE",
@@ -1270,10 +1237,10 @@ class PropertyRegressionTests(unittest.TestCase):
                     winners={},
                     harvested={},
                 )
-                lst = {
-                    "backends": [{"name": "agy", "status": "AVAILABLE", "models": ["gemini-4-neon-medium"]}],
-                    "jobs": {"translate": [{"backend": "agy", "model": "gemini-4-neon-medium"}]},
-                }
+                lst = _jl(
+                    '{"backends":[{"name":"agy","status":"AVAILABLE","models":["gemini-4-neon-medium"]}],"jobs":{"transla'
+                    'te":[{"backend":"agy","model":"gemini-4-neon-medium"}]}}'
+                )
                 fail_texts = {f"Synthetic lantern {i} glows softly." for i in fail_idx}
                 to_seen, lock = [0], threading.Lock()
 
@@ -1348,7 +1315,7 @@ class PropertyRegressionTests(unittest.TestCase):
                 if has_occ:
                     names.append("Occlusion.esp")
                 mf = {n: n.endswith((".esm", ".esl")) for n in names}
-                ms = {"Skyrim.esm": [], "DynDOLOD.esm": ["Skyrim.esm"], "DynDOLOD.esp": ["Skyrim.esm", "DynDOLOD.esm"]}
+                ms = _jl('{"Skyrim.esm":[],"DynDOLOD.esm":["Skyrim.esm"],"DynDOLOD.esp":["Skyrim.esm","DynDOLOD.esm"]}')
                 if has_occ:
                     ms["Occlusion.esp"] = ["Skyrim.esm", "DynDOLOD.esm"]
                 for c in content:

@@ -5,6 +5,8 @@ from fixture import FakeMO2, modops, pn, po, put, rbytes, rtxt, md, ae, at
 from _helpers import group as _g, plugin_bytes, record as _rec, sub as sr
 import modops_compact as compact
 from modops_stability import capacity, measure_plugin_budget, scan_formids, LIGHT_FLAG
+import json
+_jl = json.loads
 
 record = lambda tag, formid, body, *, compressed=False: _rec(tag, formid, body, compress=compressed)
 group = lambda label, records, group_type=1: _g(label, records, group_type)
@@ -215,13 +217,21 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
         no_m = measure_plugin_budget(self.ctx, [entry])
         at(with_m["full"] == no_m["full"] + 1 and with_m["measured_full"] >= no_m["measured_full"] + 1)
         with self.assertRaisesRegex(modops.ModopsError, "post-CHT plugin capacity"):
-            modops.post_cht_capacity_gate(self.ctx, lambda *a, **k: {"schema": "modops.capacity.v1", "over_capacity": True, "counts": {"full": 255, "light": 0}})
+            modops.post_cht_capacity_gate(self.ctx, lambda *a, **k: _jl(
+                '{"schema":"modops.capacity.v1","over_capacity":true,"counts":{"full":255,"light":0}}'
+            ))
         ae((255, False), (modops.load_json(self.pf("modops-capacity-post-cht.json"))["counts"]["full"],
                                         modops.post_cht_capacity_gate(self.ctx, lambda *a, **k: {"schema": "modops.capacity.v1", "over_capacity": False})["over_capacity"]))
-        v_ent = {"fileid": 1, "plugins": ["Long.esp"], "light": False, "variants": [{"name": "Full ESP", "fileid": 2}, {"name": "SPID pluginless", "fileid": 3, "plugins": [], "light": True}]}
+        v_ent = _jl(
+            '{"fileid":1,"plugins":["Long.esp"],"light":false,"variants":[{"name":"Full ESP","fileid":2},{"name":'
+            '"SPID pluginless","fileid":3,"plugins":[],"light":true}]}'
+        )
         chosen, chg = compact.prefer_pluginless_variant(v_ent)
         ae((True, 3, [], 1), (chg, chosen["fileid"], chosen["plugins"], v_ent["fileid"]))
         at(all(not compact.prefer_pluginless_variant({"fileid": 12, "plugins": ["Pack.esp"], "light": False, "variants": [{"fileid": 13, "name": n}]})[1]
                             for n in ("Kidnapping Overhaul", "Boss Fights", "Diesel Paint")))
-        out_v, chg_v = compact.prefer_pluginless_variant({"fileid": 12, "plugins": ["Pack.esp"], "light": False, "variants": [{"fileid": 13, "name": "SPID pluginless", "plugins": []}]})
+        out_v, chg_v = compact.prefer_pluginless_variant(_jl(
+            '{"fileid":12,"plugins":["Pack.esp"],"light":false,"variants":[{"fileid":13,"name":"SPID pluginless",'
+            '"plugins":[]}]}'
+        ))
         ae((True, None), (chg_v, out_v["light"]))

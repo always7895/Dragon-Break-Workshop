@@ -7,6 +7,7 @@ import modops_compat_patches as cpp, modops_requirements as requirements, modops
 import test_smoke_compat as _smoke
 from fixture import FakeMO2
 from _helpers import group, plugin_bytes, record, sub, z
+_jl = json.loads
 # P3-T12c-1: compatibility patch report, version resource conditions and candidates.
 PATCH_LINK = "Patch for Target: [Target - Other Patch](https://www.nexusmods.com/skyrimspecialedition/mods/777/)"
 
@@ -41,11 +42,11 @@ class Base(unittest.TestCase):
         return cpp.build_report(bt.Masterlist(bt.parse_yaml(YAML), "abc"), order, visible, cpp.make_context(order, visible, Facts(files, self.game), self.game), catalogue, enabled)
 
 class CompatPatchesTests(Base):
-    FILES = [{"fileId": 11, "name": "Main file", "category": "MAIN", "version": "1.0", "date": 5},
-             {"fileId": 12, "name": "Target - Other Patch", "category": "OPTIONAL", "version": "1.0", "date": 6},
-             {"fileId": 13, "name": "Target - Other Patch old", "category": "OLD_VERSION", "version": "0.9", "date": 4}]
-    CATALOGUE = {"entries": [{"name": "Target Mod 1.0", "kind": "nexus", "modid": 4000, "plugins": ["Target.esp"]},
-                             {"name": "Other Patch Mod", "kind": "nexus", "modid": 9, "plugins": ["Target - Other3 Patch.esp"]}]}
+    FILES = [_jl('{"fileId":11,"name":"Main file","category":"MAIN","version":"1.0","date":5}'),
+             _jl('{"fileId":12,"name":"Target - Other Patch","category":"OPTIONAL","version":"1.0","date":6}'),
+             _jl('{"fileId":13,"name":"Target - Other Patch old","category":"OLD_VERSION","version":"0.9","date":4}')]
+    CATALOGUE = {"entries": [_jl('{"name":"Target Mod 1.0","kind":"nexus","modid":4000,"plugins":["Target.esp"]}'),
+                             _jl('{"name":"Other Patch Mod","kind":"nexus","modid":9,"plugins":["Target - Other3 Patch.esp"]}')]}
     contents = staticmethod(lambda modid, fileid: {12: ["Data/Target - Other Patch.esp"], 11: ["Data/Target.esp"]}.get(fileid))
     def test_versions_conditions_and_removals(self):
         exe = self.put_exe("SkyrimSE.exe", (1, 5, 97, 0))
@@ -69,7 +70,8 @@ class CompatPatchesTests(Base):
             []) and "Compatibility patch needed for old runtime." in rows and "Compatibility patch needed for the new runtime." not in rows)
         self.put_exe("SkyrimSE.exe", (1, 7, 104, 0))
         rows2, rep2 = run_case(["Target.esp"])
-        self.assertTrue("Compatibility patch needed for the new runtime." in rows2 and "Compatibility patch needed for old runtime." not in rows2 and rep2["counts"]["unknown"] == 0)
+        at("Compatibility patch needed for the new runtime." in rows2 and "Compatibility patch needed for old runtime." not in rows2
+            and rep2["counts"]["unknown"] == 0)
         put(self.game / "SkyrimSE.exe", b"junk")
         rows3, rep3 = run_case(["Target.esp"])
         at(rows3["Compatibility patch needed for the new runtime."]["state"] == "UNKNOWN" and rep3["counts"]["unknown"] >= 2)
@@ -108,10 +110,12 @@ class CompatPatchesTests(Base):
                          ([r for r in rep3_r["rows"] if r["plugin"] == "OpulentThievesGuild.esp"][0]["patch_plugins"], [r for r in rep4_r["rows"] if r["plugin"] == "OpulentThievesGuild.esp"],
                           rep4_r["removals"], self.report(["OpulentThievesGuild.esp", "Embers XD.esp"])["removals"],
                           [r for r in rep5_r["rows"] if r["plugin"] == "imp_helm_legend.esp"][0]["patch_plugins"], cand["file_hint"], cand["nexus_modid"]))
-        cat = {"entries": [{"name": "zz overlay", "kind": "nexus", "modid": 1, "plugins": ["Plain.esp"]}, {"name": "Real Mod", "kind": "nexus", "modid": 2, "plugins": ["Plain.esp"]}]}
+        cat = {"entries": [_jl('{"name":"zz overlay","kind":"nexus","modid":1,"plugins":["Plain.esp"]}'),
+            _jl('{"name":"Real Mod","kind":"nexus","modid":2,"plugins":["Plain.esp"]}')]}
         ae(({"Real Mod"}, {"Real Mod"}), ({r["mod"] for r in self.report(["Plain.esp"], catalogue=cat, providers={"Plain.esp": "Real Mod"})["rows"]},
             {r["mod"] for r in self.report(["Plain.esp"], catalogue=cat)["rows"]}))
-        cat2 = {"entries": [{"name": "Patch Mod", "kind": "nexus", "modid": 5, "patch_for": ["Target Mod"]}, {"name": "Kept Patch", "kind": "nexus", "modid": 6, "patch_for": ["Live Mod"]}]}
+        cat2 = {"entries": [_jl('{"name":"Patch Mod","kind":"nexus","modid":5,"patch_for":["Target Mod"]}'),
+            _jl('{"name":"Kept Patch","kind":"nexus","modid":6,"patch_for":["Live Mod"]}')]}
         ae(["Patch Mod"], [r["plugin"] for r in self.report(["Target.esp"], catalogue=cat2, enabled=["Patch Mod", "Kept Patch",
             "Live Mod"])["removals"] if r["reason"] == "TARGET_NOT_ENABLED"])
     def test_candidates_resolve_publish_and_report(self):
@@ -130,16 +134,24 @@ class CompatPatchesTests(Base):
             "Target - Other Patch.esp"])[0])
         ae((None, None, "Install the patch from somewhere without a link.", ["Other Patch Mod"], "COVERED_BY_CATALOGUE", "MASTERLIST_TEXT_ONLY"),
                          (i3["nexus_modid"], i3["nexus_url"], i3["masterlist_text"], i3["catalogue_entries"], i3["status"], [c for c in self.report(["Target.esp", "Other3.esp"])["candidates"] if c["patch_plugins"] == ["Target - Other3 Patch.esp"]][0]["status"]))
-        cat = {"entries": [{"name": "zz - Overlay", "kind": "nexus", "modid": 1, "plugins": ["Target.esp"]}, {"name": "CHT - Target", "kind": "translation", "plugins": ["Target.esp"]},
-                           {"name": "Target Mod (CHT) 1.0", "kind": "nexus", "modid": 3, "plugins": ["Target.esp"]}, {"name": "ModOps - CHT Lstring Repair", "kind": "generated", "plugins": ["Target.esp"]},
-                           {"name": "Real Target 2.0", "kind": "nexus", "modid": 4000, "plugins": ["Target.esp"]}]}
+        cat = {"entries": [_jl('{"name":"zz - Overlay","kind":"nexus","modid":1,"plugins":["Target.esp"]}'), _jl(
+            '{"name":"CHT - Target","kind":"translation","plugins":["Target.esp"]}'
+        ),
+                           _jl('{"name":"Target Mod (CHT) 1.0","kind":"nexus","modid":3,"plugins":["Target.esp"]}'), _jl(
+                               '{"name":"ModOps - CHT Lstring Repair","kind":"generated","plugins":["Target.esp"]}'
+                           ),
+                           _jl('{"name":"Real Target 2.0","kind":"nexus","modid":4000,"plugins":["Target.esp"]}')]}
         for prov in ("zz - Overlay", "CHT - Target", "ModOps - CHT Lstring Repair"):
             rep = self.report(["Target.esp", "Other.esp"], catalogue=cat, providers={"Target.esp": prov})
             ae((["Real Target 2.0"], {prov}), ([c for c in rep["candidates"] if c["patch_plugins"] == ["Target - Other Patch.esp"]][0]["patch_for"],
                 {r["mod"] for r in rep["rows"] if r["plugin"] == "Target.esp"}))
-        rep_empty = self.report(["Target.esp", "Other.esp"], catalogue={"entries": [{"name": "CHT - Target", "kind": "translation", "plugins": ["Target.esp"]}]}, providers={"Target.esp": "ModOps - CHT Lstring Repair"})
+        rep_empty = self.report(["Target.esp", "Other.esp"], catalogue={"entries": [_jl(
+            '{"name":"CHT - Target","kind":"translation","plugins":["Target.esp"]}'
+        )]}, providers={"Target.esp": "ModOps - CHT Lstring Repair"})
         at(rep_empty["candidates"] and all(c["patch_for"] == [] for c in rep_empty["candidates"]))
-        rep_pref = self.report(["Target.esp", "Other.esp"], catalogue={"entries": [{"name": "Target Mod", "kind": "nexus", "modid": 4000, "plugins": ["Target.esp"]}, {"name": "Other Mod", "kind": "nexus", "modid": 5, "plugins": ["Other.esp"]}]})
+        rep_pref = self.report(["Target.esp", "Other.esp"],
+            catalogue={"entries": [_jl('{"name":"Target Mod","kind":"nexus","modid":4000,"plugins":["Target.esp"]}'),
+            _jl('{"name":"Other Mod","kind":"nexus","modid":5,"plugins":["Other.esp"]}')]})
         at(
             (["Other Mod"]) == ([c for c in rep_pref["candidates"] if c["patch_plugins"] == ["Target - Other Patch.esp"]][0]["patch_for"])
             and (cpp._shares_stem("imp_helm_USSEP.esp", "imp_helm_legend.esp"))
@@ -160,7 +172,9 @@ class CompatPatchesTests(Base):
         ae((["https://www.nexusmods.com/skyrimspecialedition/mods/999/"], 999, "MASTERLIST_URL_ONLY", []),
                          (only[0]["url_text"], only[0]["nexus_modid"], [c for c in rep_url["candidates"] if c["nexus_modid"] == 999][0]["status"], cpp.add_urls(rep_url)))
         hints = ["Target - Other Patch.esp"]
-        hub = [{"fileId": 21, "name": "Patches hub", "category": "MAIN", "date": 1}, {"fileId": 22, "name": "Other stuff", "category": "OPTIONAL", "date": 2}]
+        hub = [_jl('{"fileId":21,"name":"Patches hub","category":"MAIN","date":1}'), _jl(
+            '{"fileId":22,"name":"Other stuff","category":"OPTIONAL","date":2}'
+        )]
         ae((12, 21, (12, "NAME_ONLY"), (None, "NO_MATCH"), (None, "NO_MATCH")),
                          (cpp.choose_patch_file(777, hints, self.FILES, self.contents)[0]["fileId"], cpp.choose_patch_file(777, hints, hub, lambda _m, f: {21: ["Data/Target - Other Patch.esp"], 22: ["Data/x.esp"]}[f])[0]["fileId"],
                           (cpp.choose_patch_file(777, hints, self.FILES, lambda _m, _f: None)[0]["fileId"], cpp.choose_patch_file(777, hints, self.FILES, lambda _m, _f: None)[1]),
@@ -173,15 +187,22 @@ class CompatPatchesTests(Base):
         cpp.resolve_files(rep_sc, files=lambda _m: self.FILES, contents=self.contents)
         seen = {}
         results = cpp.screen_candidates(rep_sc, self.CATALOGUE, screen=lambda urls, cat, **kw: (seen.update(urls=urls, kw=kw), [{"url": urls[0], "verdict": "ACCEPT", "file_id": 12,
-                                        "manifest": {"known": True, "plugins": ["Target - Other Patch.esp"]}, "entry": {"name": "Other Patch", "kind": "nexus", "modid": 777, "fileid": 12, "archive": "Other Patch-777-1.zip"}}])[1])
+                                        "manifest": {"known": True,
+                                            "plugins": ["Target - Other Patch.esp"]}, "entry": _jl(
+                                            '{"name":"Other Patch","kind":"nexus","modid":777,"fileid":12,"archive":"Other Patch-777-1.zip"}')}])[1])
         entries = [r["entry"] for r in cpp.prepare_rows(rep_sc, results)]
         at(seen["kw"]["additional_file"] and len(seen["urls"]) == 1 and ([(e["name"], e["modid"], e["fileid"]) for e in entries],
             entries[0]["patch_for"]) == ([("Other Patch", 777, 12)], ["Target Mod 1.0"]))
         calls2 = []
-        out = cpp.publish_candidates(object(), self.CATALOGUE, rep_sc, [{"url": "https://www.nexusmods.com/skyrimspecialedition/mods/777?file_id=55", "verdict": "ACCEPT", "file_id": 55, "tier": 1500, "entry": {"name": "Other Patch", "kind": "nexus", "modid": 777, "fileid": 55, "archive": "o.zip"}}],
+        out = cpp.publish_candidates(
+            object(), self.CATALOGUE, rep_sc,
+            [{"url": "https://www.nexusmods.com/skyrimspecialedition/mods/777?file_id=55", "verdict": "ACCEPT",
+              "file_id": 55, "tier": 1500,
+              "entry": _jl('{"name":"Other Patch","kind":"nexus","modid":777,"fileid":55,"archive":"o.zip"}')}],
                                      apply_fn=lambda _c, _cat, _r, **kw: (calls2.append(kw), {"applied": ["Other Patch"]})[1])
         ae((1, True, 1, ["Other Patch"]), (len(calls2), calls2[0]["include_review"], len(calls2[0]["selected_keys"]), out["applied"]["applied"]))
-        mk = lambda plugins, known=True: {"url": "https://www.nexusmods.com/skyrimspecialedition/mods/777?file_id=55", "verdict": "ACCEPT", "file_id": 55, "manifest": {"known": known, "plugins": plugins}, "entry": {"name": "Other Patch", "kind": "nexus", "modid": 777, "fileid": 55, "archive": "o.zip"}}
+        mk = lambda plugins, known=True: {"url": "https://www.nexusmods.com/skyrimspecialedition/mods/777?file_id=55", "verdict": "ACCEPT", "file_id": 55,
+            "manifest": {"known": known, "plugins": plugins}, "entry": _jl('{"name":"Other Patch","kind":"nexus","modid":777,"fileid":55,"archive":"o.zip"}')}
         _, rep_pc = candidates(["Target.esp", "Other.esp"])
         good = cpp.prepare_rows(rep_pc, [mk(["Target - Other Patch.esp"])])[0]
         at((good["patch_check"], good["entry"]["patch_for"], cpp.prepare_rows(rep_pc, [mk(["Something Else.esp"])])[0]["patch_check"],
@@ -192,7 +213,9 @@ class CompatPatchesTests(Base):
         ae(([], [], 777, ["Target - Other Patch.esp"]), (app_seen, out_bad["selected"], out_bad["mismatches"][0]["modid"], out_bad["mismatches"][0]["wanted"]))
         out_ok = cpp.publish_candidates(object(), self.CATALOGUE, rep_pc, [mk(["Target - Other Patch.esp"])], apply_fn=lambda _c, _cat, r, **kw: app_seen.append((r, kw)))
         ae((["Target Mod 1.0"], []), (app_seen[0][0][0]["entry"]["patch_for"], out_ok["mismatches"]))
-        fomod = {"url": "https://www.nexusmods.com/skyrimspecialedition/mods/777?file_id=55", "verdict": "REVIEW", "file_id": 55, "manifest": {"known": True, "plugins": ["Target - Other Patch.esp"], "fomod": True}, "entry": {"name": "Other Patch", "kind": "nexus", "modid": 777, "fileid": 55, "archive": "o.zip"}}
+        fomod = {"url": "https://www.nexusmods.com/skyrimspecialedition/mods/777?file_id=55", "verdict": "REVIEW", "file_id": 55, "manifest": _jl(
+            '{"known":true,"plugins":["Target - Other Patch.esp"],"fomod":true}'
+        ), "entry": _jl('{"name":"Other Patch","kind":"nexus","modid":777,"fileid":55,"archive":"o.zip"}')}
         ctx_cls, c2 = type("Ctx", (), {"rules": {}}), []
         out_f1 = cpp.publish_candidates(ctx_cls(), self.CATALOGUE, rep_sc, [fomod], apply_fn=lambda *a, **k: c2.append(k))
         ae(([], [], [(777, 55)]), (c2, out_f1["selected"], [(i["modid"], i["fileid"]) for i in out_f1["needs_fomod_pin"]]))
@@ -209,8 +232,8 @@ class CompatPatchesTests(Base):
 URL = "https://www.nexusmods.com/skyrimspecialedition/mods/52130"
 
 class AdditionalFile(FakeMO2, unittest.TestCase):
-    FILES = [{"fileId": 100, "category": "MAIN", "name": "Apothecary", "version": "1.3.9"},
-             {"fileId": 200, "category": "OPTIONAL", "name": "Apothecary - Rare Curios Patch", "version": "1.0"}]
+    FILES = [_jl('{"fileId":100,"category":"MAIN","name":"Apothecary","version":"1.3.9"}'),
+             _jl('{"fileId":200,"category":"OPTIONAL","name":"Apothecary - Rare Curios Patch","version":"1.0"}')]
     def info(self, files, contents):
         return {"name": "Apothecary", "author": "a", "version": "1.3.9", "updated": "2026-01-01", "adult": False,
                 "metadata_complete": True, "description": "Anniversary Edition", "files": files, "contents": contents, "requirements": [], "translations": []}
@@ -242,7 +265,7 @@ class AdditionalFile(FakeMO2, unittest.TestCase):
         with self.assertRaisesRegex(modops.ModopsError, "duplicate Nexus modid/fileid"):  # another file of the page is welcome, the same one is not
             add.apply_selected(self.ctx, modops.load_json(self.ctx.catalogue), [row], selected_keys=[add.selection_key(row)])
     def test_two_patch_files_and_update_isolation(self):
-        files = self.FILES + [{"fileId": 300, "category": "OPTIONAL", "name": "Apothecary - Wyrmstooth Patch", "version": "1.0"}]
+        files = self.FILES + [_jl('{"fileId":300,"category":"OPTIONAL","name":"Apothecary - Wyrmstooth Patch","version":"1.0"}')]
         rows = []
         for fid, pl in ((200, "Rare.esp"), (300, "Wyrm.esp")):
             meta = self.info(files, ["Data/" + pl])
@@ -255,12 +278,12 @@ class AdditionalFile(FakeMO2, unittest.TestCase):
         ae((2, 2, True, True), (len(set(keys)), len(res["applied"]), "file_id=200" in page, "file_id=300" in page))
         main = self.entry("Apothecary 1.3.9", kind="nexus", modid=52130, fileid=100, file_name="Apothecary", version="1.3.9")
         patch = self.entry("Apothecary - Rare Curios Patch 1.0", kind="nexus", modid=52130, fileid=200, file_name="Apothecary - Rare Curios Patch", version="1.0", patch_for=["Apothecary 1.3.9"])
-        ufiles = [{"fileId": 101, "name": "Apothecary", "version": "2.0", "category": "MAIN"},
-                  {"fileId": 200, "name": "Apothecary - Rare Curios Patch", "version": "1.0", "category": "OPTIONAL"},
-                  {"fileId": 150, "name": "Apothecary - Old Patch", "version": "0.5", "category": "OLD_VERSION"}]
+        ufiles = [_jl('{"fileId":101,"name":"Apothecary","version":"2.0","category":"MAIN"}'),
+                  _jl('{"fileId":200,"name":"Apothecary - Rare Curios Patch","version":"1.0","category":"OPTIONAL"}'),
+                  _jl('{"fileId":150,"name":"Apothecary - Old Patch","version":"0.5","category":"OLD_VERSION"}')]
         names = {r["name"]: r for r in modops.detect_updates(self.ctx, [main, patch], nexus_lookup=lambda m: ufiles, github_lookup=lambda r: "v0") if r["source"] == "nexus"}
         ae((101, False), (names["Apothecary 1.3.9"]["fileid"], patch["name"] in names))
-        ufiles.append({"fileId": 210, "name": "Apothecary - Rare Curios Patch", "version": "1.1", "category": "OPTIONAL"})
+        ufiles.append(_jl('{"fileId":210,"name":"Apothecary - Rare Curios Patch","version":"1.1","category":"OPTIONAL"}'))
         names2 = {r["name"]: r for r in modops.detect_updates(self.ctx, [patch], nexus_lookup=lambda m: ufiles, github_lookup=lambda r: "v0") if r["source"] == "nexus"}
         ae(210, names2[patch["name"]]["fileid"])
         ae([], [r for r in modops.detect_updates(self.ctx, [patch], nexus_lookup=lambda m: ufiles[:1], github_lookup=lambda r: "v0") if r["source"] == "nexus"])
@@ -317,8 +340,10 @@ class GoPlanAndRequirements(FakeMO2, unittest.TestCase):
         self.catalog(rows)
         modops.write_catalogue(self.ctx.catalogue, {
             "schema": "modops.modlist-catalog.v1", "entries": rows,
-            "scale": {"size": 1000, "size_unit": 500, "size_base": 1000, "size_max": 5000,
-                      "plugin_budget": {"soft_full": 200, "hard_full": 254, "reserve_full": 10, "light": 3800}}})
+            "scale": _jl(
+                '{"size":1000,"size_unit":500,"size_base":1000,"size_max":5000,"plugin_budget":{"soft_full":200,"hard'
+                '_full":254,"reserve_full":10,"light":3800}}'
+            )})
     def plugin_file(self, mod, name, masters=(), text=None):
         path = self.mp(mod) / name
         md(path.parent)
@@ -380,10 +405,12 @@ class GoPlanAndRequirements(FakeMO2, unittest.TestCase):
         ae(1, requirements.audit(self.ctx, adapter=mock.Mock())[1]["summary"]["reenabled"])
         self.catalog([self.entry(AP, kind="nexus", modid=50307)])
         cat = modops.load_json(self.ctx.catalogue)
-        info = {"name": "New Beginnings - Live Another Life Extension SSE", "author": "A", "version": "1.3", "updated": "2026-11-10",
-                "adult": False, "metadata_complete": True, "description": "start extension",
-                "files": [{"fileId": 1, "category": "MAIN", "name": "NB 1.3", "version": "1.3"}],
-                "contents": ["Data/Alternate Start -- New Beginnings.esp"], "requirements": [], "translations": []}
+        info = _jl(
+            '{"name":"New Beginnings - Live Another Life Extension SSE","author":"A","version":"1.3","updated":"2'
+            '026-11-10","adult":false,"metadata_complete":true,"description":"start extension","files":[{"fileId"'
+            ':1,"category":"MAIN","name":"NB 1.3","version":"1.3"}],"contents":["Data/Alternate Start -- New Begi'
+            'nnings.esp"],"requirements":[],"translations":[]}'
+        )
         row = add.screen_one("https://www.nexusmods.com/skyrimspecialedition/mods/4939", cat, ctx=self.ctx, nexus=lambda _: info, rules=self.rules)
         at(
             ("REJECT") == (row["verdict"]) and ("alternate-start" in " ".join(row["reasons"]) and AP in " ".join(row["reasons"]))

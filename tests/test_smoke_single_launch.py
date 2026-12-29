@@ -2,6 +2,7 @@ import argparse, contextlib, io, json, subprocess, unittest
 from unittest import mock
 from fixture import FakeMO2, modops, po, wjson, md, ae, ain, at
 import modops_worldqa as worldqa, modops_stability as stability
+_jl = json.loads
 class FakeClock:
     def __init__(self, step=31.0): self.t, self.step, self.intervals = 0.0, step, []
     def now(self): return self.t
@@ -64,7 +65,11 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
                 wcode = 1
         ae((1, "VERIFY_UNVERIFIED"), (wcode, self.ctx._go_report["result"]))
         pruning.assert_not_called()
-        for label, kwargs in (("UNVERIFIED", {"status": "UNVERIFIED"}), ("PASS_UNATTENDED", {"status": "PASS_UNATTENDED"}), ("CRASH", {"status": "CRASH"}), ("startup", {"startup": "STARTUP_UNVERIFIED"}), ("restore", {"restored": False}), ("close", {"closed": False})):
+        for label, kwargs in _jl(
+            '[["UNVERIFIED",{"status":"UNVERIFIED"}],["PASS_UNATTENDED",{"status":"PASS_UNATTENDED"}],["CRASH",{"'
+            'status":"CRASH"}],["startup",{"startup":"STARTUP_UNVERIFIED"}],["restore",{"restored":false}],["clos'
+            'e",{"closed":false}]]'
+        ):
             with self.subTest(label=label):
                 self.setUp()
                 code, error, run, pruning, _ = self.invoke(self.world(**kwargs))
@@ -87,7 +92,7 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
                     at((self.backup / "manifest.json").is_file())
                     modops.game_launch_claim(ctx)
                     modops.game_pid_observed(ctx, {4242})
-                    ctx._last_game_launch = {"booted": True, "game_closed": True, "ime": {"status": "IME_UNVERIFIED"}, "focus_incidents": []}
+                    ctx._last_game_launch = _jl('{"booted":true,"game_closed":true,"ime":{"status":"IME_UNVERIFIED"},"focus_incidents":[]}')
                     return True
                 with po(modops, "launch", se=fake_launch),  po(worldqa, "world_qa", se=AssertionError("must not COC")),  po(modops, "prune") as prune:
                     ae(0, modops.run_one_game_stage(self.ctx, self.args, []))

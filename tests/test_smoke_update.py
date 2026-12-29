@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from fixture import FakeMO2, modops, pm, po, put, rbytes, rtxt, ae
+_jl = json.loads
 
 class UpdateSmoke(FakeMO2, unittest.TestCase):
     def test_mocked_github_nexus_update_and_asset_matching(self):
@@ -15,13 +16,12 @@ class UpdateSmoke(FakeMO2, unittest.TestCase):
             self.entry("Github", kind="github", repo="owner/repo", tag="v1.0", archive="asset.zip", version="1.0"),
         ]
         nexus = lambda mid: [{"fileId": 5, "name": "Nexus release", "version": {123: "2.0", 30379: "2.3.1", 68518: "3.0"}[mid], "category": "MAIN"}]
-        github = lambda repo: {
-            "owner/repo": "v2.0", "ip7z/7zip": "26.06",
-            "Monitor221hz/Pandora-Behaviour-Engine-Plus": "v5.0.0-beta",
-            "ModOrganizer2/modorganizer": "v2.5.0", "sheson/xLODGen": "v132", "focustense/easymod": "v0.9.7",
-            "loot/loot": "0.29.2", "TES5Edit/TES5Edit": "xedit-4.1.5f", "hakasapl/PGPatcher": "2.7.0",
-            "panthuncia/FasterNGIO": "1.6", "ousnius/BodySlide-and-Outfit-Studio": "v6.1.0",
-        }[repo]
+        github = lambda repo: _jl(
+            '{"owner/repo":"v2.0","ip7z/7zip":"26.06","Monitor221hz/Pandora-Behaviour-Engine-Plus":"v5.0.0-beta",'
+            '"ModOrganizer2/modorganizer":"v2.5.0","sheson/xLODGen":"v132","focustense/easymod":"v0.9.7","loot/lo'
+            'ot":"0.29.2","TES5Edit/TES5Edit":"xedit-4.1.5f","hakasapl/PGPatcher":"2.7.0","panthuncia/FasterNGIO"'
+            ':"1.6","ousnius/BodySlide-and-Outfit-Studio":"v6.1.0"}'
+        )[repo]
         observed = modops.detect_updates(self.ctx, rows, nexus_lookup=nexus, github_lookup=github)
         changes = {x["name"]: x for x in observed if x["source"] in ("nexus", "github")}
         ae((5, "Nexus release", "2.0", "v2.0"),
@@ -46,9 +46,11 @@ class UpdateSmoke(FakeMO2, unittest.TestCase):
         ae(("tool-v2.0.7z", "a" * 64), (chosen["name"], chosen["sha256"]))
 
     def test_version_newer_orders_trailing_patch_letters(self):
-        for new, old, expected in (("xedit-4.1.5g", "4.1.5f", True), ("4.1.5f", "4.1.5g", False), ("4.1.5f", "4.1.5", True),
-                                   ("4.1.5f", "4.1.5f", False), ("4.1.6", "4.1.5g", True), ("1.7.104", "1.7.99", True),
-                                   ("v2.5.2", "2.5.1", True), ("5.0.0-beta", "5.0.0", False), ("0.6.3rc2", "0.6.3rc1", True)):
+        for new, old, expected in _jl(
+            '[["xedit-4.1.5g","4.1.5f",true],["4.1.5f","4.1.5g",false],["4.1.5f","4.1.5",true],["4.1.5f","4.1.5f"'
+            ',false],["4.1.6","4.1.5g",true],["1.7.104","1.7.99",true],["v2.5.2","2.5.1",true],["5.0.0-beta","5.0'
+            '.0",false],["0.6.3rc2","0.6.3rc1",true]]'
+        ):
             with self.subTest(new=new, old=old): self.assertIs(expected, modops.version_newer(new, old))
         files = [{"fileId": i, "name": "Mod", "version": v, "category": "MAIN"} for i, v in ((5, "1.0b"), (6, "1.0c"))]
         rows = modops.detect_updates(self.ctx, [self.entry("Mod", kind="nexus", modid=1, fileid=4, version="1.0a")],
@@ -89,7 +91,10 @@ class UpdateSmoke(FakeMO2, unittest.TestCase):
         self.catalog(rows)
         self.args.apply = self.args.weekly = True
         found = [{"name": e["name"], "source": e["kind"], "installed": "1.0", "available": "9.0", "tag": "9.0", "entry": e} for e in rows]
-        off = {n: mock.DEFAULT for n in ("require_owned_profile", "snapshot", "install_one", "write_profile", "generate", "localize", "discard_spent", "ensure_7zip")}
+        off = {n: mock.DEFAULT for n in _jl(
+            '["require_owned_profile","snapshot","install_one","write_profile","generate","localize","discard_spe'
+            'nt","ensure_7zip"]'
+        )}
         def acquire(ctx, updated, on_ready, **kw): return [on_ready(e, self.base / "a.7z") for e in updated] and {e["name"]: self.base / "a.7z" for e in updated}
         with mock.patch.multiple(modops, **off), po(modops, "detect_updates", found), pm("modops_sources.resolve_preferred_source", {}), po(modops,
             "file_version", modops.RUNTIME), \
@@ -108,7 +113,9 @@ class UpdateSmoke(FakeMO2, unittest.TestCase):
                 ae(runs, ensure.call_count)
 
     def test_registry_tool_runs_skips_restores_and_never_downloads_nexus(self):
-        tool = {"label": "Tool", "enabled": True, "exe": "Tool.exe", "pin": {}, "run": {"argv": ["-o", "{output}"], "output_mod": "Tool Output", "require": ["a.txt"]},
+        tool = {"label": "Tool", "enabled": True, "exe": "Tool.exe", "pin": {}, "run": _jl(
+            '{"argv":["-o","{output}"],"output_mod":"Tool Output","require":["a.txt"]}'
+        ),
                 "source": {"kind": "github", "repo": "o/r", "tag": "v1", "asset": "Tool.zip", "sha256": "a" * 64}}
         archive = self.base / "Tool.zip"
         out = self.mp('Tool Output')
@@ -123,8 +130,9 @@ class UpdateSmoke(FakeMO2, unittest.TestCase):
             runs.append(argv)
             if text: Path(argv[1], "a.txt").write_text(text, "utf-8")
         go = lambda version="1": (version == "1" or mesh.write_text("version " + version, "utf-8"), modops.run_registry_tools(self.ctx, [main]))[1]
-        with po(modops.tool_engine, "load_tool_registry", {"tool": tool}), mock.patch.dict(modops.toolpins.TOOL_PINS, {"tool": {"label": "Tool",
-            "version": "1", "source": "x", "sha256": {}}}), \
+        with po(modops.tool_engine, "load_tool_registry", {"tool": tool}), mock.patch.dict(modops.toolpins.TOOL_PINS, {"tool": _jl(
+            '{"label":"Tool","version":"1","source":"x","sha256":{}}'
+        )}), \
                 po(modops, "download_verified", archive) as fetch, po(modops, "run_mo2_generator", se=run), contextlib.redirect_stdout(io.StringIO()):
             modops.write_profile(self.ctx, [main])
             text = "one"

@@ -6,6 +6,9 @@ from fixture import FakeMO2, modops, pm, pn, po, put, rbytes, rtxt, md, ae
 from _helpers import plugin_bytes as _pb, record, sub
 import modops_autodebug as ad, modops_autogen as ag, modops_vfs_engine as vfs_cm
 import modops_shared, modops_vfs_engine as pc, modops_stability as st, modops_worldqa as world
+from fixture import at
+import json
+_jl = json.loads
 
 def plugin_bytes(payload, *, kind=b"QUST", compressed=False, masters=(), formid=0x00000800):
     return _pb([record(kind, formid, payload, compress=compressed)], masters)
@@ -68,20 +71,29 @@ class VmadAndGateSmoke(FakeMO2, unittest.TestCase):
         struct.pack_into("<H", b2, 24 + struct.unpack_from("<I", b2, 4)[0] + 20, 43)
         put(path, b2)
         r2 = pc.vmad_scan_plugin(path)
-        self.assertTrue((r2["status"], r2["review"], r2["watch"], r2["tes4_form_version"], r2["records"], r2["form43_records"]) == ("PASS", [], [], 44, 1, 1) and r2["hedr_version"] >= 1.7)
+        at((r2["status"], r2["review"], r2["watch"], r2["tes4_form_version"], r2["records"], r2["form43_records"]) == ("PASS", [], [], 44, 1,
+            1) and r2["hedr_version"] >= 1.7)
         struct.pack_into("<f", b3, 30, 0.94)
         put(path, b3)
         r3 = pc.vmad_scan_plugin(path)
-        self.assertTrue((r3["status"], r3["watch"], r3["tes4_form_version"], r3["form43_records"]) == ("REVIEW", [], 44, 0) and "FORM_VERSION_43_OLDRIM" in r3["review"] and r3["hedr_version"] < 1.7)
+        at((r3["status"], r3["watch"], r3["tes4_form_version"], r3["form43_records"]) == ("REVIEW", [], 44,
+            0) and "FORM_VERSION_43_OLDRIM" in r3["review"] and r3["hedr_version"] < 1.7)
         struct.pack_into("<H", b4, 20, 43)
         put(path, b4)
         r4 = pc.vmad_scan_plugin(path)
-        self.assertTrue((r4["status"], r4["review"], r4["watch"], r4["tes4_form_version"], r4["form43_records"]) == ("WATCH", [], ["TES4_FORM_BELOW_44_WITH_SSE_HEDR"], 43, 0) and r4["hedr_version"] >= 1.7)
+        at((r4["status"], r4["review"], r4["watch"], r4["tes4_form_version"], r4["form43_records"]) == ("WATCH", [], ["TES4_FORM_BELOW_44_WITH_SSE_HEDR"], 43,
+            0) and r4["hedr_version"] >= 1.7)
         put(self.base / "Bad.esp", plugin_bytes(sub(b"VMAD", script(status=False))))
         put(self.base / "Dep.esp", plugin_bytes(sub(b"VMAD", script()), masters=("Bad.esp",)))
         ae(("MALFORMED", ["Bad.esp"]), (pc.vmad_scan_plugin(self.base / "Bad.esp")["status"], pc.vmad_scan_plugin(self.base / "Dep.esp")["masters"]))
-        watch = {"status": "WATCH", "watch": ["TES4_FORM_BELOW_44_WITH_SSE_HEDR"], "errors": [], "review": [], "masters": [], "vmad_errors": [], "form43_records": 1428, "records": 1428}
-        mal = {"status": "MALFORMED", "watch": [], "review": [], "errors": ["QUST 0x00000800 VmadError: invalid property"], "vmad_errors": ["QUST 0x00000800 VmadError: invalid property"], "masters": []}
+        watch = _jl(
+            '{"status":"WATCH","watch":["TES4_FORM_BELOW_44_WITH_SSE_HEDR"],"errors":[],"review":[],"masters":[],'
+            '"vmad_errors":[],"form43_records":1428,"records":1428}'
+        )
+        mal = _jl(
+            '{"status":"MALFORMED","watch":[],"review":[],"errors":["QUST 0x00000800 VmadError: invalid property"'
+            '],"vmad_errors":["QUST 0x00000800 VmadError: invalid property"],"masters":[]}'
+        )
         with pm("builtins.print") as pr:
             f_w = self.fake_gate({"Bad.esp": watch}, fix=False)
             s_w = self.fake_gate({"Bad.esp": watch}, fix=False)
@@ -92,18 +104,25 @@ class VmadAndGateSmoke(FakeMO2, unittest.TestCase):
         for rep in (f_w, s_w):
             ae(("WATCH", [], ["Bad.esp"], 1428, []), (rep["status"], rep["review"], rep["watch"], rep["form43_records"], rep["disabled"]))
         notices = [c.args[0] for c in pr.call_args_list if c.args and str(c.args[0]).startswith("[plugincheck] Bad.esp:")]
-        self.assertTrue(len(notices) == 3 and "WATCH TES4_FORM_BELOW_44_WITH_SSE_HEDR" in notices[0] and "MALFORMED QUST 0x00000800 VmadError" in notices[1]
+        at(len(notices) == 3 and "WATCH TES4_FORM_BELOW_44_WITH_SSE_HEDR" in notices[0] and "MALFORMED QUST 0x00000800 VmadError" in notices[1]
                         and "DIFFERENT_WATCH_REASON" in notices[2] and chg["malformed"] == ["Bad.esp"])
         rows = [r for r in modops.load_json(modops.ROOT / "config/modlist-catalog.json")["entries"] if r.get("name") == "Water Effects Brightness and Reflection Fix 0.6"]
-        self.assertTrue((len(rows), rows[0]["modid"], rows[0]["fileid"], rows[0]["plugins"]) == (1, 63862, 649686, ["nchardak waterfall fix.esp"]))
-        rep_d = self.fake_gate({"Bad.esp": {"status": "MALFORMED", "errors": ["QUST VmadError: truncated VMAD"], "vmad_errors": ["QUST VmadError: truncated VMAD"], "masters": [], "review": []}})
+        at((len(rows), rows[0]["modid"], rows[0]["fileid"], rows[0]["plugins"]) == (1, 63862, 649686, ["nchardak waterfall fix.esp"]))
+        rep_d = self.fake_gate({"Bad.esp": _jl(
+            '{"status":"MALFORMED","errors":["QUST VmadError: truncated VMAD"],"vmad_errors":["QUST VmadError: tr'
+            'uncated VMAD"],"masters":[],"review":[]}'
+        )})
         ae(("DEACTIVATED", ["Bad.esp"], "Provider", "Bad.esp\n", False, ["Bad.esp"]),
                          (rep_d["status"], rep_d["disabled_plugins"], rep_d["disabled_providers"][0]["provider"], rtxt(self.pf("plugins.txt")),
                           (self.pf("modops-quarantine.json")).exists(), modops.load_json(self.pf("modops-plugincheck.json"))["disabled"]))
         with self.assertRaisesRegex(modops.ModopsError, "master of active"):
-            self.fake_gate({"Bad.esp": {"status": "MALFORMED", "errors": ["VmadError: broken"], "vmad_errors": ["VmadError: broken"], "masters": [], "review": []},
-                            "Dependent.esp": {"status": "PASS", "errors": [], "masters": ["Bad.esp"], "review": []}}, active=("Bad.esp", "Dependent.esp"))
-        self.assertTrue("*Bad.esp" in (self.ctx.profile_dir / "plugins.txt").read_text() and modops.load_json(self.ctx.profile_dir / "modops-plugincheck.json")["status"] == "BLOCKED_DEPENDENCY")
+            self.fake_gate(_jl(
+                '{"Bad.esp":{"status":"MALFORMED","errors":["VmadError: broken"],"vmad_errors":["VmadError: broken"],'
+                '"masters":[],"review":[]},"Dependent.esp":{"status":"PASS","errors":[],"masters":["Bad.esp"],"review'
+                '":[]}}'
+            ), active=("Bad.esp", "Dependent.esp"))
+        at("*Bad.esp" in (self.ctx.profile_dir / "plugins.txt").read_text()
+            and modops.load_json(self.ctx.profile_dir / "modops-plugincheck.json")["status"] == "BLOCKED_DEPENDENCY")
         for prob in ("SCAN_UNREADABLE: PermissionError: sharing violation", "QUST Bad subrecord overrun"):
             waits = []
             r = self.fake_gate({"Bad.esp": {"status": "MALFORMED", "errors": [prob], "masters": [], "review": []}}, sleeper=waits.append)
@@ -112,7 +131,7 @@ class VmadAndGateSmoke(FakeMO2, unittest.TestCase):
         ae(("DEACTIVATED", ["Bad.esp"]), tuple(self.fake_gate({}, active=("Bad.esp",), fix=True)[k] for k in ("status", "disabled")))
         with po(modops, "Context", self.ctx), po(modops, "require_owned_profile"), \
              po(pc, "gate", {"status": "REVIEW"}) as gate, \
-             po(vfs_cm, "compat", {"mods": [], "disabled": [], "report_write_errors": []}), \
+             po(vfs_cm, "compat", _jl('{"mods":[],"disabled":[],"report_write_errors":[]}')), \
              po(vfs_cm, "compat_summary", "test"):
             modops.run_scale_command(SimpleNamespace(command="compat", fix=True, profile="Smoke"))
         gate.assert_called_once_with(self.ctx, fix=False)
@@ -122,7 +141,8 @@ class TriageAndWorldActivitySmoke(FakeMO2, unittest.TestCase):
         dmp = self.base / "sample.dmp"
         put(dmp, minidump())
         res = ad.read_minidump(dmp)
-        self.assertTrue((res["exception_code"], res["fail_fast_parameter"], res["faulting_module"], res["module_counts"]["Cool.dll"]) == ("0xC0000409", 5, "ucrtbase.dll+0x42", 2)
+        at((res["exception_code"], res["fail_fast_parameter"], res["faulting_module"], res["module_counts"]["Cool.dll"]) == ("0xC0000409", 5,
+            "ucrtbase.dll+0x42", 2)
                         and "Cool.dll+0x20" in res["stack_hits"])
         dll = self.mp('NiceMod/SKSE/Plugins/Cool.dll')
         md(dll.parent)
@@ -139,7 +159,7 @@ class TriageAndWorldActivitySmoke(FakeMO2, unittest.TestCase):
         put(dumps / "SkyrimSE.exe.123.dmp", minidump())
         with po(ad, "event_evidence", {"Id": 1000}):
             col = ad.collect(self.ctx, 0, dump_root=dumps)
-        self.assertTrue((col["probable_mod"], len(col["papyrus_tail"]), len(col["skse_logs"])) == ("unknown", 5, 1) and "ucrtbase.dll+0x42" in col["ignored_modules"])
+        at((col["probable_mod"], len(col["papyrus_tail"]), len(col["skse_logs"])) == ("unknown", 5, 1) and "ucrtbase.dll+0x42" in col["ignored_modules"])
         calls = []
         inj = ad.collect(self.ctx, 123, gate_report={"scanned": []}, event_reader=lambda s, *, runner: calls.append(("event", s)) or {"event": "synthetic"},
                          dump_finder=lambda *a, **k: None, papyrus_reader=lambda *a, **k: ["b'fixture'"], skse_reader=lambda *a, **k: [])
@@ -151,7 +171,7 @@ class TriageAndWorldActivitySmoke(FakeMO2, unittest.TestCase):
                           ad.can_quarantine(self.ctx, "Dependent", rows)[0], ad.catalogue_for_quarantine(self.ctx), ad.can_quarantine(self.ctx, "NiceMod", None), ad.can_quarantine(self.ctx, "SkyUI", None)))
         plugs = self.pf("plugins.txt")
         put(plugs, "*Good.esp\nBroken.esp\n")
-        gate = {"scanned": [{"plugin": "Broken.esp", "status": "MALFORMED", "provider": "BrokenMod"}], "disabled": ["Broken.esp"]}
+        gate = _jl('{"scanned":[{"plugin":"Broken.esp","status":"MALFORMED","provider":"BrokenMod"}],"disabled":["Broken.esp"]}')
         triage = {"stack_hits": [], "faulting_module": "ucrtbase.dll+0x42"}
         ae(("unknown", []), (ad.select_evidence_culprit(self.ctx, triage, gate_report=gate), triage["probable_reasons"]))
         put(plugs, "*Good.esp\n*Broken.esp\n")
@@ -185,7 +205,8 @@ class TriageAndWorldActivitySmoke(FakeMO2, unittest.TestCase):
             qres = ad.quarantine(self.ctx, "Culprit", [self.entry("Culprit"), self.entry("Other")])
         quar.assert_called_once_with(self.ctx, ["Culprit"])
         smods.assert_called_once_with(self.ctx, ["Other"])
-        self.assertTrue((qres["status"], qres["dropped_plugins"]) == ("QUARANTINED", ["Orphan.esp"]) and "[triage] active plugins removed by master safety net: Orphan.esp" in out.getvalue())
+        at((qres["status"], qres["dropped_plugins"]) == ("QUARANTINED",
+            ["Orphan.esp"]) and "[triage] active plugins removed by master safety net: Orphan.esp" in out.getvalue())
         bs = type("BrokenStream", (), {"write": lambda self, t: (_ for _ in ()).throw(OSError("stdout closed")), "flush": lambda self: (_ for _ in ()).throw(OSError("stdout closed"))})()
         self.ctx._modops_created_separators = set()
         with pn(sys, "stdout", bs), po(modops, "restore") as restored:
@@ -249,7 +270,9 @@ class TriageAndWorldActivitySmoke(FakeMO2, unittest.TestCase):
                           po(world, "InputSender"), po(world.subprocess, "Popen", mock.Mock(poll=mock.Mock(return_value=0))),
                           po(modops, "skyrim_running", True), po(world, "coc_plugin_evidence", {"loaded": True}),
                           po(world, "coc_command_failure", None), po(world, "coc_log_tail", []),
-                          po(world, "papyrus_activity_signal", {"signal": "papyrus_activity", "verified": False, "burst_lines": 26, "followup_delay": 30}),
+                          po(world, "papyrus_activity_signal", _jl(
+                              '{"signal":"papyrus_activity","verified":false,"burst_lines":26,"followup_delay":30}'
+                          )),
                           po(world, "_foreground_pid", 0), po(world, "calibration_sample", {})):
                     stack.enter_context(p)
                 world._run(self.ctx, stm, r_w, walk_seconds=0, idle_seconds=1, screenshots=False, run_dir=self.base)
@@ -307,7 +330,7 @@ class QuarantineAndBsodSmoke(FakeMO2, unittest.TestCase):
         ae((('OK', 0), ('OK', 1)), ((lambda r: (r['status'], r['count']))(check()), (lambda r: (r['status'], r['count']))(check(*netio))))
         for bad in (check("<Event>"), check("<Event/>"), ag.bsod_preflight_warning(read=denied)): ae("UNVERIFIED", bad["status"])
         warn = check(*netio, *older, scan=lambda: ["adgnetworkwfpdrv"])
-        self.assertTrue(
+        at(
             (("WARN", "NETIO.SYS", 2, ["adgnetworkwfpdrv"])) == (tuple(warn[k] for k in ("status", "bucket", "count", "wfp_drivers")))
             and (("SockFilter") in (warn["message"]) and ("otherdrv") in (check(*netio, *older, scan=lambda: ["otherdrv"])["message"]))
         )
