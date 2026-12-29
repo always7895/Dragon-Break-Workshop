@@ -250,15 +250,16 @@ def _shell_execute(file, params):
     from ctypes import wintypes as w
     class SEI(ctypes.Structure): _fields_ = [("cb", w.DWORD), ("fMask", w.ULONG), ("hwnd", w.HWND), *((n, w.LPCWSTR) for n in ("verb", "file", "params", "dir")), ("nShow", ctypes.c_int), ("hInst", w.HINSTANCE), ("idl", ctypes.c_void_p), ("cls", w.LPCWSTR), ("hkey", w.HKEY), ("hot", w.DWORD), ("icon", w.HANDLE), ("hProcess", w.HANDLE)]
     info = SEI(cb=ctypes.sizeof(SEI), fMask=0x40, verb="runas", file=str(file), params=params, nShow=0)
-    shell = wdll("shell32")
-    k = wdll("kernel32")
-    for f, a, r in ((shell.ShellExecuteExW, [ctypes.POINTER(SEI)], w.BOOL), (k.WaitForSingleObject, [w.HANDLE, w.DWORD], w.DWORD), (k.GetExitCodeProcess, [w.HANDLE, ctypes.POINTER(w.DWORD)], w.BOOL), (k.CloseHandle, [w.HANDLE], w.BOOL)): f.argtypes, f.restype = a, r
-    if not shell.ShellExecuteExW(ctypes.byref(info)) or not info.hProcess: return 22 if ctypes.get_last_error() == 1223 else 29
+    sh_exec = _api("shell32", "ShellExecuteExW", w.BOOL, ctypes.POINTER(SEI))
+    wait_fn = _api("kernel32", "WaitForSingleObject", w.DWORD, w.HANDLE, w.DWORD)
+    exit_fn = _api("kernel32", "GetExitCodeProcess", w.BOOL, w.HANDLE, ctypes.POINTER(w.DWORD))
+    close_fn = _api("kernel32", "CloseHandle", w.BOOL, w.HANDLE)
+    if not sh_exec(ctypes.byref(info)) or not info.hProcess: return 22 if ctypes.get_last_error() == 1223 else 29
     try:
         code = w.DWORD(29)
-        return EXIT_TIMEOUT if k.WaitForSingleObject(info.hProcess, WAIT_S * 1000) != 0 else (code.value if k.GetExitCodeProcess(info.hProcess,
+        return EXIT_TIMEOUT if wait_fn(info.hProcess, WAIT_S * 1000) != 0 else (code.value if exit_fn(info.hProcess,
             ctypes.byref(code)) else 29)
-    finally: k.CloseHandle(info.hProcess)
+    finally: close_fn(info.hProcess)
 def ps_quote(text):
     s = str(text)
     if not SAFE_RE.match(s): raise ElevationError(f"UNSAFE_PATH: {s!r}")

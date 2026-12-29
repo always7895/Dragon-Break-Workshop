@@ -18,7 +18,7 @@ import modops_worldqa_startup as wqs
 
 def _lz4_raw_frame(blocks, *, content_size=None, indep=True, b_cksum=False, c_cksum=False, raw_payload=None):
     flg = 0x40 | (0x20 if indep else 0) | (0x10 if b_cksum else 0) | (0x08 if content_size is not None else 0) | (0x04 if c_cksum else 0)
-    bd = 0x70 if any(len(d) > 65536 for d, _ in blocks) else 0x40
+    bd = 0x70 if ((content_size or 0) > 65536 or len(raw_payload or b"") > 65536 or any(len(d) > 65536 for d, _ in blocks)) else 0x40
     hdr = bytearray([flg, bd])
     if content_size is not None:
         hdr += struct.pack("<Q", content_size)

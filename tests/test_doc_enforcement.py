@@ -365,6 +365,10 @@ class DocEnforcementTests(unittest.TestCase):
                 if isinstance(parsed, dict) and parsed.get("tools") == {"*": False}:
                     env_locked = True
             self.assertTrue(argv_locked or env_locked, f"harness {hname} missing tool-lock flag in argv/env")
+            unlocked = any(argv[i] == "--tools" and (i + 1 >= len(argv) or argv[i + 1] != "") for i in range(len(argv))) or any(
+                a.startswith(("--tools=", "--available-tools=")) and a.split("=", 1)[1] != "" for a in argv
+            )
+            self.assertFalse(unlocked, f"harness {hname} contains non-empty tool-enable flag in argv")
         m_src = tool_texts["modops_models.py"]
         for tok in ("_CLAUDE_LOCK", "read-only", "mcpServers: {}", "def agy_isolation_canary("):
             self.assertIn(tok, m_src, tok)
@@ -439,15 +443,26 @@ class DocEnforcementTests(unittest.TestCase):
             return False
         def _scan_block(stmts, inherited):
             tainted = set(inherited)
-            for _ in range(2):
-                for st in stmts:
+            def _walk_taint(body):
+                for st in body:
+                    if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        continue
                     if isinstance(st, ast.Assign) and _has_mo2_ref(st.value, tainted):
                         for tgt in st.targets:
                             for nm, _ in _target_names(tgt):
                                 tainted.add(nm)
-                    elif isinstance(st, ast.NamedExpr) and _has_mo2_ref(st.value, tainted):
+                    elif isinstance(st, ast.AnnAssign) and st.value is not None and _has_mo2_ref(st.value, tainted):
                         for nm, _ in _target_names(st.target):
                             tainted.add(nm)
+                    for sub in ast.walk(st):
+                        if isinstance(sub, ast.NamedExpr) and _has_mo2_ref(sub.value, tainted):
+                            for nm, _ in _target_names(sub.target):
+                                tainted.add(nm)
+                    for child in ast.iter_child_nodes(st):
+                        if isinstance(child, ast.stmt):
+                            _walk_taint([child])
+            for _ in range(2):
+                _walk_taint(stmts)
             hits = []
             for st in stmts:
                 if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
