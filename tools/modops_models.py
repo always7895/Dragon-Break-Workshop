@@ -699,8 +699,9 @@ def _omp_provider_urls(path=None):
     result = {}
     try: yaml_subset_guard(lines := rtext_s(Path(path or Path.home() / ".omp/agent/models.yml")).splitlines())
     except (*_E_OUV, ModelGuardError): return {}
-    inside = False
+    inside = seen_p = False
     prov = subk = None
+    seen_pr = set()
     bd = 999
     for line in lines:
         ls = (raw := line.split(" #", 1)[0].rstrip()).lstrip(" ")
@@ -708,27 +709,36 @@ def _omp_provider_urls(path=None):
         if (d := len(raw) - len(ls)) % 2 or d > bd: return {}
         bd = 999
         if not d:
-            inside = ls == "providers:"
+            if ls == "providers:":
+                if seen_p: return {}
+                seen_p = inside = True
+            else: inside = False
             prov = subk = None
         elif not inside: continue
         elif d == 2:
-            if nfm(_QR119, ls): return {}
-            prov = ls[:-1]
+            if nfm(_QR119, ls) or (prov := ls[:-1]) in seen_pr: return {}
+            seen_pr.add(prov)
             subk = None
         elif not prov or (d > 4 or ls[0] == "-") and subk in (None, "baseUrl"): return {}
         else:
-            if (sq := ls[:2] in ("-", "- ")) and d == 4: continue
-            k, sep, rest = (ls[1:].lstrip() if sq else ls).partition(":")
-            if (d == 4 and nfm(_QR119, k + ":")) or (not sq and (not sep or (rest and rest[0] != " "))): return {}
-            if d == 4: subk = k
-            if sep and k.strip(" '\"") == "baseUrl":
-                bd = d
-                try:
-                    u = rest.strip()
-                    u = u[1:-1] if lge(u, 2) and u[0] == u[-1] in "'\"" else u
-                    u = local_url(ban(any_in("'\"\\", u), "Q") or u)
-                    if d == 4: result.setdefault(prov, u)
-                except _E_OV: result[prov] = None
+            sq, inner = False, ls
+            while inner[:2] in ("-", "- "):
+                sq, inner = True, inner[1:].lstrip(" ")
+            if not inner: continue
+            if inner[0] == "?": return {}
+            k, sep, rest = inner.partition(":")
+            if (d == 4 and not sq and nfm(_QR119, k + ":")) or (not sq and (not sep or (rest and rest[0] != " "))): return {}
+            if sep and (not rest or rest[0] == " " or k[:1] in "'\""):
+                if not (ks := k.strip(" '\"")) or any_in("'\"\\", ks): return {}
+                if d == 4 and not sq: subk = ks
+                if ks == "baseUrl":
+                    bd = len(raw) - len(inner)
+                    try:
+                        u = rest.strip()
+                        u = u[1:-1] if lge(u, 2) and u[0] == u[-1] in "'\"" else u
+                        u = local_url(ban(any_in("'\"\\", u), "Q") or u)
+                        if d == 4 and not sq: result[prov] = None if prov in result else u
+                    except _E_OV: result[prov] = None
     return {k: v for k, v in result.items() if v}
 def _allowed_provider(provider, config, provider_urls=None):
     return (True) if (provider == "openai-codex") else (is_text(provider) and provider.endswith("-local") and gb(_omp_provider_urls() if provider_urls is None else provider_urls, provider))

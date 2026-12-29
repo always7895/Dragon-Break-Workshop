@@ -553,8 +553,14 @@ class T52ToT55UniversalModelsAndVisionTests(unittest.TestCase):
             '["providers:\\n  s-local:\\n    baseUrl: http://127.0.0.1:8000/v1\\n    models:\\n      - id: m1\\n        baseUrl: https://api.openai.com/v1\\n",'
             '"providers:\\n  s-local:\\n    models:\\n      - id: m1\\n        baseUrl: https://api.openai.com/v1\\n    baseUrl: http://127.0.0.1:8000/v1\\n",'
             '"providers:\\n  s-local:\\n    baseUrl: http://127.0.0.1:8000\\n      x@evil.com/v1\\n",'
-            '"providers:\\n  s-local:\\n    baseUrl: \\"http://127.0.0.1:8000\\\\x40evil\\"\\n"]'))]
-        y_ok = mm._omp_provider_urls(put(self.base / "r4_ok.yml", "providers:\n  s-local:\n    baseUrl: http://127.0.0.1:8000/v1\n    models:\n      - id: m1\n        baseUrl: http://127.0.0.1:8000/v1\n"))
+            '"providers:\\n  s-local:\\n    baseUrl: \\"http://127.0.0.1:8000\\\\x40evil\\"\\n",'
+            '"providers:\\n  s-local:\\n    baseUrl: http://127.0.0.1:8000/v1\\n    models:\\n    - baseUrl: https://api.openai.com/v1\\n",'
+            '"providers:\\n  s-local:\\n    baseUrl: http://127.0.0.1:8000/v1\\n    models:\\n      - - baseUrl: https://api.openai.com/v1\\n",'
+            '"providers:\\n  s-local:\\n    baseUrl: http://127.0.0.1:8000/v1\\n    models:\\n      - \\"base\\\\x55rl\\": https://api.openai.com/v1\\n",'
+            '"providers:\\n  s-local:\\n    baseUrl: http://127.0.0.1:8000/v1\\n  s-local:\\n    api: openai-completions\\n",'
+            '"providers:\\n  s-local:\\n    baseUrl: http://127.0.0.1:8000/v1\\n    baseUrl: http://127.0.0.1:9000/v1\\n",'
+            '"providers:\\n  s-local:\\n    baseUrl: http://127.0.0.1:8000/v1\\nproviders:\\n  s-local:\\n    api: openai-completions\\n"]'))]
+        y_ok = mm._omp_provider_urls(put(self.base / "r4_ok.yml", "providers:\n  s-local:\n    baseUrl: http://127.0.0.1:8000/v1\n    models:\n      - baseUrl: http://127.0.0.1:8000/v1\n        id: m1\n"))
         with _MPM(mm, _pi_providers=dict, _resolve_cli_executable=lambda *a: "pi.exe", skyrim_live=lambda: True):
             h_a = mm._harness_row("pi", {"cpu_only_models": ["sys/nem"]}, raw=[], local_ids=["sys/nem", "gpu/big"], ask=False, light=True, profile_dir=None, up=lambda _p: True)["models"]
             h_b = mm._harness_row("pi", {"cpu_only_models": ["sys/nem"]}, raw=[], local_ids=["gpu/big", "sys/nem"], ask=False, light=True, profile_dir=None, up=lambda _p: True)["models"]
@@ -590,7 +596,7 @@ class T52ToT55UniversalModelsAndVisionTests(unittest.TestCase):
              po(mt, "_queue_current_rules", "r1"):
             mt.go_model_translation(_NS(profile_dir=prof, game=self.base), state_dir=prof, refill=lambda: {})
         nn_absent = "nothing_new" not in mt._read_state(prof)
-        ae(jl('[[true,false,false],[false,"RELOAD_FAILED:OSError",true],[[902,200],[901,100]],[true,true],[[{},{},{},{}],{"s-local":"http://127.0.0.1:8000/v1"}],'
+        ae(jl('[[true,false,false],[false,"RELOAD_FAILED:OSError",true],[[902,200],[901,100]],[true,true],[[{},{},{},{},{},{},{},{},{},{}],{"s-local":"http://127.0.0.1:8000/v1"}],'
               '[["sys/nem"],["sys/nem"]],[[true,"provider:vllm"],true,[true,"claude-cli",[]]],[true,true]]'),
            [[r["ok"] for r in r_dd["engines"]], [r_ev["ok"], r_ev["reason"], ev_kept], [list(x) for x in seen_r],
             [(903, 300) in seen_o, (904, 999) not in seen_r], [y_bad, y_ok], [h_a, h_b],
