@@ -1,7 +1,8 @@
 import contextlib, re
 from pathlib import Path
 from modops_shared import (
-    active_plugins_list, read_json_dict as _read_json, try_or, cf, ga, gmap, gl, m2, mp, scf, load_consts, cf_end, extcf, g0, isd, isf, ncf, relp,
+    active_plugins_list, read_json_dict as _read_json, try_or, cf, ga, gmap, gl, m2, mp, scf, load_consts, cf_end, extcf,
+    g0, isd, isf, ncf, relp, cfin, cfnin, geq, gf, jc, jn, mk, slcf, llt, nisd, nisf, nsw, vl,
 )
 from modops_tool_engine import PLUGIN_SUFFIXES
 from modops_vfs_engine import BASE_PLUGINS
@@ -13,9 +14,8 @@ def _plugins(folder): return _os_or(lambda: [p for p in folder.iterdir() if isf(
 def _matches(name, base): return (low := name.casefold()) == (base := base.casefold()) or low.startswith(base + " - ")
 def prune_orphan_underside_nifs(output_dir, ctx=None, *, extra_roots=(), dry_run=False):
     root = Path(output_dir)
-    if not isd(terrain := root / 'meshes/terrain'): return []
-    nifs = [p for p in sorted(terrain.rglob("*")) if isf(p) and cf_end(p.name, "_underside.nif")]
-    if not nifs: return []
+    if nisd(terrain := root / 'meshes/terrain'): return []
+    if not (nifs := [p for p in sorted(terrain.rglob("*")) if isf(p) and cf_end(p.name, "_underside.nif")]): return []
     roots = [root, *(Path(r) for r in extra_roots)]
     if ctx is not None and ga(ctx, "mo2"):
         mods_dir = mp(ctx)
@@ -29,9 +29,10 @@ def prune_orphan_underside_nifs(output_dir, ctx=None, *, extra_roots=(), dry_run
             roots.extend(d for d in mods_dir.iterdir() if isd(d) and "xlodgen" in ncf(d) and "output" in ncf(d))
         if isd(ov := m2(ctx, "overwrite")): roots.append(ov)
         if (game := ga(ctx, "game")) and isd(gd := Path(game, "Data")): roots.append(gd)
-    have_dds, bsa_list = set(), []
+    have_dds = set()
+    bsa_list = []
     for r in dict.fromkeys(roots):
-        if not isd(r): continue
+        if nisd(r): continue
         if isd(td := r / 'textures/terrain'):
             for d in td.rglob("*.dds"):
                 if isf(d): have_dds.add(relp(d, r).casefold())
@@ -49,14 +50,17 @@ def prune_orphan_underside_nifs(output_dir, ctx=None, *, extra_roots=(), dry_run
     pruned = []
     for nif in nifs:
         with contextlib.suppress(OSError):
-            refs = {m.group(0).decode("ascii", "ignore").replace("\\", "/").casefold() for m in _UNDERSIDE_TEX_RE.finditer(nif.read_bytes())}
+            refs = {slcf(m[0].decode("ascii", "ignore")) for m in _UNDERSIDE_TEX_RE.finditer(nif.read_bytes())}
             if refs and any(not _exists(ref) for ref in refs):
                 if not dry_run: nif.unlink()
                 pruned.append(relp(nif, root))
     return pruned
 def _topo_band(items, masters_of):
-    if masters_of is None or len(items) < 2: return items
-    by_k, out, done, visiting = {n.casefold(): n for n in items}, [], set(), set()
+    if masters_of is None or llt(items, 2): return items
+    by_k = {n.casefold(): n for n in items}
+    out = []
+    done = set()
+    visiting = set()
     def emit(k):
         if k in done or k in visiting or k not in by_k: return
         visiting.add(k)
@@ -68,38 +72,37 @@ def _topo_band(items, masters_of):
     return out
 def place_lod_plugins(names, is_master, tail=(), masters_of=None):
     names, extra = list(names), {cf(n) for n in tail}
-    found = {n.casefold(): n for n in names if n.casefold() in LOD_PLUGIN_KEYS}
-    if not found: return names
-    rest = [n for n in names if n.casefold() not in found]
+    if not (found := {n.casefold(): n for n in names if cfin(n, LOD_PLUGIN_KEYS)}): return names
+    rest = [n for n in names if cfnin(n, found)]
     in_tail = {k for n in rest if (k := n.casefold()).startswith(LOD_TAIL_PREFIXES) or k in extra}
-    mset = lambda n: {cf(m) for m in (masters_of(n) or ())} if masters_of is not None else set()
-    needs_tail = lambda n: n.casefold() not in in_tail and bool((ms := mset(n)) & (in_tail | {LOD_ESP, OCCLUSION}) or (not is_master(n) and LOD_ESM in ms))
+    def mset(n): return {cf(m) for m in (masters_of(n) or ())} if masters_of is not None else set()
+    def needs_tail(n): return cfnin(n, in_tail) and bool((ms := mset(n)) & (in_tail | {LOD_ESP, OCCLUSION}) or (not is_master(n) and LOD_ESM in ms))
     while masters_of is not None and (grew := {n.casefold() for n in rest if needs_tail(n)}): in_tail |= grew
-    esm_deps = {n.casefold() for n in rest if is_master(n) and n.casefold() not in in_tail and LOD_ESM in mset(n)}
+    esm_deps = {n.casefold() for n in rest if is_master(n) and cfnin(n, in_tail) and LOD_ESM in mset(n)}
     while masters_of is not None:
         grew_e = {n.casefold() for n in rest
-                  if is_master(n) and n.casefold() not in in_tail and n.casefold() not in esm_deps and mset(n) & esm_deps}
+                  if is_master(n) and cfnin(n, in_tail) and cfnin(n, esm_deps) and mset(n) & esm_deps}
         if not grew_e: break
         esm_deps |= grew_e
-    raw_head = [n for n in rest if n.casefold() not in in_tail and n.casefold() not in esm_deps]
+    raw_head = [n for n in rest if cfnin(n, in_tail) and cfnin(n, esm_deps)]
     head_m = [n for n in raw_head if is_master(n)]
     head_r = [n for n in raw_head if not is_master(n)]
     if masters_of is not None and head_m and head_r:
         m_need = {m for n in head_m for m in mset(n)}
-        while grew_hm := {m for n in head_r if n.casefold() in m_need for m in mset(n)} - m_need: m_need |= grew_hm
-        if hm_hoist := [n for n in head_r if n.casefold() in m_need]:
+        while grew_hm := {m for n in head_r if cfin(n, m_need) for m in mset(n)} - m_need: m_need |= grew_hm
+        if hm_hoist := [n for n in head_r if cfin(n, m_need)]:
             hk0 = {n.casefold() for n in hm_hoist}
-            head_m, head_r = _topo_band(head_m + hm_hoist, masters_of), [n for n in head_r if n.casefold() not in hk0]
+            head_m, head_r = _topo_band(head_m + hm_hoist, masters_of), [n for n in head_r if cfnin(n, hk0)]
     head = head_m + head_r
     at = len(head_m)
-    esm_list = _topo_band([n for n in rest if n.casefold() in esm_deps], masters_of)
-    tail_list = _topo_band([n for n in rest if n.casefold() in in_tail], masters_of)
+    esm_list = _topo_band([n for n in rest if cfin(n, esm_deps)], masters_of)
+    tail_list = _topo_band([n for n in rest if cfin(n, in_tail)], masters_of)
     if LOD_ESM in found and masters_of is not None:
         own_m = {m for n in (found[LOD_ESM], *esm_list) for m in mset(n)}
-        while grew_m := {m for n in head[at:] if n.casefold() in own_m for m in mset(n)} - own_m: own_m |= grew_m
-        if hoisted := _topo_band([n for n in head[at:] if n.casefold() in own_m], masters_of):
+        while grew_m := {m for n in head[at:] if cfin(n, own_m) for m in mset(n)} - own_m: own_m |= grew_m
+        if hoisted := _topo_band([n for n in head[at:] if cfin(n, own_m)], masters_of):
             hk = {n.casefold() for n in hoisted}
-            head = head[:at] + hoisted + [n for n in head[at:] if n.casefold() not in hk]
+            head = head[:at] + hoisted + [n for n in head[at:] if cfnin(n, hk)]
             at += len(hoisted)
     if LOD_ESM in found: head[at:at] = [found[LOD_ESM], *esm_list]
     else: head += esm_list
@@ -110,13 +113,13 @@ def _is_implicit_master(name, extra=()):
 def placement_problems(names, is_master, tail=(), masters_of=None):
     names, problems = list(names), []
     if masters_of is not None:
-        mset = lambda n: {cf(m) for m in (masters_of(n) or ())}
+        def mset(n): return {cf(m) for m in (masters_of(n) or ())}
         by_k = {n.casefold(): n for n in names}
         non_m_lod = {k for k in (LOD_ESP, OCCLUSION) if k in by_k and not is_master(by_k[k])}
         tail_set = {cf(n) for n in tail}
         has_content_esp = any(
             not is_master(n) and (k := n.casefold()) not in LOD_PLUGIN_KEYS
-            and not k.startswith(LOD_TAIL_PREFIXES) and k not in tail_set for n in names
+            and nsw(k, LOD_TAIL_PREFIXES) and k not in tail_set for n in names
         )
         if non_m_lod and has_content_esp:
             bad = []
@@ -130,20 +133,23 @@ def placement_problems(names, is_master, tail=(), masters_of=None):
                     if m in by_k: stack.extend(mset(by_k[m]) - seen)
                 if seen & non_m_lod: bad.append(n)
             if bad:
-                problems.append(f"LOD_MASTER_HOIST: {', '.join(bad)} hoists non-master LOD above regular plugins")
+                problems.append(f"LOD_MASTER_HOIST: {jc(bad)} hoists non-master LOD above regular plugins")
     want = place_lod_plugins(names, is_master, tail, masters_of)
     have = {n.casefold(): i for i, n in enumerate(names)}
     if want != names:
-        moved = [(n.casefold(), f"LOD_ORDER: {n} at {at + 1}, expected {i + 1}")
+        moved = [(n.casefold(), 'LOD_ORDER: {} at {}, expected {}'.format(n, at + 1, i + 1))
                  for i, n in enumerate(want) if (at := have[n.casefold()]) != i]
         problems.extend([text for key, text in moved if key in LOD_PLUGIN_KEYS] or [text for _, text in moved])
     return problems
 def _dedupe_rows(lines):
-    kept, slots, names, active = [], [], [], {}
+    kept = []
+    slots = []
+    names = []
+    active = {}
     for ln in lines:
         key = (name := (s := ln.strip()).lstrip("*").strip()).casefold()
-        if s and not s.startswith("#"):
-            seen, active[key] = key in active, active.get(key, False) or s.startswith("*")
+        if s and nsw(s, "#"):
+            seen, active[key] = key in active, gf(active, key) or s.startswith("*")
             if seen: continue
             slots.append(len(kept))
             names.append(name)
@@ -152,13 +158,15 @@ def _dedupe_rows(lines):
 def _follow_order(kept, slots, names, placed, keep_unlisted=None):
     rows = {n.casefold(): kept[i] for i, n in zip(slots, names)}
     keys = {n.casefold() for n in placed}
-    drop = {i for i, n in zip(slots, names) if n.casefold() not in keys and not (keep_unlisted and keep_unlisted(n))}
-    shared = [n.casefold() for n in placed if n.casefold() in rows]
-    if not shared: return [ln for idx, ln in enumerate(kept) if idx not in drop] + placed
-    at = dict(zip([i for i, n in zip(slots, names) if n.casefold() in keys], shared))
+    drop = {i for i, n in zip(slots, names) if cfnin(n, keys) and not (keep_unlisted and keep_unlisted(n))}
+    if not (shared := [n.casefold() for n in placed if cfin(n, rows)]): return [ln for idx, ln in enumerate(kept) if idx not in drop] + placed
+    at = dict(zip([i for i, n in zip(slots, names) if cfin(n, keys)], shared))
     for i, key in at.items(): kept[i] = rows[key]
     if keys <= set(rows): return [ln for idx, ln in enumerate(kept) if idx not in drop]
-    after, first, last_key, rebuilt = {}, [], None, []
+    after = {}
+    first = []
+    last_key = None
+    rebuilt = []
     for n in placed:
         if (k := n.casefold()) in rows: last_key = k
         else: (first if last_key is None else after.setdefault(last_key, [])).append(n)
@@ -168,17 +176,19 @@ def _follow_order(kept, slots, names, placed, keep_unlisted=None):
         rebuilt += (first if key == shared[0] else []) + [ln] + gl(after, key)
     return rebuilt
 def lock_lod_order(profile_dir, is_master, write_text, tail=(), masters_of=None, implicit=()):
-    changed, placed, imp_keys = [], None, {cf(n) for n in implicit}
-    keep_imp = lambda n: _is_implicit_master(n, imp_keys)
+    changed = []
+    placed = None
+    imp_keys = {cf(n) for n in implicit}
+    def keep_imp(n): return _is_implicit_master(n, imp_keys)
     for path in (Path(profile_dir, "plugins.txt"), Path(profile_dir, "loadorder.txt")):
-        if not isf(path): continue
+        if nisf(path): continue
         kept, slots, names, active = _dedupe_rows(orig := path.read_text("utf-8-sig").splitlines())
         if placed is None: placed = place_lod_plugins(names, is_master, tail, masters_of)
         if path.name == "loadorder.txt": kept = _follow_order(kept, slots, names, placed, keep_unlisted=keep_imp)
         else:
             for i, name in zip(slots, placed): kept[i] = ("*" if active[name.casefold()] else "") + name
         if kept == orig: continue
-        write_text(path, "\n".join(kept) + "\n")
+        write_text(path, jn(kept) + "\n")
         changed.append(path.name)
     return changed
 def post_lod_report(ctx, capacity_result, *, implicit, is_master, is_light, fingerprint_now, count_refs, tail=(), masters_of=None):
@@ -188,18 +198,22 @@ def post_lod_report(ctx, capacity_result, *, implicit, is_master, is_light, fing
     capacity = capacity_result or {}
     problems = placement_problems(active, is_master, tail, masters_of)
     state = _read_json(profile / "modops-lod-auto.json")
-    built = state.get("input_fingerprint") if state.get("status") == "CURRENT" else None
+    built = state.get("input_fingerprint") if geq(state, "status", "CURRENT") else None
     if not built: problems.append("ORDER_UNVERIFIED: modops-lod-auto.json holds no CURRENT input fingerprint")
     elif fingerprint_now != built: problems.append("ORDER_DRIFT: the load order differs from the one LOD was generated for")
-    extra = [n for n in implicit if n.casefold() not in {a.casefold() for a in active}]
+    extra = [n for n in implicit if cfnin(n, {a.casefold() for a in active})]
     counts = gmap(capacity, "counts")
     lights = sum(bool(is_light(n)) for n in extra)
     if capacity.get("implicit_included"): full, light = int(g0(counts, "full")), int(g0(counts, "light"))
     else: full, light = int(g0(counts, "full")) + len(extra) - lights, int(g0(counts, "light")) + lights
-    if capacity.get("issues"): problems.append(f"PLUGIN_BUDGET_UNVERIFIED: {len(capacity['issues'])} active plugin(s) missing or unreadable")
-    if full > FULL_LIMIT or light > LIGHT_LIMIT: problems.append(f"PLUGIN_BUDGET: full {full}/{FULL_LIMIT}, light {light}/{LIGHT_LIMIT}")
+    if capacity.get("issues"): problems.append(f"PLUGIN_BUDGET_UNVERIFIED: {vl(capacity, 'issues')} active plugin(s) missing or unreadable")
+    if full > FULL_LIMIT or light > LIGHT_LIMIT: problems.append('PLUGIN_BUDGET: full {}/{}, light {}/{}'.format(full, FULL_LIMIT, light, LIGHT_LIMIT))
     refs = count_refs(ctx.mo2, profile, (Path(game, "Data")) if (game := ga(ctx, "game")) else None, implicit=extra)
-    if bad := refs.get("error") or (refs.get("missing") or refs.get("unreadable") or [])[:5]: problems.append(f"REFS_UNVERIFIED: {bad}")
-    elif int(g0(refs, "spec_count")) >= FAIL_THRESHOLD: problems.append(f"REFS_OVER_LIMIT: {refs['spec_count']} >= {FAIL_THRESHOLD}")
-    return {"schema": GATES_SCHEMA, "status": "FAIL" if problems else "PASS", "problems": problems, "fingerprint": built, "lod_plugins": {n: i + 1 for i, n in enumerate(active) if n.casefold() in LOD_PLUGIN_KEYS},
-            "plugins": {"full": full, "light": light, "limit_full": FULL_LIMIT, "limit_light": LIGHT_LIMIT, "implicit_added": extra}, "refs": {**{k: refs.get(k) for k in ("spec_count", "total", "plugins")}, "limit": FAIL_THRESHOLD}}
+    _c0 = refs.get
+    if bad := _c0("error") or (_c0("missing") or _c0("unreadable") or [])[:5]: problems.append(f"REFS_UNVERIFIED: {bad}")
+    elif int(g0(refs, "spec_count")) >= FAIL_THRESHOLD: problems.append('REFS_OVER_LIMIT: {} >= {}'.format(refs['spec_count'], FAIL_THRESHOLD))
+    return mk('schema status problems fingerprint lod_plugins plugins refs',
+        GATES_SCHEMA, "FAIL" if problems else "PASS", problems, built, {n: i + 1 for i, n in enumerate(active) if cfin(n, LOD_PLUGIN_KEYS)},
+        mk('full light limit_full limit_light implicit_added', full, light, FULL_LIMIT, LIGHT_LIMIT, extra),
+        {**{k: _c0(k) for k in _QT976}, "limit": FAIL_THRESHOLD},
+    )

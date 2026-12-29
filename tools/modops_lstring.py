@@ -1,6 +1,8 @@
 import struct, zlib
 from pathlib import Path
-from modops_shared import load_consts
+from modops_shared import (
+    load_consts, cfne, sub2, veq, vne, lne, vl,
+)
 from struct import pack as _pk, unpack_from as _upf
 load_consts(globals(), "lstring_c")
 from modops_vfs_engine import (COMPRESSED, KINDS, OVERLAY_MOD, PluginError, Unrepairable, _body, _child, _iter_ids, _tes4_end, build_table, classify,
@@ -9,21 +11,21 @@ from modops_vfs_engine import (COMPRESSED, KINDS, OVERLAY_MOD, PluginError, Unre
 def repair_row(mo2, enabled_lowest_first, row):
     path = Path(row["path"])
     data = path.read_bytes()
-    if row["class"] == "all_inline_localized":
+    if veq(row, "class", "all_inline_localized"):
         fixed = clear_localized_flag(data)
         probs = verify_plugin(fixed)
         if probs: raise Unrepairable("; ".join(probs))
         return {path.name: fixed}
-    if row["class"] != "inline_in_localized": raise Unrepairable(f"no automatic repair for {row['class']}")
+    if vne(row, "class", "inline_in_localized"): raise Unrepairable(f"no automatic repair for {row['class']}")
     needed = {k for k, _ in _iter_ids(data)}
-    mods = [row["mod"]] + [m for m in reversed(list(enabled_lowest_first)) if m.casefold() != OVERLAY_MOD.casefold()]
+    mods = [row["mod"]] + [m for m in reversed(list(enabled_lowest_first)) if cfne(m, OVERLAY_MOD.casefold())]
     tables = {}
     names = {}
     for kind in KINDS:
         want = f"{path.stem}_english.{kind}".casefold()
         hit = next((h for m in mods if (sd := _child(Path(mo2, "mods", m), "strings")) and sd.is_dir() and (h := _child(sd, want)) and h.is_file()), None)
         if hit is None:
-            if kind in needed: raise Unrepairable(f"{path.stem}_English.{kind.upper()} not found but IDs reference it")
+            if kind in needed: raise Unrepairable('{}_English.{} not found but IDs reference it'.format(path.stem, kind.upper()))
             tables[kind], names[kind] = [], f"{path.stem}_English.{kind.upper()}"
         else:
             try: tables[kind], names[kind] = table_entries(hit.read_bytes(), kind), hit.name
@@ -32,7 +34,7 @@ def repair_row(mo2, enabled_lowest_first, row):
     fixed, new_tables, _ = move_inline_to_tables(data, tables)
     probs = verify_plugin(fixed, new_tables, before)
     if probs: raise Unrepairable("; ".join(probs[:3]))
-    return {path.name: fixed, **{"Strings/" + names[k]: build_table(new_tables[k]) for k in KINDS if len(new_tables[k]) != len(tables[k])}}
+    return {path.name: fixed, **{"Strings/" + names[k]: build_table(new_tables[k]) for k in KINDS if lne(new_tables[k], vl(tables, k))}}
 IS_ACTOR_CTDA = _pk("<BB2xfHHIIIII", 0, 0, 1.0, 353, 0, 0, 0, 0, 0, 0xFFFFFFFF)
 def _spans(data, pos, end):
     while pos < end:
@@ -53,7 +55,9 @@ def _guard_aliases(subs):
     cuts = [i for i, (t, _) in enumerate(subs) if t in _QT0] + [len(subs)]
     n = 0
     for a, b in reversed(list(zip(cuts, cuts[1:]))):
-        if subs[a][0] == b"ALST" and (cs := [i for i in range(a, b) if subs[i][0] == b"CTDA" and len(subs[i][1]) in (28, 32)]) and _unguarded([subs[i][1] for i in cs]):
+        if sub2(subs, a,
+                0) == b"ALST" and (cs := [i for i in range(a, b) if sub2(subs, i, 0) == b"CTDA" and len(sub2(subs, i,
+                        1)) in _QT981]) and _unguarded([sub2(subs, i, 1) for i in cs]):
             subs.insert(cs[0], (b"CTDA", IS_ACTOR_CTDA))
             n += 1
     return subs, n

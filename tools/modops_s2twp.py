@@ -1,11 +1,13 @@
 from functools import lru_cache
 from pathlib import Path
-from modops_shared import REPO_ROOT, gt, is_text
+from modops_shared import (
+    REPO_ROOT, ap, gt, gv, is_text, j0, leq, lgt, mkd, ntext, vin,
+)
 _DATA = REPO_ROOT / 'config/opencc'
 _VALUE = object()
 _CONTEXT_ST_PHRASES = {"姓范": ("姓范",), "姓余": ("姓余",)}
 def _str(text):
-    if not is_text(text): raise TypeError("s2twp input must be a string")
+    if ntext(text): raise TypeError("s2twp input must be a string")
     return text
 def _read_dictionary(name):
     entries = {}
@@ -14,7 +16,7 @@ def _read_dictionary(name):
         if not raw or raw.startswith("#"): continue
         source, sep, rest = raw.partition("\t")
         values = tuple(rest.split()) if sep else ()
-        if not source or not values or source in entries: raise ValueError(f"{path}:{num}: invalid or duplicate OpenCC row")
+        if not source or not values or source in entries: raise ValueError('{}:{}: invalid or duplicate OpenCC row'.format(path, num))
         entries[source] = values
     return entries
 def _trie(entries):
@@ -25,8 +27,11 @@ def _trie(entries):
         node[_VALUE] = values[0]
     return root
 def _longest_match(text, start, trie):
-    node, best_end, best_val, end = trie, start, None, start
-    while end < len(text) and text[end] in node:
+    node = trie
+    best_end = start
+    best_val = None
+    end = start
+    while end < len(text) and vin(text, end, node):
         node = node[text[end]]
         end += 1
         if _VALUE in node: best_end, best_val = end, node[_VALUE]
@@ -38,9 +43,11 @@ def _replace_phrases(text, trie):
         end, rep = _longest_match(text, pos, trie)
         out.append(text[pos] if rep is None else rep)
         pos = pos + 1 if rep is None else end
-    return "".join(out)
+    return j0(out)
 def _st_segments(text, tables):
-    trie, chars, out, pos = tables["st_phrase_trie"], tables["st_characters"], [], 0
+    trie, chars = gv(tables, 'st_phrase_trie st_characters')
+    out = []
+    pos = 0
     while pos < len(text):
         end, rep = _longest_match(text, pos, trie)
         ch = text[pos]
@@ -54,21 +61,26 @@ def _tables():
     tw_p = _read_dictionary("TWPhrases.txt")
     tw_v = _read_dictionary("TWVariants.txt")
     trad = {ch for d in (st_p, st_c, tw_p, tw_v) for vals in d.values() for v in vals for ch in v}
-    return {"st_phrases": st_p, "st_phrase_trie": _trie(st_p), "st_characters": st_c,
-            "tw_phrases": tw_p, "tw_phrase_trie": _trie(tw_p), "tw_variants": tw_v, "tw_variant_trie": _trie(tw_v),
-            "simplified_only": frozenset(k for k, vals in st_c.items() if k not in trad and any(v != k for v in vals)),
-            "one_to_many": frozenset(k for k, vals in st_c.items() if len(set(vals)) > 1)}
+    return mkd('st_phrases st_phrase_trie st_characters tw_phrases tw_phrase_trie tw_variants tw_variant_trie simplified_only one_to_many',
+        st_p, _trie(st_p), st_c, tw_p, _trie(tw_p), tw_v, _trie(tw_v),
+        frozenset(k for k, vals in st_c.items() if k not in trad and any(v != k for v in vals)),
+        frozenset(k for k, vals in st_c.items() if lgt(set(vals), 1)),
+    )
 def _convert_taiwan(text, tables): return _replace_phrases(_replace_phrases(text, tables["tw_phrase_trie"]), tables["tw_variant_trie"])
-def simplified_conversion(text): return "".join(v for _, v in _st_segments(text, _tables())) if _str(text) else ""
+def simplified_conversion(text): return j0((v for _, v in _st_segments(text, _tables()))) if _str(text) else ""
 def convert(text): return _convert_taiwan(simplified_conversion(text), _tables()) if _str(text) else ""
 def simplified_only_characters(): return _tables()["simplified_only"]
 def _poly_tw_walk(text, t):
-    pos, marks, parts = 0, {}, []
+    pos = 0
+    marks = {}
+    parts = []
     for s, trad in _st_segments(_str(text), t):
-        if len(s) == 1 and s in t["one_to_many"] and len(cands := polysemy_candidates(s)) > 1: marks[pos] = (s, len(trad), cands)
+        if leq(s, 1) and s in t["one_to_many"] and lgt(cands := polysemy_candidates(s), 1): marks[pos] = (s, len(trad), cands)
         parts.append(trad)
         pos += len(trad)
-    s1, trie, vt, i = "".join(parts), t["tw_phrase_trie"], t["tw_variant_trie"], 0
+    s1 = j0(parts)
+    trie, vt = gv(t, 'tw_phrase_trie tw_variant_trie')
+    i = 0
     while i < len(s1):
         end, rep = _longest_match(s1, i, trie)
         if rep is not None:
@@ -85,12 +97,12 @@ def polysemy_candidates(ch):
     t = _tables()
     return tuple(dict.fromkeys(_convert_taiwan(v, t) for v in gt(t["st_characters"], _str(ch))))
 def poly_template(text, slots):
-    return "".join(f"\ufdd0{len(slots) - 1}\ufdd1" if p and not slots.append(v) else v for p, _, v in _poly_tw_walk(text, _tables()))
+    return j0((f"\ufdd0{len(slots) - 1}\ufdd1" if p and not slots.append(v) else v for p, _, v in _poly_tw_walk(text, _tables())))
 def one_to_many_expectations(text):
     tables = _tables()
     out = []
     for src, trad in _st_segments(_str(text), tables):
         if any(ch in tables["one_to_many"] for ch in src):
             exp = _convert_taiwan(trad, tables)
-            if exp and (src, exp) not in out: out.append((src, exp))
+            if exp and (src, exp) not in out: ap(out, src, exp)
     return tuple(out)

@@ -1,17 +1,22 @@
 import contextlib, ctypes, ctypes.wintypes as w, datetime, email.utils, errno, functools, hashlib, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
-from modops_shared import is_dict, load_consts, mkdirs, read_json, unlink_ok, cfo, ga, is_list, text_of, uniq, env, gnum, gt, m2, gs, isf, is_num, strip_s
+from modops_shared import (
+    _E_OSUB, cfo, env, ga, gin, gis, gne, gno, gnum, gs, gs_s, gt, is_dict, is_list, is_num, isf, j1, leq, lgt, lle,
+    llt, load_consts, m2, mk, mkdirs, nany, new, nfm, ng, nis, nrx, nsw, nx, og, read_json, sk, strip_s, sub2,
+    text_of, uniq, unlink_ok, vi, vle, vs,
+)
 from contextlib import suppress as _sup
 from ctypes import POINTER as _cptr
 from modops_win32 import dll as wdll
 load_consts(globals(), "nexus_api_c")
 REDACTED = f"<REDACTED:{TARGET}>"
-class NexusApiError(RuntimeError): code, __str__ = property(lambda self: self.args[0]), lambda self: " ".join(filter(None, self.args))
+class NexusApiError(RuntimeError): code, __str__ = property(lambda self: self.args[0]), lambda self: j1(filter(None, self.args))
 class SecretBuffer:
     __slots__ = _QT100
     def __init__(self, buf, last_written=0): self._buf, self.last_written = buf, last_written
     def __repr__(self): return REDACTED
-    __str__, __format__ = __repr__, lambda self, spec: REDACTED
+    __str__ = __repr__
+    __format__ = lambda self, spec: REDACTED
     def __reduce__(self): raise TypeError("SecretBuffer cannot be pickled")
     __bytes__, __enter__, __exit__ = lambda self: bytes(self._buf), lambda self: self, lambda self, *exc: self.zero()
     def zero(self): self._buf[:] = bytes(len(self._buf))
@@ -27,19 +32,20 @@ def read_credential(*, api=None):
     if api is None or not api.CredReadW(TARGET, 1, 0, ctypes.byref(p := _cptr(CREDENTIALW)())): return
     try:
         if not (c := p.contents).BlobSize or not c.Blob: return  # NULL/empty blob: nothing to cast or zero
-        raw, written = bytearray(ctypes.cast(c.Blob, ctypes.POINTER(ctypes.c_ubyte * c.BlobSize)).contents), (c.LastWritten.dwHighDateTime << 32) | c.LastWritten.dwLowDateTime
+        raw = bytearray(ctypes.cast(c.Blob, ctypes.POINTER(ctypes.c_ubyte * c.BlobSize)).contents)
+        written = (c.LastWritten.dwHighDateTime << 32) | c.LastWritten.dwLowDateTime
         ctypes.memset(c.Blob, 0, c.BlobSize)
     finally: api.CredFree(p)
     try:
-        key = raw[0::2] if raw and len(raw) % 2 == 0 and not any(raw[1::2]) else bytearray(raw)
-        while key and key[-1] <= 0x20: key.pop()
+        key = raw[0::2] if raw and len(raw) % 2 == 0 and nany(raw[1::2]) else bytearray(raw)
+        while key and vle(key, -1, 0x20): key.pop()
         if 16 <= len(key) <= 512 and all(0x21 <= b <= 0x7E for b in key): return SecretBuffer(key, written)
         key[:] = bytes(len(key))
     finally: raw[:] = bytes(len(raw))
 def _transport(req, *, opener):
     with opener.open(req, timeout=TIMEOUT) as r:
         body = r.read(MAX_BODY + 1)
-        return r.status, dict(r.headers), body if len(body) <= MAX_BODY else b""
+        return r.status, dict(r.headers), body if lle(body, MAX_BODY) else b""
 def gateway_transport(net):
     hosts = frozenset((API_HOST,))
     opener = net.build_opener(hosts, redirects=0)
@@ -81,15 +87,14 @@ class Breaker:
             future = [t for p in low if (t := self.limits.get(f"{p}-reset")) and t > now]
             ra = _retry_after(h.get("retry-after"), now)
             waits = future + [ra] if ra and ra > now else future  # the longest wait wins; an unknown reset stays open
-            until = float("inf") if len(future) < len(low) else max(waits, default=float("inf"))
-            self.state, self.until = "OPEN_QUOTA", until
+            self.state, self.until = "OPEN_QUOTA", (float("inf") if llt(future, len(low)) else max(waits, default=float("inf")))
         elif status == 0 or status >= 500:
             self.faults += 1
             if self.faults >= FAULT_LIMIT: self.state, self.until = "OPEN_FAULT", now + FAULT_COOLDOWN
         else: self.state, self.faults = _QT103
 def _get(path, secret, *, breaker, transport=None):
-    u = urllib.parse.urlsplit(f"https://{API_HOST}/v1/{path}")
-    if u.hostname != API_HOST or u.port or not u.path.startswith("/v1/"): raise NexusApiError("URL_REFUSED")
+    u = urllib.parse.urlsplit('https://{}/v1/{}'.format(API_HOST, path))
+    if u.hostname != API_HOST or u.port or nsw(u.path, "/v1/"): raise NexusApiError("URL_REFUSED")
     endpoint = u.path.rsplit("/", 1)[-1].split(".")[0]
     req = urllib.request.Request(u.geturl(), headers=HEADERS, method="GET")
     send = transport or default_transport()
@@ -111,7 +116,7 @@ def _get(path, secret, *, breaker, transport=None):
     except ValueError: raise NexusApiError("BAD_JSON", endpoint) from None
 def _write_json(path, obj):
     mkdirs(path.parent)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp = path.with_name('{}.{}.tmp'.format(path.name, os.getpid()))
     try: tmp.write_text(json.dumps(obj, sort_keys=True), "utf-8"), os.replace(tmp, path)
     except OSError:
         with _sup(OSError): unlink_ok(tmp)
@@ -121,23 +126,22 @@ class MetaCache:
         self.path, self.clock, self.rows, self.cap = Path(path) if path else None, clock, {}, cap
         with _sup(OSError, ValueError, KeyError, TypeError, AttributeError):
             if self.path and isf(self.path) and is_dict(raw := read_json(self.path).get("rows")):
-                self.rows = {k: v for k, v in raw.items() if is_list(v) and len(v) == 3 and all(is_num(v[i]) and not isinstance(v[i],
-                    bool) for i in (0, 1))}
+                self.rows = {k: v for k, v in raw.items() if is_list(v) and leq(v, 3) and all(is_num(v[i]) and nis(v[i], bool) for i in _QT994)}
     def save(self):
         with _sup(OSError): self.path and _write_json(self.path, {"schema": "dragonbreak.nexus-meta.v1", "rows": self.rows})
     def get(self, key): return row[2] if (row := self.rows.get(key)) and 0 <= self.clock() - row[0] < row[1] else None
     def put(self, key, ttl, value):
         self.rows[key] = [self.clock(), ttl, value]
-        for k in sorted(self.rows, key=lambda k: self.rows[k][0])[: len(self.rows) - self.cap] if len(self.rows) > self.cap else (): del self.rows[k]
+        for k in sk(self.rows, lambda k: sub2(self.rows, k, 0))[: len(self.rows) - self.cap] if lgt(self.rows, self.cap) else (): del self.rows[k]
         self.save()
 GITHUB_ETAGS = None  # the update run's MetaCache while its GitHub checks run
 @functools.lru_cache(maxsize=1)
 def _gh_cli_token():
     import modops_shared, shutil, subprocess
     try: return strip_s(modops_shared.run_hidden([gh, "auth", "token"], timeout=10).stdout) if (gh := shutil.which("gh")) else ""
-    except (OSError, subprocess.SubprocessError): return ""
+    except _E_OSUB: return ""
 def github_fetch(url, headers, fetch):  # the user's token (never logged) and a cached ETag; a rejected token falls back to an anonymous call
-    if not url.startswith("https://api.github.com/"): return fetch(headers)
+    if nsw(url, "https://api.github.com/"): return fetch(headers)
     import modops_net, types
     token, cache, key, seen, kw = env("GITHUB_TOKEN") or env("GH_TOKEN") or _gh_cli_token(), GITHUB_ETAGS, f"etag:{url}", [], {}
     gone = "gone:" + "/".join(url.split("/")[4:6]) if cache and url.endswith("/releases/latest") else None  # modops._last_copy keeps its archive
@@ -166,34 +170,35 @@ def pooled(fn, items, cache=None):  # GitHub calls in fn revalidate the cache's 
     return futures
 def newer_files(entry, files, installed, own, *, texture_tier=None):  # same title first, then prefix, never downgrade resolution
     import html, modops, modops_add, modops_sources as src
-    cur_row = next((f for f in files if str(f.get("fileId")) == str(own)), None)
+    _c0 = str(own)
+    cur_row = nx((f for f in files if gs_s(f, "fileId") == _c0))
     raw_title = (cur_row.get("name") if is_dict(cur_row) and cur_row.get("name") else entry.get("file_name")) or ""
     title, name, epoch = html.unescape(str(raw_title)).casefold(), lambda f: html.unescape(text_of(f.get("name"))).casefold(), modops._upload_epoch
     clean_title = _ARC_TAIL.sub("", title)
     patch = bool(title and entry.get("patch_for"))
     def bare(s):
-        s = _RES_TIER.sub(lambda m: _RES_NORM.get(m.group(1).casefold(), m.group(1).casefold()), _ARC_TAIL.sub("", s))
+        s = _RES_TIER.sub(lambda m: _RES_NORM.get(m[1].casefold(), m[1].casefold()), _ARC_TAIL.sub("", s))
         rts = _RUNTIME_VER.findall(s)
         out = _QR106.sub("", s).strip()
-        return f"{out} {' '.join(rts)}".strip() if rts else out
-    stem = lambda s: _QR107.sub(" ", _RES_TIER.sub(" ", bare(s))).strip()
-    cat = lambda f: str(gs(f, "category")).upper()
+        return f"{out} {j1(rts)}".strip() if rts else out
+    def stem(s): return _QR107.sub(" ", _RES_TIER.sub(" ", bare(s))).strip()
+    def cat(f): return str(gs(f, "category")).upper()
     cur_addon = bool(title and src._ADDON_MAIN.search(title))
     rows = [f for f in files if (cat(f) not in _QT3 if patch else cat(f) in _QT2)
-            and not src.wrong_build(f) and not modops_add.foreign(name(f)) and (patch or cur_addon or not src._ADDON_MAIN.search(name(f)))]
+            and not src.wrong_build(f) and not modops_add.foreign(name(f)) and (patch or cur_addon or nrx(src._ADDON_MAIN, name(f)))]
     named = title and ([f for f in rows if bare(name(f)) == bare(title)] or [f for f in rows if name(f).startswith(clean_title)])
-    since = (epoch(cur_row) if is_dict(cur_row) else 0) or str(own) == str(entry.get("fileid")) and entry.get("file_date_epoch") or 0
-    listed = any(str(f.get("fileId")) == str(own) for f in rows)
-    res_of = lambda s: _RES_NORM.get(m.group(1).casefold(), m.group(1).casefold()) if (m := _RES_TIER.search(_ARC_TAIL.sub("", s))) else ""
-    cur_res, tier_l = res_of(title), cfo(texture_tier)
-    allow_single = len(rows) == 1 and not entry.get("_shared_modid") and (cur_row is None or cat(cur_row) in _QT1)
+    since = (epoch(cur_row) if is_dict(cur_row) else 0) or _c0 == gs_s(entry, "fileid") and entry.get("file_date_epoch") or 0
+    listed = any(gs_s(f, "fileId") == _c0 for f in rows)
+    def res_of(s): return _RES_NORM.get(m[1].casefold(), m[1].casefold()) if (m := _RES_TIER.search(_ARC_TAIL.sub("", s))) else ""
+    cur_res = res_of(title)
+    tier_l = cfo(texture_tier)
+    allow_single = leq(rows, 1) and ng(entry, "_shared_modid") and (cur_row is None or cat(cur_row) in _QT1)
     pool = list(named) if named or patch else (list(rows) if not title or allow_single else [])
     up_ids = set()
-    can_up = bool(tier_l == "4k" and cur_res == "2k" and not entry.get("variants") and not patch and title)
-    if can_up:
+    if (can_up := bool(tier_l == "4k" and cur_res == "2k" and ng(entry, "variants") and not patch and title)):
         cur_stem = stem(title)
         ref_sz = int(
-            (cur_row or {}).get("sizeInBytes") or entry.get("size_bytes")
+            og(cur_row, "sizeInBytes") or entry.get("size_bytes")
             or max((int(gnum(x, "sizeInBytes")) for x in pool if res_of(name(x)) == "2k"), default=0)
         )
         seen_ids = {f.get("fileId") for f in pool}
@@ -208,7 +213,7 @@ def newer_files(entry, files, installed, own, *, texture_tier=None):  # same tit
         return listed and not (epoch(f) or since) and bool(x and y) and (a, b) == (c, d)
     ok_ver = lambda f: (
         bool(v := gs(f, "version")) and not modops.version_newer(installed, v) and not (since and 0 < epoch(f) < since - 86400)
-        if f.get("fileId") in up_ids
+        if gin(f, "fileId", up_ids)
         else modops.version_newer(gs(f, "version"), installed) and not 0 < epoch(f) <= since
     )
     cands = [f for f in pool if ok_ver(f) and not variant(f)]
@@ -222,16 +227,18 @@ def newer_files(entry, files, installed, own, *, texture_tier=None):  # same tit
         if cand == "4k": return False
         if not cand: return has_4k
         if cand == "2k" and any(
-            u.get("fileId") in up_ids and not modops.version_newer(gs(f, "version"), gs(u, "version"))
+            gin(u, "fileId", up_ids) and not modops.version_newer(gs(f, "version"), gs(u, "version"))
             for u in cands
         ): return True
         return cand != cur_res
     return [f for f in cands if not wrong_res(f)]
 def update_lookups(ctx, modids, repos, *, files, latest, query=None):
     import modops, modops_sources
-    cache, down = update_cache(ctx), []
+    cache = update_cache(ctx)
+    down = []
     if query and (until := cache.get("cooldown_until")): down.append(modops.ModopsError(f"Nexus metadata API rate limited until {time.ctime(until)}"))
-    need = [] if down or not query else sorted((m for m in dict.fromkeys(int(m) for m in modids if str(m).isdigit()) if cache.get(f"update:{m}") is None), key=lambda m: (cache.rows.get(f"update:{m}") or [0])[0])
+    need = [] if down or not query else sk((m for m in dict.fromkeys(int(m) for m in modids if str(m).isdigit()) if gno(cache, f"update:{m}")),
+            lambda m: (cache.rows.get(f"update:{m}") or [0])[0])
     def nexus(mid, call=None):
         if query and not call and (rows := cache.get(f"update:{mid}")) is not None: return rows
         if down: raise down[0].with_traceback(None)
@@ -240,7 +247,11 @@ def update_lookups(ctx, modids, repos, *, files, latest, query=None):
             s = str(e)
             if _QR111.search(s): down.append(e)
             if query and _QR112.search(s):
-                cache.put("cooldown_until", wait := max(1, min(int(m[1]), 86400)) if (m := re.search(r"Retry-After (\d+)s", s)) else (3600 if "quota" in s.lower() else 180), cache.clock() + wait)
+                cache.put("cooldown_until",
+                        wait := max(1,
+                                min(vi(m, 1),
+                                        86400)) if (m := re.search(r"Retry-After (\d+)s",
+                                                s)) else (3600 if "quota" in s.lower() else 180), cache.clock() + wait)
             raise
         if query and not call: cache.put(f"update:{mid}", 86400, rows)
         return rows
@@ -257,18 +268,19 @@ def _cached(key, ttl, path, shape, *, secret, breaker, cache, transport=None):
     value = shape(_get(path, secret, breaker=breaker, transport=transport))
     return cache.put(key, ttl(value) if callable(ttl) else ttl, value) or value
 def md5_search(md5, **kw):
-    if not _QR114.fullmatch(md5): raise ValueError("md5 must be 32 lowercase hex characters")
-    return _cached(f"md5:{md5}", lambda v: 604800 if v else 3600, f"games/{GAME}/mods/md5_search/{md5}.json", lambda b: [{"modId": r["mod"]["mod_id"], "fileId": r["file_details"]["file_id"]} for r in b or []], **kw)
+    if nfm(_QR114, md5): raise ValueError("md5 must be 32 lowercase hex characters")
+    return _cached(f"md5:{md5}", lambda v: 604800 if v else 3600, 'games/{}/mods/md5_search/{}.json'.format(GAME, md5),
+            lambda b: [{"modId": sub2(r, "mod", "mod_id"), "fileId": sub2(r, "file_details", "file_id")} for r in b or []], **kw)
 def _premium_file(ctx, key, row, opener, suffixes, **kw):
     import modops, modops_net
     for link in _get("games/{}/mods/{}/files/{}/download_link.json".format(GAME, *key), kw["secret"], breaker=kw["breaker"], transport=kw["transport"]) or ():
         with _sup(modops_net.NetRefused):
-            modops_net.check_url(url := urllib.parse.quote(str(link["URI"]), safe="%/:=&?~+!$,;'@()*[]"), (), host_suffixes=suffixes)
+            modops_net.check_url(url := urllib.parse.quote(vs(link, "URI"), safe="%/:=&?~+!$,;'@()*[]"), (), host_suffixes=suffixes)
             break
     else: raise NexusApiError("NO_LINK")
     name = text_of(row.get("archive"))
     sent = urllib.parse.unquote(url.split("?")[0].rsplit("/", 1)[-1])
-    if not name.lower().endswith(_QT0): name = sent
+    if new(name.lower(), _QT0): name = sent
     path = modops._free_path(ctx.downloads / modops.archive_name(name), "-")
     part = path.with_name(path.name + ".part")
     digest = hashlib.md5()
@@ -276,7 +288,7 @@ def _premium_file(ctx, key, row, opener, suffixes, **kw):
         with opener.open(urllib.request.Request(url, headers={"User-Agent": HEADERS["User-Agent"]}), timeout=90) as answer, open(part, "wb") as out:
             while chunk := answer.read(1 << 20): digest.update(chunk), out.write(chunk)
         found = digest.hexdigest()
-        if row.get("md5") != found and {"modId": key[0], "fileId": key[1]} not in md5_search(found, **kw): raise NexusApiError("HASH_MISMATCH")
+        if gne(row, "md5", found) and {"modId": key[0], "fileId": key[1]} not in md5_search(found, **kw): raise NexusApiError("HASH_MISMATCH")
         os.replace(part, path)
     finally: unlink_ok(part)
     return path, found
@@ -285,23 +297,24 @@ def premium_files(ctx, wanted, *, breaker=None, transport=None, opener=None):
     if not wanted or (secret := read_credential()) is None: return
     br = breaker or Breaker(cap=9 * len(wanted) + 9)
     suffixes = read_json(modops.ROOT / 'config/network-closure.json')["nexus_cdn_suffixes"]
-    kw = {"secret": secret, "breaker": br, "transport": transport, "cache": MetaCache(None)}
+    kw = mk('secret breaker transport cache', secret, br, transport, MetaCache(None))
     opener = opener or modops_net.build_opener((), host_suffixes=suffixes)
     with secret:
-        try: premium = (_get("users/validate.json", secret, breaker=br, transport=transport) or {}).get("is_premium") is True
+        try: premium = gis(_get("users/validate.json", secret, breaker=br, transport=transport) or {}, "is_premium")
         except NexusApiError as exc: premium = print(f"[acquire] Nexus account not checked: {exc.code}")
         for key, row in wanted.items() if premium else ():
-            for last in (False, True):  # the second try asks for a fresh link
+            for last in _QT995:  # the second try asks for a fresh link
                 try: got = _premium_file(ctx, key, row, opener, suffixes, **kw)
                 except Exception as exc:  # one file never stops the others
-                    code, wait = getattr(exc, "code", type(exc).__name__), br.until - br.clock()
+                    code = getattr(exc, "code", type(exc).__name__)
+                    wait = br.until - br.clock()
                     if ga(exc, "errno") == errno.ENOSPC: raise
                     if code == "HTTP_403": br.state = "CLOSED"  # this file only: the account was accepted above
                     if br.state == "OPEN_QUOTA" and wait <= 3700:
-                        print(f"[acquire] Nexus 每小時額度用完，{wait / 60:.0f} 分鐘後自動繼續。")
+                        print('[acquire] Nexus 每小時額度用完，{:.0f} 分鐘後自動繼續。'.format(wait / 60))
                         br.sleep(max(0, wait))
                     elif br.state != "CLOSED": return print(f"[acquire] Nexus Premium stopped: {br.state}")
-                    elif last: print(f"[acquire] {row['name']}: Nexus Premium download failed ({code}); it stays on the download page")
+                    elif last: print('[acquire] {}: Nexus Premium download failed ({}); it stays on the download page'.format(row['name'], code))
                 else:
                     yield key, *got
                     break

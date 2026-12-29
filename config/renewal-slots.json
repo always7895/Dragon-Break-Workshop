@@ -1738,7 +1738,7 @@
         },
         {
           "id": "vanilla-pbr-aio-141990",
-          "modid": 141990,
+          "modid": 174091,
           "name": "Vanilla PBR AIO",
           "quality_tier": 4,
           "supersedes": [
@@ -1817,7 +1817,10 @@
             "1.6.1170",
             "1.7.104"
           ],
-          "save_safe": true
+          "save_safe": true,
+          "requires_hardware": {
+            "trp_eligible": true
+          }
         }
       ]
     },
@@ -2175,20 +2178,6 @@
           ],
           "save_safe": false,
           "modid": 37061
-        },
-        {
-          "id": "simplicity-of-sea",
-          "name": "Simplicity of Sea",
-          "quality_tier": 3,
-          "supersedes": [
-            "realistic-water-two",
-            "water-for-enb"
-          ],
-          "plugins": [
-            "water mod.esp"
-          ],
-          "save_safe": false,
-          "modid": 56520
         }
       ]
     },
@@ -2313,7 +2302,7 @@
         {
           "id": "simplicity-of-snow",
           "name": "Simplicity of Snow",
-          "quality_tier": 2,
+          "quality_tier": 3,
           "plugins": [
             "Simplicity of Snow.esp"
           ],
@@ -2458,7 +2447,8 @@
           "plugins": [
             "Ordinator - Perks of Skyrim.esp"
           ],
-          "save_safe": false
+          "save_safe": false,
+          "modid": 1137
         },
         {
           "id": "vokrii",
@@ -2467,7 +2457,8 @@
           "plugins": [
             "Vokrii - Minimalistic Perks of Skyrim.esp"
           ],
-          "save_safe": false
+          "save_safe": false,
+          "modid": 26176
         },
         {
           "id": "adamant",
@@ -2772,7 +2763,8 @@
           ],
           "save_safe": true
         }
-      ]
+      ],
+      "slot_role": "foundation"
     },
     {
       "slot_id": "female-body-physics",
@@ -2795,7 +2787,9 @@
           ],
           "save_safe": false
         }
-      ]
+      ],
+      "slot_role": "addon",
+      "requires_slot": "female-body"
     },
     {
       "slot_id": "male-body",
@@ -2819,7 +2813,8 @@
           ],
           "save_safe": true
         }
-      ]
+      ],
+      "slot_role": "foundation"
     },
     {
       "slot_id": "npc-face-merger",
@@ -3264,7 +3259,10 @@
           ],
           "dll": false,
           "plugins": [],
-          "save_safe": true
+          "save_safe": true,
+          "requires_hardware": {
+            "vram_min_gib": 20
+          }
         }
       ]
     },
@@ -3517,19 +3515,6 @@
           },
           "plugins": [],
           "save_safe": true
-        },
-        {
-          "id": "wheeler-refined-167380",
-          "modid": 167380,
-          "name": "WHEELER - Refined",
-          "quality_tier": 3,
-          "dll": true,
-          "runtimes": [
-            "1.6.1170",
-            "1.7.104"
-          ],
-          "plugins": [],
-          "save_safe": true
         }
       ]
     },
@@ -3660,7 +3645,9 @@
           ],
           "save_safe": false
         }
-      ]
+      ],
+      "exclusive": false,
+      "kind": "curated-group"
     },
     {
       "slot_id": "engine-bug-fixes",
@@ -3854,6 +3841,177 @@
           ],
           "plugins": [],
           "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "ocean-ice-shader",
+      "category": "4 Lighting, weather, water, sky",
+      "nexus_category": "Environmental",
+      "save_safe_default": true,
+      "search_terms": [
+        "Simplicity of Sea",
+        "ocean ice shader"
+      ],
+      "known_candidates": [
+        {
+          "id": "simplicity-of-sea",
+          "name": "Simplicity of Sea",
+          "quality_tier": 3,
+          "plugins": [
+            "water mod.esp"
+          ],
+          "save_safe": false,
+          "modid": 56520
+        }
+      ]
+    },
+    {
+      "slot_id": "quick-wheel-menu-theme",
+      "category": "2 UI, HUD, QoL",
+      "nexus_category": "User Interface",
+      "save_safe_default": true,
+      "slot_role": "addon",
+      "requires_slot": "quick-wheel-menu",
+      "search_terms": [
+        "Wheeler Refined",
+        "Wheeler skin"
+      ],
+      "known_candidates": [
+        {
+          "id": "wheeler-refined-167380",
+          "modid": 167380,
+          "name": "WHEELER - Refined",
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "plugins": [],
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "character-face-details",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "Hair and Face",
+      "exclusive": false,
+      "kind": "curated-group",
+      "save_safe_default": true,
+      "search_terms": [
+        "Hvergelmir Brows",
+        "Beards",
+        "Better Teeth"
+      ],
+      "known_candidates": [
+        {
+          "id": "hvergelmir-brows-1062",
+          "modid": 1062,
+          "name": "Hvergelmir's Aesthetics - Brows",
+          "quality_tier": 3,
+          "detail_part": "brows"
+        },
+        {
+          "id": "beards-1067",
+          "modid": 1067,
+          "name": "Hvergelmir's Aesthetics - Beards",
+          "quality_tier": 3,
+          "detail_part": "beards"
+        },
+        {
+          "id": "better-teeth-18235",
+          "modid": 18235,
+          "name": "Better Teeth for Human Races SE",
+          "quality_tier": 3,
+          "detail_part": "teeth"
+        }
+      ]
+    },
+    {
+      "slot_id": "leveled-list-loot",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "nexus_category": "Gameplay",
+      "save_safe_default": false,
+      "search_terms": [
+        "Dynamic Container Loot",
+        "Open World Loot"
+      ],
+      "known_candidates": [
+        {
+          "id": "dynamic-container-loot-172018",
+          "modid": 172018,
+          "name": "Dynamic Container Loot",
+          "quality_tier": 3
+        }
+      ]
+    },
+    {
+      "slot_id": "currency-overhaul",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "nexus_category": "Gameplay",
+      "save_safe_default": false,
+      "search_terms": [
+        "C.O.I.N. Coins of Interesting Nature"
+      ],
+      "known_candidates": [
+        {
+          "id": "coin-51439",
+          "modid": 51439,
+          "name": "C.O.I.N. - Coins of Interesting Nature",
+          "quality_tier": 3
+        }
+      ]
+    },
+    {
+      "slot_id": "barter-economy",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "nexus_category": "Gameplay",
+      "save_safe_default": true,
+      "search_terms": [
+        "Trade and Barter"
+      ],
+      "known_candidates": [
+        {
+          "id": "trade-and-barter-23081",
+          "modid": 23081,
+          "name": "Trade and Barter",
+          "quality_tier": 3
+        }
+      ]
+    },
+    {
+      "slot_id": "crafting-overhaul",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "nexus_category": "Crafting",
+      "save_safe_default": false,
+      "search_terms": [
+        "Complete Crafting Overhaul Remastered"
+      ],
+      "known_candidates": [
+        {
+          "id": "ccor-28608",
+          "modid": 28608,
+          "name": "Complete Crafting Overhaul Remastered",
+          "quality_tier": 3
+        }
+      ]
+    },
+    {
+      "slot_id": "npc-crafting-service",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "nexus_category": "Gameplay",
+      "save_safe_default": true,
+      "search_terms": [
+        "Honed Metal"
+      ],
+      "known_candidates": [
+        {
+          "id": "honed-metal-61015",
+          "modid": 61015,
+          "name": "Honed Metal",
+          "quality_tier": 3
         }
       ]
     }

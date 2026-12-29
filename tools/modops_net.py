@@ -1,5 +1,7 @@
 import hashlib, ipaddress, json, os, re, ssl, urllib.parse, urllib.request
-from modops_shared import is_text, load_consts
+from modops_shared import (
+    is_text, load_consts, cfin, lgt, nfm,
+)
 load_consts(globals(), "net_c")
 MAX_REDIRECTS, TIMEOUT, MAX_BYTES, MAX_JSON, CHUNK = 5, 60, 4 << 30, 25 << 20, 1 << 20
 class NetRefused(RuntimeError):
@@ -27,7 +29,7 @@ def check_url(url, hosts, *, loopback=False, host_suffixes=()):
     return u
 def require_pin(sha256):
     value = sha256 if is_text(sha256) else ""
-    if not HEX64.fullmatch(value.lower()): raise NetRefused("UNPINNED_ARTIFACT_BLOCKED", repr(sha256))
+    if nfm(HEX64, value.lower()): raise NetRefused("UNPINNED_ARTIFACT_BLOCKED", repr(sha256))
     return value.lower()
 class Redirects(urllib.request.HTTPRedirectHandler):
     def __init__(self, hosts, limit=MAX_REDIRECTS, suffixes=()): self.hosts, self.max_redirections, self.suffixes = frozenset(hosts), limit, tuple(suffixes)
@@ -36,29 +38,28 @@ class Redirects(urllib.request.HTTPRedirectHandler):
         new_host = check_url(newurl, self.hosts, host_suffixes=self.suffixes).hostname
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new is not None and new_host != urllib.parse.urlsplit(req.full_url).hostname:
-            for name in [h for h in new.headers if h.casefold() in AUTH_HEADERS]: del new.headers[name]
-            for name in [h for h in new.unredirected_hdrs if h.casefold() in AUTH_HEADERS]: del new.unredirected_hdrs[name]
+            for name in [h for h in new.headers if cfin(h, AUTH_HEADERS)]: del new.headers[name]
+            for name in [h for h in new.unredirected_hdrs if cfin(h, AUTH_HEADERS)]: del new.unredirected_hdrs[name]
         return new
 def build_opener(hosts, *, redirects=MAX_REDIRECTS, host_suffixes=()):
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ssl.create_default_context()), Redirects(hosts, redirects, host_suffixes))
 def _read(opener, req, timeout, max_bytes):
     with opener.open(req, timeout=timeout) as resp: data = resp.read(max_bytes + 1)
-    if len(data) > max_bytes: raise NetRefused("RESPONSE_TOO_LARGE", str(max_bytes))
+    if lgt(data, max_bytes): raise NetRefused("RESPONSE_TOO_LARGE", str(max_bytes))
     return data
 def loopback_get(url, *, opener=None, timeout=5, max_bytes=1 << 20):
     check_url(url, (), loopback=True)
-    op = opener or build_opener((), redirects=0)
-    return _read(op, urllib.request.Request(url), timeout, max_bytes)
+    return _read((opener or build_opener((), redirects=0)), urllib.request.Request(url), timeout, max_bytes)
 def fetch_to_file(url, dest, *, hosts, sha256=None, md5=None, host_suffixes=(), headers=None, opener=None, timeout=TIMEOUT, max_bytes=MAX_BYTES, redirects=MAX_REDIRECTS):
     if (sha256 is None) == (md5 is None): raise NetRefused("UNPINNED_ARTIFACT_BLOCKED", "one of sha256 or md5")
     pin = require_pin(sha256) if md5 is None else str(md5).lower()
-    if not (HEX64 if md5 is None else HEX32).fullmatch(pin): raise NetRefused("UNPINNED_ARTIFACT_BLOCKED", repr(md5))
+    if nfm(HEX64 if md5 is None else HEX32, pin): raise NetRefused("UNPINNED_ARTIFACT_BLOCKED", repr(md5))
     check_url(url, hosts, host_suffixes=host_suffixes)
     digest = hashlib.new("sha256" if md5 is None else "md5")
     size = 0
     req = urllib.request.Request(url, headers=dict(headers or {}))
     op = opener or build_opener(hosts, redirects=redirects, host_suffixes=host_suffixes)
-    part = f"{dest}.{os.getpid()}.part"
+    part = '{}.{}.part'.format(dest, os.getpid())
     try:
         with op.open(req, timeout=timeout) as resp, open(part, "wb") as out:
             while chunk := resp.read(CHUNK):

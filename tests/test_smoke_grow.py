@@ -173,7 +173,7 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
         def fail_after(ctx, *, fix):
             self.assertFalse(old_s.exists())
             modops.write_profile(ctx, [ex, late]), created.extend(ctx._modops_created_separators)
-            at(any(p.name.startswith("一、修正與框架") for p in created))
+            at(any(p.name.startswith("十二、相容補丁") for p in created))
             raise StopAfterSort()
         with contextlib.ExitStack() as st:
             for p in (po(modops, "build_identity", "offline"), po(modops, "ensure_7zip", self.base / "7z.exe"),

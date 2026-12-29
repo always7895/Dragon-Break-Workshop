@@ -1,9 +1,11 @@
 import collections, operator
 import modops_bashtags as bashtags
-from modops_shared import load_consts
+from modops_shared import (
+    load_consts, gd, gf, gin, gt, sub2, lgt, nany,
+)
 load_consts(globals(), "conflict_rules_c")
 RECORD_CLASS_ORDER = (NEEDS_PATCH, FORWARD_TAGGED, FORWARD_A, KEPT)
-WHITELIST_TAGS = tuple(sorted({real for names in bashtags.PHASE1_TAGS.values() for real in names if bashtags.TAG_FACTS.get(real, {}).get("phase1") in _QT0}))
+WHITELIST_TAGS = tuple(sorted({real for names in bashtags.PHASE1_TAGS.values() for real in names if gin(gd(bashtags.TAG_FACTS, real), "phase1", _QT0)}))
 PARTIAL_TAG_WHOLE_SUBRECORDS = {"C.Climate": frozenset({"XCCM"})}
 NEVER_WHOLE = frozenset({_QT100})
 def whitelisted(record_type, subrecord, tag_names=None):
@@ -12,8 +14,9 @@ def whitelisted(record_type, subrecord, tag_names=None):
     if sub.startswith("~") or (rtype, sub) in NEVER_WHOLE: return False
     wanted = WHITELIST_TAGS if tag_names is None else [t for t in WHITELIST_TAGS if t in {x for n in tag_names for x in bashtags.TAG_ALIASES.get(n, [n])}]
     for tag in bashtags.tags_covering(rtype, sub, wanted):
-        if bashtags.TAG_FACTS[tag]["partial_subrecord"] and sub not in PARTIAL_TAG_WHOLE_SUBRECORDS.get(tag, ()): continue
-        if not any(bashtags.TAG_FACTS[o]["partial_subrecord"] and sub not in PARTIAL_TAG_WHOLE_SUBRECORDS.get(o, ()) for o in bashtags.tags_covering(rtype, sub, list(bashtags.TAG_COVERAGE)) if o in bashtags.TAG_FACTS):
+        if sub2(bashtags.TAG_FACTS, tag, "partial_subrecord") and sub not in gt(PARTIAL_TAG_WHOLE_SUBRECORDS, tag): continue
+        if nany((sub2(bashtags.TAG_FACTS, o, "partial_subrecord") and sub not in gt(PARTIAL_TAG_WHOLE_SUBRECORDS,
+                o) for o in bashtags.tags_covering(rtype, sub, list(bashtags.TAG_COVERAGE)) if o in bashtags.TAG_FACTS)):
             return True
     return False
 def base_plugin(plugin, holders, masters, position):
@@ -28,7 +31,7 @@ def pure_addition(loser_items, loser_base_items, winner_items):
     return loser > base and not (base - loser) and bool((loser - base) - winner)
 def resolve_a(winner, differing, masters, position):
     pool = [p for p in differing if p not in masters.get(winner, frozenset())]
-    return max(pool, key=position.__getitem__, default=None), "LAST_IN_LOAD_ORDER" if len(pool) > 1 else "SINGLE_LOSER"
+    return max(pool, key=position.__getitem__, default=None), "LAST_IN_LOAD_ORDER" if lgt(pool, 1) else "SINGLE_LOSER"
 def classify_group(record_type, subrecord, winner, kind, rows, masters, position, group_whitelisted=None):
     if group_whitelisted is None: group_whitelisted = whitelisted(record_type, subrecord)
     own = masters.get(winner, frozenset())
@@ -38,7 +41,7 @@ def classify_group(record_type, subrecord, winner, kind, rows, masters, position
         newer = row.get("newer")  # a master of the winner that loads after this loser set the winner's value
         if loser in own: out[loser] = (KEPT, "WINNER_MASTERS_LOSER")
         elif subrecord in SCRIPTS: out[loser] = (NEEDS_PATCH, "VMAD_REPORT_ONLY")
-        elif row["tagged"] and row.get("tag_whitelisted", False) and not newer: out[loser] = (FORWARD_TAGGED, "TAG")
+        elif row["tagged"] and gf(row, "tag_whitelisted") and not newer: out[loser] = (FORWARD_TAGGED, "TAG")
         elif subrecord in NAMES_TEXT: out[loser] = (NEEDS_PATCH, "TAG_GROUP_DEFERRED") if row["tagged"] else (KEPT, "NAMES_TEXT_WITHOUT_TAG")
         elif kind == "A" and not newer: untagged_a.append(loser)
         elif row["tagged"] and not newer: out[loser] = (NEEDS_PATCH, "TAG_GROUP_DEFERRED")

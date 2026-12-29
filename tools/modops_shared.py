@@ -823,3 +823,120 @@ def aside_owner(target):
     marker.write_text(json.dumps(owner_record()), encoding="utf-8")
     try: yield marker
     finally: marker.unlink(missing_ok=True)
+def is_cloud_reparse(path, st=None):
+    p = Path(path)
+    if p.is_symlink(): return False
+    tag = __import__("modops_win32").reparse_tag(p) or getattr(st, "st_reparse_tag", 0)
+    return (tag & 0xFFFF0000) == 0x90000000
+def is_unsafe_reparse(path):
+    p = Path(path)
+    if p.is_symlink(): return True
+    try: st = os.lstat(p)
+    except OSError: return False
+    if not (getattr(st, "st_file_attributes", 0) & 0x400): return False
+    return not is_cloud_reparse(p, st)
+def mk(ks, *vals): return dict(zip(ks.split(), vals))
+def mku(base, ks, *vals): return {**base, **dict(zip(ks.split(), vals))}
+def gg(d, ks): return tuple(d.get(k) for k in ks.split())
+def gv(d, ks): return tuple(d[k] for k in ks.split())
+def geq(d, k, v): return d.get(k) == v
+def gne(d, k, v): return d.get(k) != v
+def gin(d, k, s): return d.get(k) in s
+def gnin(d, k, s): return d.get(k) not in s
+def gis(d, k): return d.get(k) is True
+def gfl(d, k): return d.get(k) is False
+def gno(d, k): return d.get(k) is None
+def gok(d, k): return d.get(k) is not None
+def ng(d, k): return not d.get(k)
+def gb(d, k): return bool(d.get(k))
+def gs_s(d, k): return str(d.get(k))
+def og(d, k): return (d or {}).get(k)
+def gf(d, k): return d.get(k, False)
+def cfk(d, k): return d[k].casefold()
+def gcf(d, k): return str(d.get(k) or "").casefold()
+def cfin(x, s): return x.casefold() in s
+def cfnin(x, s): return x.casefold() not in s
+def cfeq(x, y): return x.casefold() == y
+def cfne(x, y): return x.casefold() != y
+def veq(d, k, v): return d[k] == v
+def vne(d, k, v): return d[k] != v
+def vin(d, k, s): return d[k] in s
+def vno(d, k): return d[k] is None
+def vok(d, k): return d[k] is not None
+def sub2(d, k1, k2): return d[k1][k2]
+def sl(x): return x.replace("\\", "/")
+def slcf(x): return x.replace("\\", "/").casefold()
+def dec_u(b): return b.decode("utf-8")
+def dec_r(b): return b.decode("utf-8", "replace")
+def enc_u(s): return s.encode("utf-8")
+def jc(xs): return ", ".join(xs)
+def jn(xs): return "\n".join(xs)
+def j0(xs): return "".join(xs)
+def j1(xs): return " ".join(xs)
+def nn(a, b): return a if a is not None else b
+def rm_tree(p): shutil.rmtree(p, ignore_errors=True)
+def arb_p(p, b): return atomic_replace_bytes(p, b, make_parents=True)
+def isd_ns(e): return e.is_dir(follow_symlinks=False)
+def wtext(p, s): return Path(p).write_text(s, encoding="utf-8", newline="\n")
+mkd = mk
+def is_bool(x): return type(x) is bool
+def nint(x): return type(x) is not int
+def ndict(x): return not isinstance(x, dict)
+def ntext(x): return not isinstance(x, str)
+def nlist(x): return not isinstance(x, list)
+def nany(x): return not any(x)
+def nisf(p): return not isf(p)
+def nisd(p): return not isd(p)
+def nexi(p): return not exi(p)
+def nsw(s, p): return not s.startswith(p)
+def new(s, p): return not s.endswith(p)
+def nsym(p): return not p.is_symlink()
+def leq(x, n): return len(x) == n
+def lne(x, n): return len(x) != n
+def lgt(x, n): return len(x) > n
+def lge(x, n): return len(x) >= n
+def llt(x, n): return len(x) < n
+def lle(x, n): return len(x) <= n
+def vnin(d, k, s): return d[k] not in s
+def vapp(d, k, x): d[k].append(x)
+def vget(d, k, k2, *a): return d[k].get(k2, *a)
+def vit(d, k): return d[k].items()
+def vstrip(d, k): return d[k].strip()
+def vupd(d, k, x): d[k].update(x)
+def nv(d, k): return not d[k]
+def vi(d, k): return int(d[k])
+def vs(d, k): return str(d[k])
+def vt(d, k): return tuple(d[k])
+def vl(d, k): return len(d[k])
+def vgt(d, k, v): return d[k] > v
+def vlt(d, k, v): return d[k] < v
+def vge(d, k, v): return d[k] >= v
+def vle(d, k, v): return d[k] <= v
+def nall(x): return not all(x)
+def nis(x, t): return not isinstance(x, t)
+def nrx(r, s): return not r.search(s)
+def nrm(r, s): return not r.match(s)
+def nfm(r, s): return not r.fullmatch(s)
+def lg(d, k): return len(d.get(k) or ())
+from operator import attrgetter as ag, itemgetter as ig
+def kcf(k): return lambda x: x[k].casefold()
+_E_OV = (OSError, ValueError)
+_E_OVS = (OSError, ValueError, struct.error)
+_E_OVSZ = (OSError, ValueError, struct.error, zlib.error)
+_E_OVZ = (OSError, ValueError, zlib.error)
+_E_OVT = (OSError, TypeError, ValueError)
+_E_OVTA = (AttributeError, OSError, TypeError, ValueError)
+_E_OVKTA = (AttributeError, KeyError, OSError, TypeError, ValueError)
+_E_OVKT = (KeyError, OSError, TypeError, ValueError)
+_E_VKTA = (AttributeError, KeyError, TypeError, ValueError)
+_E_KTV = (KeyError, TypeError, ValueError)
+_E_AO = (AttributeError, OSError)
+_E_AOV = (AttributeError, OSError, ValueError)
+_E_OSUB = (OSError, subprocess.SubprocessError)
+_E_TV = (TypeError, ValueError)
+_E_OVK = (KeyError, OSError, ValueError)
+def ap(xs, *a): xs.append(a[0] if len(a) == 1 else a)
+def ap_d(xs, keys, *vals): xs.append(dict(zip(keys.split(), vals)))
+def nx(it, d=None): return next(it, d)
+def sk(xs, key, *, rev=False): return sorted(xs, key=key, reverse=rev)
+def upd_k(d, keys, *vals): d.update(zip(keys.split(), vals))

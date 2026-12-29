@@ -435,14 +435,20 @@
       "category_words": "\\b(?:skeleton|body rig)\\b"
     },
     {
-      "group": "body",
+      "group": "female-body-mesh",
       "modids": [
-        198,
-        30174,
+        198
+      ],
+      "match_words": "\\b(?:cbbe|bhunp|unp|female body replacer)\\b",
+      "category_words": "\\b(?:female body replacer|female body shape)\\b"
+    },
+    {
+      "group": "male-body-mesh",
+      "modids": [
         46311
       ],
-      "match_words": "\\b(?:cbbe|3ba|himbo|bhunp|body replacer)\\b",
-      "category_words": "\\b(?:body replacer|body shape)\\b"
+      "match_words": "\\b(?:himbo|the new gentleman|tng|sos|male body replacer)\\b",
+      "category_words": "\\b(?:male body replacer|male body shape)\\b"
     },
     {
       "group": "ui-skin",

@@ -757,7 +757,7 @@ class V1112bSeededPropertiesP1ToP19(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             for i in range(12):
-                bad = b"ModA\n" + bytes([r.choice((0x00, 0x80, 0x8F, 0x9F))]) + b"ModB\n"
+                bad = b"ModA\n" + bytes([r.choice((0x00, 0x81, 0x8D, 0x8F, 0x90, 0x9D))]) + b"ModB\n"
                 p = put(root / f"bad{i}.txt", bad)
                 with self.assertRaises(ValueError):
                     shared.profile_text(p)

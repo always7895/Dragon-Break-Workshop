@@ -350,3 +350,81 @@ def dxgi_adapter_info(adapter_luid=None):
         finally: _com_release(fac)
         return best[1] if best is not None else None
     except _ERR: return None
+
+
+def reparse_tag(path):
+    if os.name != "nt": return 0
+    try:
+        find, close = apis("kernel32", "FindFirstFileW:V S V,FindClose:I V")
+        data = struct_t("_FindDataW", "dw:U*11,name:WC*274")()
+        h = find(str(path).rstrip("\\/"), _BY(data))
+        if h in (None, _INVALID): return 0
+        try: return int(data.dw[9]) if data.dw[0] & 0x400 else 0
+        finally: close(h)
+    except _ERR: return 0
+
+
+_DEVMODEW = struct_t(
+    "_DEVMODEW",
+    "dev:WC*32,spec:W2,drv:W2,sz:W2,extra:W2,fields:D,pad:U8*104,bits:D,w:D,h:D,flags:D,hz:D,tail:U8*32",
+)
+_ADV_COLOR_INFO = struct_t("_AdvColorInfo", "type:U,size:U,luid:LUID,id:U,val:U,enc:U,bpc:U")
+
+
+def enum_display_settings(device_name=None):
+    if os.name != "nt": return None
+    try:
+        dm = _DEVMODEW(sz=_CSZ(_DEVMODEW))
+        ok = api("user32", "EnumDisplaySettingsW", _BL, w.LPCWSTR, _DW, _PT(_DEVMODEW))(device_name, 0xFFFFFFFF, _BY(dm))
+        if not ok or not dm.w or not dm.h: return None
+        return {"width": int(dm.w), "height": int(dm.h), "refresh_hz": int(dm.hz), "bits_per_pel": int(dm.bits)}
+    except _ERR: return None
+
+
+def display_advanced_color_info(adapter_luid, target_id, *, info_fn=None):
+    if os.name != "nt" and info_fn is None: return None
+    try:
+        pair = _luid_pair(adapter_luid)
+        if pair is None: return None
+        req = _ADV_COLOR_INFO(type=9, size=_CSZ(_ADV_COLOR_INFO), luid=LUID(low=pair[1], high=ctypes.c_long(pair[0]).value), id=int(target_id))
+        fn = info_fn or api("user32", "DisplayConfigGetDeviceInfo", ctypes.c_long, _PT(_ADV_COLOR_INFO))
+        if fn(_BY(req)) != 0: return None
+        v = int(req.val)
+        en, wide = bool(v & 0x2), bool(v & 0x4)
+        return {
+            "advanced_color_supported": bool(v & 0x1), "advanced_color_enabled": en,
+            "wide_color_enforced": wide, "advanced_color_force_disabled": bool(v & 0x8),
+            "hdr10_active": bool(en and not wide), "bits_per_channel": int(req.bpc),
+        }
+    except _ERR: return None
+
+
+def cf_hydrate_placeholder(path, *, timeout_s=30.0):
+    import threading
+    p = Path(path)
+    out = {"ok": False, "method": "none", "error": None}
+    def _work():
+        if os.name == "nt":
+            try:
+                cf_fn, cl_fn = apis("kernel32", "CreateFileW:H S D D V D D H,CloseHandle:B H")
+                h = cf_fn(str(p), 0x80000000, 7, None, 3, 0x02000000, None)
+                if h and h != _INVALID:
+                    try:
+                        hy = api("cldapi", "CfHydratePlaceholder", ctypes.c_long, _HD, ctypes.c_int64, ctypes.c_int64, _DW, _VP)
+                        if hy(h, 0, -1, 0, None) >= 0:
+                            out.update(ok=True, method="cfapi")
+                            return
+                    finally: cl_fn(h)
+            except _ERR: pass
+        try:
+            with open(p, "rb") as fh:
+                while fh.read(65536): pass
+            out.update(ok=True, method="read")
+        except OSError as exc:
+            out["error"] = f"WinError {getattr(exc, 'winerror', None)}: {exc}"
+    th = threading.Thread(target=_work, daemon=True)
+    th.start()
+    th.join(max(0.05, float(timeout_s)))
+    if th.is_alive():
+        return {"ok": False, "method": "timeout", "error": f"HYDRATE_TIMEOUT:{timeout_s}s"}
+    return out

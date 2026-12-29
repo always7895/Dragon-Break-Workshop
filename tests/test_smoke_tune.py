@@ -449,7 +449,7 @@ class TuneSmoke(_TuneSmokeMix, unittest.TestCase):
             modops_stability.readback(self.ctx, hardware=self.hardware)
             ain("AutoHDREnable=1", reg[exe.casefold()])  # dry run and readback never write
             tune(self.ctx, hardware=self.hardware)
-            ae("SwapEffectUpgradeEnable=1;AutoHDREnable=0;", reg[exe.casefold()])
+            ae("SwapEffectUpgradeEnable=1;AutoHDREnable=2096;", reg[exe.casefold()])
             run.assert_not_called()  # no fsutil / powercfg
             audit.assert_not_called()  # no host-wide GameDVR or power steps
             backups = list(self.ctx.profile_dir.glob("os-optimize-backup-*.json"))

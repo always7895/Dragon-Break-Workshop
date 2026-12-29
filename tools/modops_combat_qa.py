@@ -1,17 +1,20 @@
 import contextlib, math, subprocess, threading, time
 from pathlib import Path
-from modops_shared import _unverified, is_dict, is_seq, load_consts, read_json_or, ga, gmap, gseq, is_list, is_int, gnum, g0, gs, push, g2
+from modops_shared import (
+    _unverified, is_dict, is_seq, load_consts, read_json_or, ga, gmap, gseq, is_list, is_int, gnum, g0, gs, push, g2, geq,
+    gfl, gg, gin, gis, gne, mk, ng, og, sub2, veq, vne, lgt, ndict, vapp, vget, vit, nv, vgt, vlt,
+)
 from modops_worldqa import _qa_step_guard, _try_or
 _CT = load_consts(globals(), "combat_qa")
-globals().update({"_" + k.upper(): tuple(v) if is_list(v) else v for k, v in _CT["meta"].items()})
-POSES = {k: (q, {**TPOSE_CHOICES, **ec}) for k, (q, ec) in _CT["poses"].items()}
+globals().update({"_" + k.upper(): tuple(v) if is_list(v) else v for k, v in vit(_CT, "meta")})
+POSES = {k: (q, {**TPOSE_CHOICES, **ec}) for k, (q, ec) in vit(_CT, "poses")}
 _NEED_DUMMY = frozenset(_QT5)
 class _CombatStop(Exception): pass
 class CombatBudgetError(RuntimeError): pass
 def _num(v): return type(v) in (int, float) and math.isfinite(v)
 def flag(name, want=True): return lambda s: s.get(name) is want
-def _T(s, *ks): return all(s.get(k) is True for k in ks)
-def _F(s, k): return s.get(k) is False
+def _T(s, *ks): return all(gis(s, k) for k in ks)
+def _F(s, k): return gfl(s, k)
 def _N(s, k): return gnum(s, k)
 def _must_rt(ok, code):
     if not ok: raise RuntimeError(code)
@@ -19,14 +22,16 @@ def _pick(d, ks): return {k: d.get(k) for k in ks}
 def run_combat(sender, native, capture, *, health_check, window_state, clock=time.monotonic,
                sleep=time.sleep, budget_s=COMBAT_BUDGET_S, perf_pause=None):
     from modops_worldqa import qa_at_spot, qa_input_ready
-    started, pause, ctx = clock(), perf_pause or contextlib.nullcontext, {"dummy": False}
+    started = clock()
+    pause = perf_pause or contextlib.nullcontext
+    ctx = {"dummy": False}
     result = _unverified("NOT_STARTED", groups=[], budget_s=budget_s, keys=COMBAT_KEYS, frames=[], faces=[])
     checked = lambda: _qa_step_guard(
         sender, started, budget_s, FOCUS_WAIT_S, health_check, window_state, clock, sleep,
         lambda: CombatBudgetError("COMBAT_ACTION_BUDGET"),
     )
-    verdict = lambda ok, g, b, **kw: dict(kw, status="PASS" if ok else "FAIL", reason=g if ok else b)
-    req = lambda c, **kw: native.request(c, guard=sender.guard, **kw)
+    def verdict(ok, g, b, **kw): return {**kw, 'status': "PASS" if ok else "FAIL", 'reason': g if ok else b}
+    def req(c, **kw): return native.request(c, guard=sender.guard, **kw)
     def ask(cmd, *, must_ok=True):
         checked()
         r = req(cmd)
@@ -35,9 +40,9 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         _must_rt(not must_ok or _T(r, "ok"), f"NATIVE_{cmd.upper()}_REFUSED")
         if calmed := r.get("ambient_aggressors"): result["ambient_aggressors"] = calmed
         return r
-    ask0 = lambda c: ask(c, must_ok=False)
-    state = lambda: ask("state")
-    quiet = lambda: ask0("combat_quiet") if _T(r := state(), "in_combat") else r
+    def ask0(c): return ask(c, must_ok=False)
+    def state(): return ask("state")
+    def quiet(): return ask0("combat_quiet") if _T(r := state(), "in_combat") else r
     def until(pred, timeout, *, command="state", interval=0.15, must_ok=True):
         end = min(started + budget_s, clock() + timeout)
         while True:
@@ -45,7 +50,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             if pred(r): return r, True
             if clock() >= end: return r, False
             sleep(interval)
-    wait_f = lambda k, t, w=True, **kw: until(flag(k, w), t, **kw)
+    def wait_f(k, t, w=True, **kw): return until(flag(k, w), t, **kw)
     def settle_input():
         r, ok = until(qa_input_ready, 6.0)
         if not ok:
@@ -59,7 +64,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             if _T(r := state(), "weapon_drawn"): return r
             _must_rt(wait_f("ready_weapon_input_enabled", 3.5)[1], "READY_WEAPON_PERMISSION_UNVERIFIED")
             settle_input()
-            sender.key(COMBAT_KEYS["ready_weapon"]["key"])
+            sender.key(sub2(COMBAT_KEYS, "ready_weapon", "key"))
             if (d := wait_f("weapon_drawn", 5.0))[1]: return d[0]
         c = quiet().get("in_combat")
         for _ in range(2 if c is True else 0):
@@ -107,7 +112,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     def frame(label, name=None):
         checked()
         shot = capture("combat-" + (name or label))
-        if path := shot.get("path") if is_dict(shot) else None: result["frames"].append({"label": label, "path": path})
+        if path := shot.get("path") if is_dict(shot) else None: vapp(result, "frames", {"label": label, "path": path})
         return path
     def at_spot():
         with pause():
@@ -118,7 +123,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             if not ok: push(result, "spot_misses", _pick(r, _SPOT_KEYS))
             return verdict(ok, "QA_SPOT_READ_BACK", "QA_SPOT_UNVERIFIED")
     def recenter_spot():
-        if at_spot()["status"] != "PASS": at_spot()
+        if vne(at_spot(), "status", "PASS"): at_spot()
         ask0("camera_frame")
     def engage(tries, act, pred, timeout, far=DUMMY_REACH[1]):
         res = _QT100
@@ -141,7 +146,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                 r, ok = wait_f("shout_equipped", 4.0, command="shout", must_ok=False)
                 if ok or not _T(r, "in_combat"): break
         return verdict(ok, "SHOUT_UNLOCKED_AND_EQUIPPED", "SHOUT_NOT_EQUIPPED")
-    face_framed = lambda s: _T(s, *_FACE_FLAGS) and _F(s, "weapon_drawn") and _num(d := s.get("face_distance")) and 60.0 <= d <= 160.0
+    def face_framed(s): return _T(s, *_FACE_FLAGS) and _F(s, "weapon_drawn") and _num(d := s.get("face_distance")) and 60.0 <= d <= 160.0
     def face(name, cmd):
         if _T(state(), "mounted"): return _unverified("FACE_SKIPPED_MOUNTED", subject=name)
         off = name == "khajiit"
@@ -163,16 +168,16 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             ask("face_end")
             _must_rt(wait_f("third_person", 3.0)[1], "FACE_CAMERA_NOT_RESTORED")
             ask0("camera_frame")
-            if passed := bool(ok and still and path): result["faces"].append({"subject": name, "path": path, "paths": [p for p in paths if p]})
+            if passed := bool(ok and still and path): vapp(result, "faces", {"subject": name, "path": path, "paths": [p for p in paths if p]})
             return verdict(passed, "FACE_FRAMED_SCREENSHOT", "FACE_NOT_FRAMED", subject=name, face_distance=r.get("face_distance"), screenshot=path)
-    hurt = lambda s, h0: _num(h := s.get("dummy_health")) and h < h0 - 0.01
+    def hurt(s, h0): return _num(h := s.get("dummy_health")) and h < h0 - 0.01
     def damage_probe(tries, act, timeout):
         heal()
         h0 = (before := state()).get("dummy_health")
         _must_rt(_num(h0) and h0 > 1.0, "DUMMY_HEALTH_UNVERIFIED")
         return (before, h0, *engage(tries, act, lambda s: _T(s, "dummy_dead") or hurt(s, h0), timeout, DUMMY_MELEE_REACH))
     def shot_angle(label, *, extra=False):
-        n = 1 + sum(f["label"] == label for f in result["frames"])
+        n = 1 + sum(veq(f, "label", label) for f in result["frames"])
         if extra and n < 2: return
         with pause():
             if extra: ask0("yaw_step")
@@ -180,11 +185,12 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     def light_attack():
         recenter_spot()
         if _T(state(), "shield_worn"):
-            equip("combat_weapon_2h", lambda s: s.get("right_weapon_type") in WEAPON_TWO_HANDED)
+            equip("combat_weapon_2h", lambda s: gin(s, "right_weapon_type", WEAPON_TWO_HANDED))
             ensure_drawn()
         equip("combat_weapon_1h", flag("right_is_sword"))
         ensure_drawn()
-        samples, steps = [], []
+        samples = []
+        steps = []
         def step():
             if steps: sender.key("W", min(180, 60 + 40 * len(steps)))
             steps.append(1)
@@ -216,7 +222,10 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         settle_input()
         heal()
         ask("combat_engage")
-        locked, released, btn, sig = False, None, COMBAT_KEYS["tdm_lock_on"]["button"], "graph variable TDM_TargetLock on the player"
+        locked = False
+        released = None
+        btn = sub2(COMBAT_KEYS, "tdm_lock_on", "button")
+        sig = "graph variable TDM_TargetLock on the player"
         for attempt in range(2):
             if attempt: hold_dummy()
             if not _T(first := settle_input(), "tdm_lock_known"): return _unverified("TDM_GRAPH_VARIABLE_UNREADABLE", signal=sig)
@@ -235,20 +244,22 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                 sleep(0.5)
                 ensure_drawn()
             before = settle_input()
-            st0, ev0, pos0 = before.get("stamina_current"), _N(before, "tk_dodge_events"), (before.get("pos_x"), before.get("pos_y"))
+            st0 = before.get("stamina_current")
+            ev0 = _N(before, "tk_dodge_events")
+            pos0 = (before.get("pos_x"), before.get("pos_y"))
             sent = ask0("combat_dodge")
-            accepted, seen = _T(sent, "ok") and sent.get("dodge_notify") == 1, {"dodging": False, "min_stamina": st0, "moved": 0.0}
+            accepted = _T(sent, "ok") and geq(sent, "dodge_notify", 1)
+            seen = {"dodging": False, "min_stamina": st0, "moved": 0.0}
             def watch(r):
                 seen["dodging"] |= _T(r, "tk_dodging")
                 if _num(st := r.get("stamina_current")): seen["min_stamina"] = min(seen["min_stamina"], st)
-                x = r.get("pos_x")
-                y = r.get("pos_y")
+                x, y = gg(r, 'pos_x pos_y')
                 if all(_num(v) for v in (*pos0, x, y)):
                     seen["moved"] = max(seen["moved"], math.hypot(x - pos0[0], y - pos0[1]))
             watch(sent)
             r, ev = until(lambda s: watch(s) or _N(s, "tk_dodge_events") > ev0 or _T(s, "tk_dodging") or seen["dodging"], 2.0)
             anim = bool(ev or seen["dodging"])
-            drop = bool(_num(st0) and _num(seen["min_stamina"]) and seen["min_stamina"] < st0 - 0.5)
+            drop = bool(_num(st0) and _num(seen["min_stamina"]) and vlt(seen, "min_stamina", st0 - 0.5))
             if accepted and anim: break
         return verdict(
             accepted and anim, "TK_DODGE_EVENT_ACCEPTED_AND_ANIMATION",
@@ -262,10 +273,11 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         until(lambda s: not _T(s, "tk_dodging"), 2.5)
         recenter_spot()
         heal()
-        ev0, cd0 = _N(before := state(), "dummy_stagger_events"), before.get("shout_recovery")
-        cast_of = lambda s: _num(v := s.get("shout_recovery")) and v > 0.0
-        stag_of = lambda s: any(_T(s, k) for k in _QT3) or _N(s, "dummy_stagger_events") > ev0
-        r, ev = engage(3, lambda: sender.key(COMBAT_KEYS["shout"]["key"], 1200, during=lambda: (state(), shot_angle("shout"))),
+        ev0 = _N(before := state(), "dummy_stagger_events")
+        cd0 = before.get("shout_recovery")
+        def cast_of(s): return _num(v := s.get("shout_recovery")) and v > 0.0
+        def stag_of(s): return any(_T(s, k) for k in _QT3) or _N(s, "dummy_stagger_events") > ev0
+        r, ev = engage(3, lambda: sender.key(sub2(COMBAT_KEYS, "shout", "key"), 1200, during=lambda: (state(), shot_angle("shout"))),
                        lambda s: cast_of(s) or stag_of(s), 1.5)
         shot_angle("shout", extra=True)
         return verdict(ev, "SHOUT_CAST_EVIDENCE_COOLDOWN_OR_STAGGER", "SHOUT_NOT_CAST_NO_EVIDENCE",
@@ -296,7 +308,9 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         equip("combat_weapon_1h", flag("right_is_sword"))
         ensure_drawn()
         heal()
-        km0, km_shot, km_seen = _N(ask("combat_killmove_prep"), "killmove_events"), [None], [False]
+        km0 = _N(ask("combat_killmove_prep"), "killmove_events")
+        km_shot = [None]
+        km_seen = [False]
         def check_km(s):
             if not (_T(s, "player_in_killmove") or _N(s, "killmove_events") > km0): return
             km_seen[0] = True
@@ -304,13 +318,15 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             age = s.get("killmove_age_ms")
             if (rem := max(0.0, KILLMOVE_CAPTURE_DELAY_S - (age / 1000.0 if _num(age) and age >= 0 else 0.0))) > 0: sleep(rem)
             km_shot[0] = frame("killmove")
-        ksw = lambda i: swing(*_QT104 if i % 2 == 0 else _QT105, on_tick=check_km)
-        after_km = lambda s, cond: (check_km(s), cond and not _T(s, "player_in_killmove"))[1]
-        killed = lambda s: after_km(s, _T(s, "dummy_dead"))
-        engage_dead = lambda: (ask0("combat_engage"), until(killed, 4.0))[1]
+        def ksw(i): return swing(*_QT104 if i % 2 == 0 else _QT105, on_tick=check_km)
+        def after_km(s, cond): return (check_km(s), cond and not _T(s, "player_in_killmove"))[1]
+        def killed(s): return after_km(s, _T(s, "dummy_dead"))
+        def engage_dead(): return (ask0("combat_engage"), until(killed, 4.0))[1]
         try:
             ref = r = low = None
-            swings, samples, stuck = 0, [], False
+            swings = 0
+            samples = []
+            stuck = False
             for _ in range(KILL_SWINGS * 3):
                 if swings == KILL_SWINGS or (swings and killed(r := state())): break
                 if _T(held := hold_dummy(DUMMY_MELEE_REACH, allow_dead=bool(swings)), "dummy_dead"):
@@ -322,13 +338,13 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                     if _T(low := ask0("combat_hp1"), "ok") and _num(lh := low.get("dummy_health")) and lh <= DUMMY_ONE_HEALTH_MAX: break
                 else: return _unverified("DUMMY_ONE_HEALTH_UNVERIFIED", health_after=low.get("dummy_health"))
                 if not (ref := ref or held.get("dummy_ref")): return _unverified("DUMMY_REF_UNVERIFIED")
-                if held.get("dummy_ref") != ref or low.get("dummy_ref") != ref:
+                if gne(held, "dummy_ref", ref) or gne(low, "dummy_ref", ref):
                     return verdict(False, "", "DUMMY_ACTOR_CHANGED", dummy_ref=ref, dummy_ref_now=low.get("dummy_ref"))
                 if not (_num(ld := low.get("dummy_distance")) and ld <= DUMMY_MELEE_REACH): continue
                 samples, swings = ksw(swings), swings + 1
                 r, dead = until(killed, 3.5)
                 if not dead:
-                    r, _ = until(lambda s: after_km(s, _T(s, "dummy_dead") or (s.get("attack_state") == 0 and _T(s, "third_person"))), 8.0)
+                    r, _ = until(lambda s: after_km(s, _T(s, "dummy_dead") or (geq(s, "attack_state", 0) and _T(s, "third_person"))), 8.0)
                     dead = _T(r, "dummy_dead")
                 if not dead: r, dead = engage_dead()
                 if dead: break
@@ -345,7 +361,8 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                     if _T(r, "dummy_dead") or (_num(rh := r.get("dummy_health")) and rh <= 0): break
                 if not _T(r, "dummy_dead"): r, _ = engage_dead()
             rr = r or {}
-            same, dead = r is not None and rr.get("dummy_ref") == ref, r is not None and _T(rr, "dummy_dead")
+            same = r is not None and geq(rr, "dummy_ref", ref)
+            dead = r is not None and _T(rr, "dummy_dead")
             return verdict(
                 dead and same, "DUMMY_KILLED_SAME_ACTOR", "DUMMY_ACTOR_CHANGED" if dead else "DUMMY_NOT_DEAD",
                 dummy_ref=ref, health_start=low.get("dummy_health") if low else None, health_after=rr.get("dummy_health"),
@@ -362,7 +379,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             ctx["dummy"] = False
             return verdict(gone, "DUMMY_REMOVED", "DUMMY_STILL_PRESENT")
     def mount_dismount():
-        _must_rt(any((until(lambda s: s.get("attack_state") == 0 and _F(s, "staggered"), 3.0), at_spot()["status"] == "PASS")[1] for _ in range(3)),
+        _must_rt(any((until(lambda s: geq(s, "attack_state", 0) and _F(s, "staggered"), 3.0), veq(at_spot(), "status", "PASS"))[1] for _ in range(3)),
                  "QA_SPOT_UNVERIFIED")
         last_z = []
         def landed(s):
@@ -374,7 +391,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         mounted = False
         if _F(pre := quiet(), "sitting") and _T(pre, "weapon_drawn"):
             settle_input()
-            sender.key(COMBAT_KEYS["ready_weapon"]["key"])
+            sender.key(sub2(COMBAT_KEYS, "ready_weapon", "key"))
             wait_f("weapon_drawn", 2.5, False)
         for placement in range(2):
             with pause():
@@ -382,7 +399,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                     ask("combat_remove")
                     wait_f("horse_present", 4.0, False)
                 ask("combat_horse")
-                if not until(lambda s: _T(s, "horse_present", "horse_loaded"), FACE_LOADED_WAIT_S, command="combat_horse", interval=0.3)[1]:
+                if nv(until(lambda s: _T(s, "horse_present", "horse_loaded"), FACE_LOADED_WAIT_S, command="combat_horse", interval=0.3), 1):
                     return _unverified("HORSE_NOT_LOADED")
             for _ in range(2 if placement else 1):
                 if _T(ask0("combat_mount"), "ok"):
@@ -411,7 +428,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                 sender.key("S" if n == 2 else "W", 850 if n == 3 else 750)
                 sleep(0.45)
             settle_input()
-            sender.key(COMBAT_KEYS["activate"]["key"], 360 if n else 120)
+            sender.key(sub2(COMBAT_KEYS, "activate", "key"), 360 if n else 120)
             return wait_f("mounted", 3.5, False)[1]
         dismounted = bool(mounted and any(unmount(n) for n in range(5)))
         with pause():
@@ -420,7 +437,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         bad = "MOUNT_NOT_OBSERVED" if not mounted else ("DISMOUNT_NOT_OBSERVED" if not dismounted else "HORSE_STILL_PRESENT")
         return verdict(bool(mounted and dismounted and gone), "MOUNTED_TRUE_THEN_FALSE_HORSE_REMOVED", bad,
                        mounted=mounted, dismounted=dismounted, horse_removed=gone, screenshot=tpose_path)
-    w_preds = {"two_handed": lambda s: s.get("right_weapon_type") in WEAPON_TWO_HANDED, "unarmed": flag("right_empty")}
+    w_preds = {"two_handed": lambda s: gin(s, "right_weapon_type", WEAPON_TWO_HANDED), "unarmed": flag("right_empty")}
     dispatch = {
         "spot": at_spot, "dummy_spawn": dummy_spawn, "shout_arm": shout_arm, "light_attack": light_attack,
         "power_attack": power_attack, "tdm_lock_on": tdm_lock_on, "tk_dodge": tk_dodge, "shout_cast": shout_cast,
@@ -432,26 +449,28 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     try:
         for name in _ROW_ORDER:
             row = {"name": name, "status": "UNVERIFIED", "reason": "NOT_RUN"}
-            result["groups"].append(row)
-            t0, fatal = clock(), False
+            vapp(result, "groups", row)
+            t0 = clock()
+            fatal = False
+            _c0 = row.update
             for attempt in range(2):
                 try:
                     if name in _NEED_DUMMY: _must_rt(ctx["dummy"], "SKIPPED_NO_DUMMY")
-                    row.update(dispatch[name]())
+                    _c0(dispatch[name]())
                     if attempt: row["native_retry"] = True
                     break
                 except CombatBudgetError as exc:
-                    row.update(_unverified(str(exc)))
+                    _c0(_unverified(str(exc)))
                     fatal = True
                     break
                 except Exception as exc:
                     if attempt == 0 and str(exc) == "NATIVE_REPLY_TIMEOUT" and _try_or(lambda: is_dict(req("state", timeout=10.0)), False, Exception):
                         continue
-                    row.update(_unverified(f"{type(exc).__name__}:{str(exc)[:90]}"))
+                    _c0(_unverified(f"{type(exc).__name__}:{str(exc)[:90]}"))
                     fatal = str(exc) in FATAL_REASONS
                     break
             row["elapsed_s"] = round(clock() - t0, 3)
-            if stuck := result.pop("draw_stuck", None): row.update(draw_stuck=stuck, draw_recovered=row["status"] == "PASS")
+            if stuck := result.pop("draw_stuck", None): _c0(draw_stuck=stuck, draw_recovered=veq(row, "status", "PASS"))
             if fatal: raise _CombatStop
             if name in REPORT_ONLY_ROWS: row["report_only"] = True
     except _CombatStop: pass
@@ -460,7 +479,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
         def send(c):
             r = req(c)
             if c == "combat_remove" and is_dict(r) and _T(r, "mounted"):
-                sender.key(COMBAT_KEYS["activate"]["key"], 360)
+                sender.key(sub2(COMBAT_KEYS, "activate", "key"), 360)
                 cleanup["dismount"] = any((sleep(0.3), _F(req("state"), "mounted"))[1] for _ in range(12))
                 r = req(c)
             return is_dict(r) and _T(r, "ok")
@@ -483,29 +502,29 @@ def _frame_verdict(path, question, choices, expected, judge, profile_dir):
 def _shots(path): return path if is_seq(path) else [path]
 def _clear_verdict(*args):
     out = _frame_verdict(*args)
-    return dict(out, status="UNVERIFIED", reason="NOT_IN_VIEW") if g2(out, "answer", "choice") == "unclear" else out
+    return {**out, 'status': "UNVERIFIED", 'reason': "NOT_IN_VIEW"} if g2(out, "answer", "choice") == "unclear" else out
 def judge_face(path, judge, profile_dir=None):
     first = None
     for one in _shots(path):
-        if (out := _clear_verdict(one, FACE_QUESTION, FACE_CHOICES, "match", judge, profile_dir)).get("status") == "PASS": return out
+        if geq(out := _clear_verdict(one, FACE_QUESTION, FACE_CHOICES, "match", judge, profile_dir), "status", "PASS"): return out
         first = first or out
     return first or _frame_verdict(None, FACE_QUESTION, FACE_CHOICES, "match", judge, profile_dir)
 def judge_face_detail(path, judge, profile_dir=None):
-    return dict(_clear_verdict(_shots(path)[0], FACE_DETAIL_QUESTION, FACE_DETAIL_CHOICES, "ok", judge, profile_dir), report_only=True)
+    return {**_clear_verdict(_shots(path)[0], FACE_DETAIL_QUESTION, FACE_DETAIL_CHOICES, "ok", judge, profile_dir), 'report_only': True}
 def judge_tpose(path, judge, profile_dir=None, label=""):
     outs = []
     ask = (*POSES.get(label, (TPOSE_QUESTION, TPOSE_CHOICES)), "normal", judge, profile_dir)
     for one in _shots(path) or [None]:
         outs.append(_clear_verdict(one, *ask))
-        if label != "mounted" and outs[-1].get("status") != "UNVERIFIED": break
-    return min(outs, key=lambda o: _QT0.index(o["status"]) if o.get("status") in _QT0 else 2)
+        if label != "mounted" and gne(outs[-1], "status", "UNVERIFIED"): break
+    return min(outs, key=lambda o: _QT0.index(o["status"]) if gin(o, "status", _QT0) else 2)
 def tpose_frames(frames):
     groups = {}
     for i in frames or ():
-        if i.get("label") in _TPOSE_LABELS: push(groups, i["label"], i["path"])
-    return {k: v if len(v) > 1 else v[0] for k, v in groups.items()}
+        if gin(i, "label", _TPOSE_LABELS): push(groups, i["label"], i["path"])
+    return {k: v if lgt(v, 1) else v[0] for k, v in groups.items()}
 def face_fix_check(profile_dir):
-    if not is_dict(scan := read_json_or(Path(profile_dir, "modops-skse-scan.json"), encoding="utf-8")):
+    if ndict(scan := read_json_or(Path(profile_dir, "modops-skse-scan.json"), encoding="utf-8")):
         return _unverified("SKSE_SCAN_MISSING", dll=FACE_FIX_DLL)
     for item in gseq(scan, "dlls"):
         if is_dict(item) and str(gs(item, "dll")).lower() == FACE_FIX_DLL:
@@ -564,24 +583,25 @@ def _frame_failure(frames, median, fg, *, avg=None):
     mmin, lmin = perf_floors(fg)
     if median < mmin: return f"PERF_MEDIAN_FPS_BELOW_{int(mmin)}"
     if _num(avg := avg if _num(avg) else frames.get("avg_fps")) and avg > mmin: return
-    if frames["p1_low_fps"] < lmin: return f"PERF_P1_LOW_FPS_BELOW_{int(lmin)}"
-    if frames["max_frame_ms"] > PERF_HITCH_MAX_MS: return f"PERF_HITCH_ABOVE_{int(PERF_HITCH_MAX_MS)}MS"
+    if vlt(frames, "p1_low_fps", lmin): return f"PERF_P1_LOW_FPS_BELOW_{int(lmin)}"
+    if vgt(frames, "max_frame_ms", PERF_HITCH_MAX_MS): return f"PERF_HITCH_ABOVE_{int(PERF_HITCH_MAX_MS)}MS"
     return f"PERF_MEDIAN_FPS_BELOW_{int(mmin)}" if _num(avg) and avg < mmin else None
 def _spike_exempt(frames, failure, fg):
-    return not failure and (frames["p1_low_fps"] < perf_floors(fg)[1] or frames["max_frame_ms"] > PERF_HITCH_MAX_MS)
+    return not failure and (vlt(frames, "p1_low_fps", perf_floors(fg)[1]) or vgt(frames, "max_frame_ms", PERF_HITCH_MAX_MS))
 def evaluate_perf(frames, monitor, active=None, frame_generation=None, *, vram_total_mib=None):
     mmin, lmin = perf_floors(frame_generation)
     vram_cap = max(4096, min(PERF_VRAM_DELTA_MAX_MIB, int(vram_total_mib * 0.85))) if _num(vram_total_mib) and vram_total_mib > 0 else PERF_VRAM_DELTA_MAX_MIB
     out = _unverified(
         "PERF_NOT_RUN", target_seconds=PERF_SECONDS_TARGET, frame_generation=frame_generation,
-        gates={"median_fps_min": mmin, "p1_low_fps_min": lmin, "max_frame_ms": PERF_HITCH_MAX_MS, "vram_delta_max_mib": vram_cap},
+        gates=mk('median_fps_min p1_low_fps_min max_frame_ms vram_delta_max_mib', mmin, lmin, PERF_HITCH_MAX_MS, vram_cap),
     )
-    if frames is None or not frames.get("frames"): return dict(out, reason="PERF_SAMPLE_UNAVAILABLE")
+    if frames is None or ng(frames, "frames"): return {**out, 'reason': "PERF_SAMPLE_UNAVAILABLE"}
     base = monitor.baseline_mib
     peak = monitor.peak_mib
     delta = (peak - base) if base is not None and peak is not None else None
-    out.update(frame_time=dict(frames), vram={"baseline_mib": base, "peak_mib": peak, "samples": monitor.samples, "delta_mib": delta})
-    if g0(frames, "seconds") < PERF_MIN_SECONDS: return dict(out, reason="PERF_SAMPLE_TOO_SHORT")
+    _c0 = out.update
+    _c0(frame_time=dict(frames), vram=mk('baseline_mib peak_mib samples delta_mib', base, peak, monitor.samples, delta))
+    if g0(frames, "seconds") < PERF_MIN_SECONDS: return {**out, 'reason': "PERF_SAMPLE_TOO_SHORT"}
     median = frames["median_fps"]
     avg = frames.get("avg_fps")
     if is_dict(active) and active.get("frames"):
@@ -589,48 +609,49 @@ def evaluate_perf(frames, monitor, active=None, frame_generation=None, *, vram_t
         if _num(m := active.get("median_fps")):
             out["median_fps_active"] = m
             median = min(median, m)
-    out.update(median_fps_gated=median, **({"avg_fps_gated": avg} if _num(avg) else {}))
+    _c0(median_fps_gated=median, **({"avg_fps_gated": avg} if _num(avg) else {}))
     failure = _frame_failure(frames, median, frame_generation, avg=avg)
     if _spike_exempt(frames, failure, frame_generation): out["spike_exempted"] = True
-    if failure: out.update(status="FAIL", reason=failure)
+    if failure: _c0(status="FAIL", reason=failure)
     elif delta is None: out["reason"] = "PERF_VRAM_UNAVAILABLE"
     elif delta >= vram_cap:
-        out.update(status="FAIL", reason="PERF_VRAM_DELTA_ABOVE_27GB" if vram_cap == PERF_VRAM_DELTA_MAX_MIB else f"PERF_VRAM_DELTA_ABOVE_{vram_cap}MIB")
-    else: out.update(status="PASS", reason="PERF_GATES_MET")
+        _c0(status="FAIL", reason="PERF_VRAM_DELTA_ABOVE_27GB" if vram_cap == PERF_VRAM_DELTA_MAX_MIB else f"PERF_VRAM_DELTA_ABOVE_{vram_cap}MIB")
+    else: _c0(status="PASS", reason="PERF_GATES_MET")
     return out
 def evaluate_vista_perf(frames, locked, frame_generation=None):
     out = _unverified("PERF_VISTA_NOT_RUN", frame_generation=frame_generation)
-    if not is_dict(locked) or not _T(locked, "ok", "vista_locked"): return dict(out, reason="PERF_VISTA_LOCK_UNCONFIRMED")
+    if ndict(locked) or not _T(locked, "ok", "vista_locked"): return {**out, 'reason': "PERF_VISTA_LOCK_UNCONFIRMED"}
     out.update(weather=locked.get("vista_weather"), game_hour=locked.get("vista_hour"))
-    if frames is None or not frames.get("frames"): return dict(out, reason="PERF_VISTA_SAMPLE_UNAVAILABLE")
+    if frames is None or ng(frames, "frames"): return {**out, 'reason': "PERF_VISTA_SAMPLE_UNAVAILABLE"}
     out["frame_time"] = dict(frames)
-    if g0(frames, "seconds") < PERF_VISTA_MIN_SECONDS: return dict(out, reason="PERF_VISTA_SAMPLE_TOO_SHORT")
+    if g0(frames, "seconds") < PERF_VISTA_MIN_SECONDS: return {**out, 'reason': "PERF_VISTA_SAMPLE_TOO_SHORT"}
     failure = _frame_failure(frames, frames["median_fps"], frame_generation)
     if _spike_exempt(frames, failure, frame_generation): out["spike_exempted"] = True
     out.update(status="FAIL" if failure else "PASS", reason=failure.replace("PERF_", "PERF_VISTA_", 1) if failure else "PERF_VISTA_GATES_MET")
     return out
 def merge_vista(perf, vista):
     perf["vista"] = vista
-    if perf.get("status") == "PASS" and vista.get("status") != "PASS": perf.update(status=vista["status"], reason=vista["reason"])
+    if geq(perf, "status", "PASS") and gne(vista, "status", "PASS"): perf.update(status=vista["status"], reason=vista["reason"])
     return perf
 def add_up(result):
-    failed = [r for r in result["groups"] if r["status"] != "PASS" and not r.get("report_only")]
+    failed = [r for r in result["groups"] if vne(r, "status", "PASS") and ng(r, "report_only")]
     result["rows"] = {r["name"]: r["status"] for r in result["groups"]}
-    if not result["groups"]: result.update(_unverified("NOT_STARTED"))
-    elif failed: result.update(_unverified(f"COMBAT_ROW_{failed[0]['name'].upper()}_{failed[0].get('reason')}"))
+    if nv(result, "groups"): result.update(_unverified("NOT_STARTED"))
+    elif failed: result.update(_unverified('COMBAT_ROW_{}_{}'.format(sub2(failed, 0, 'name').upper(), vget(failed, 0, 'reason'))))
     else:
-        open_rows = [r["name"] for r in result["groups"] if r["status"] != "PASS"]
-        reason = "COMBAT_PASS_EXCEPT_REPORT_ONLY_" + "_".join(open_rows).upper() if open_rows else "ALL_COMBAT_ROWS_NATIVE_PASS"
-        result.update(status="PASS", reason=reason)
+        open_rows = [r["name"] for r in result["groups"] if vne(r, "status", "PASS")]
+        result.update(status="PASS", reason=("COMBAT_PASS_EXCEPT_REPORT_ONLY_" + "_".join(open_rows).upper() if open_rows else "ALL_COMBAT_ROWS_NATIVE_PASS"))
 def world_gate(res, *, combat_vision=None):
-    reasons, combat, perf, fix = [], res.get("combat_qa"), res.get("perf"), res.get("face_discoloration_fix")
-    if not is_dict(combat) or combat.get("status") != "PASS": reasons.append("COMBAT_QA_" + str((combat or {}).get("reason") or "MISSING"))
-    if not is_dict(perf): reasons.append("PERF_MISSING")
-    elif perf.get("status") != "PASS": reasons.append(str(perf.get("reason") or "PERF_MISSING"))
-    if not is_dict(fix) or fix.get("status") != "PASS": reasons.append("FACE_FIX_" + str((fix or {}).get("reason") or "MISSING"))
+    reasons = []
+    combat, perf, fix = gg(res, 'combat_qa perf face_discoloration_fix')
+    _c0 = reasons.append
+    if ndict(combat) or gne(combat, "status", "PASS"): _c0("COMBAT_QA_" + str(og(combat, "reason") or "MISSING"))
+    if ndict(perf): _c0("PERF_MISSING")
+    elif gne(perf, "status", "PASS"): _c0(str(perf.get("reason") or "PERF_MISSING"))
+    if ndict(fix) or gne(fix, "status", "PASS"): _c0("FACE_FIX_" + str(og(fix, "reason") or "MISSING"))
     vision = combat_vision if is_dict(combat_vision) else gmap(res, "combat_vision")
     reasons += [
-        f"COMBAT_{(g2(v, 'answer', 'choice') or 't_pose').upper()}_DETECTED_{k[6:].upper()}"
-        for k, v in vision.items() if k.startswith("tpose-") and (v or {}).get("status") == "FAIL"
+        'COMBAT_{}_DETECTED_{}'.format((g2(v, 'answer', 'choice') or 't_pose').upper(), k[6:].upper())
+        for k, v in vision.items() if k.startswith("tpose-") and geq(v or {}, "status", "FAIL")
     ]
     return ";".join(reasons) or None

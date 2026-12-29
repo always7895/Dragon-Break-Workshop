@@ -120,14 +120,21 @@ class SelfUpdate(unittest.TestCase):
 class Gates(unittest.TestCase):
     def test_defender(self):
         with tempfile.TemporaryDirectory() as td, pn(su, "SCANNER", Path(sys.executable)), pm("builtins.print") as said:
-            answer = lambda text: lambda argv, **kw: mock.Mock(stdout=text(Path(argv[argv.index("-File") + 1])))
-            hit = lambda at: f"found 1 threats.\r\nLIST OF DETECTED THREATS\r\n file : {at / '1-b.exe'}\r\n".encode()
-            for text, want in ((lambda at: b"found no threats", None), (lambda at: b"Failed with hr = 0x800106ba", None), (hit, "b.exe"), (lambda at: (at / "0-a.dll").unlink() or b"found no threats", "a.dll")):
+            mk_run = lambda fn: lambda argv, **kw: mock.Mock(returncode=fn(Path(argv[argv.index("-File") + 1])), stdout=b"")
+            passive = lambda: {"active": False, "mode": "Passive", "service_running": False}
+            av_ok = lambda: [{"displayName": "Eset", "instanceGuid": "{11111111-1111-1111-1111-111111111111}", "productState": 0x41000}]
+            cases = (
+                (lambda at: 0, None),
+                (lambda at: 1, None),
+                (lambda at: 2, "b.exe"),
+                (lambda at: (at / "0-a.dll").unlink() or 0, "a.dll"),
+            )
+            for fn, want in cases:
                 for name in ("a.dll", "b.exe", "c.dds"): put(Path(td) / name, b"x")
-                got = su.defender_hit(td, "Mod 1.0", run=answer(text))
+                got = su.defender_hit(td, "Mod 1.0", run=mk_run(fn), status_fn=passive, av_products_fn=av_ok)
                 ae((want is None, 3 if want is None else 1), (got is None, len(os.listdir(td))))
-                self.assertTrue(want is None or want in got and "不會安裝" in got and modops.deferrable_install_error(modops.ModopsError(got)), got)  # only this mod waits
-            ae(1, said.call_count)  # Defender off: said once, not a reason to stop
+                self.assertTrue(want is None or want in got and "不會安裝" in got and modops.deferrable_install_error(modops.ModopsError(got)), got)
+            ae(1, said.call_count)  # Defender passive with healthy 3rd-party AV: said once
     def test_privacy(self):
         mail = "jane.doe" + "@" + "gmail.com"
         home = "C:" + "\\Users\\" + "jdoe\\x"

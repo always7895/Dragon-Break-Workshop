@@ -31,7 +31,7 @@ class AutoHdr(unittest.TestCase):
         fake.reg[KEY] = "GpuPreference=2;"
         res = self.apply(fake, fix_autohdr=True)
         step = next(s for s in res["steps"] if s["name"] == "auto_hdr")
-        ae(("GpuPreference=2;AutoHDREnable=0;", "GpuPreference=2;"), (step["set"], step["previous"]))
+        ae(("GpuPreference=2;AutoHDREnable=2096;", "GpuPreference=2;"), (step["set"], step["previous"]))
         hw.restore_os_optimization(res["backup"], runner=fake.run, reg_writer=fake.write)
         ae("GpuPreference=2;", fake.reg[KEY])
     def test_non_string_prev_and_elevated_step_name(self):
@@ -58,7 +58,7 @@ class AutoHdr(unittest.TestCase):
             and (not (hw.read_autohdr(EXE, values={EXE.casefold(): 'FakeAutoHDREnable=2097;'})))
         )
         cleaned = hw._autohdr_off_value("GpuPreference=2; autohdrenable=2097;")
-        at(("GpuPreference=2;AutoHDREnable=0;") == (cleaned) and not (hw.read_autohdr(EXE, values={EXE.casefold(): cleaned})))
+        at(("GpuPreference=2;AutoHDREnable=2096;") == (cleaned) and not (hw.read_autohdr(EXE, values={EXE.casefold(): cleaned})))
         for bad_path in (r"\\attacker.example\share\SkyrimSE.exe", r"..\SkyrimSE.exe", r"C:\Games\..\SkyrimSE.exe", "SkyrimSE.exe"):
             with self.subTest(path=bad_path), self.assertRaises(ValueError):
                 hw._reg_write("HKCU", hw.AUTOHDR_KEY, bad_path, "AutoHDREnable=0;")
@@ -68,7 +68,7 @@ class AutoHdr(unittest.TestCase):
         fake.reg[KEY] = prev
         res = self.apply(fake, fix_autohdr=True)
         step = next(s for s in res["steps"] if s["name"] == "auto_hdr")
-        ae((('AppStatus=1;GpuPreference=2;AutoHDREnable=0;', prev, 'APPLIED'), step['set']),
+        ae((('AppStatus=1;GpuPreference=2;AutoHDREnable=2096;', prev, 'APPLIED'), step['set']),
             ((step['set'], step['previous'], step['result']['status']), fake.reg[KEY]))
         af(hw.read_autohdr(EXE, values={EXE.casefold(): fake.reg[KEY]}))
         (one := self.tmp / "one.json").write_text(json.dumps({"schema": "modops.os-optimize-backup.v1", "steps": [step]}), "utf-8")
@@ -79,7 +79,7 @@ class AutoHdr(unittest.TestCase):
         fake = m5b.FakeOS()
         fake.reg[("HKCU", hw.AUTOHDR_KEY, hw.AUTOHDR_GLOBAL)] = "AutoHDREnable=1;"
         res = self.apply(fake, fix_autohdr=True)
-        at(("AutoHDREnable=0;") == (fake.reg[KEY]) and (next(s for s in res["steps"] if s["name"] == "auto_hdr")["previous"]) is None)
+        at(("AutoHDREnable=2096;") == (fake.reg[KEY]) and (next(s for s in res["steps"] if s["name"] == "auto_hdr")["previous"]) is None)
         hw.restore_os_optimization(res["backup"], runner=fake.run, reg_writer=fake.write)
         at((KEY) not in (fake.reg) and ("AutoHDREnable=1;") == (fake.reg[("HKCU", hw.AUTOHDR_KEY, hw.AUTOHDR_GLOBAL)]))
     def test_opt_out_leaves_auto_hdr_alone(self):
