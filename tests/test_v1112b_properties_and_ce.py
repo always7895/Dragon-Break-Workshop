@@ -205,8 +205,16 @@ class V1112bCounterexamples21(FakeMO2, unittest.TestCase):
         at(modops.recover_swap_journal(jpath))
         ae((b"orig", False, False), (rbytes(tgt), old_p.exists(), jpath.exists()))
         af(modops.recover_swap_journal(jpath))
-        # Pre-replace crash with torn 0-byte old + intact dest + staged new preserves dest
-        put(tgt, b"intact-orig"); put(old_p, b""); put(new_p, b"staged")
+        # Mid-backup crash (torn 0-byte old.tmp, no atomic old) preserves intact dest and cleans old.tmp + new
+        old_tmp = old_p.with_name(old_p.name + ".tmp")
+        put(tgt, b"intact-orig"); put(old_tmp, b""); put(new_p, b"staged")
+        wjson(jpath, {"schema": "modops.swap-journal.v1", "phase": "swapping", "entries": [
+            {"root": "ini", "dest": str(tgt), "new": str(new_p), "old": str(old_p), "exists": True, "directory": False, "saves": False, "had_dest": True},
+        ]})
+        at(modops.recover_swap_journal(jpath))
+        ae((b"intact-orig", False, False, False), (rbytes(tgt), old_tmp.exists(), new_p.exists(), jpath.exists()))
+        # Mid-copy(payload, dest) crash (atomic old + overwritten dest + new still present) restores intact old
+        put(tgt, b"half-new"); put(old_p, b"intact-orig"); put(new_p, b"staged")
         wjson(jpath, {"schema": "modops.swap-journal.v1", "phase": "swapping", "entries": [
             {"root": "ini", "dest": str(tgt), "new": str(new_p), "old": str(old_p), "exists": True, "directory": False, "saves": False, "had_dest": True},
         ]})
