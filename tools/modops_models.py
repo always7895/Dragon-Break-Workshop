@@ -697,7 +697,10 @@ def _catalog_models(path="omp", *, deadline=12, ext=False):
     except Exception: return []
 def _omp_provider_urls(path=None):
     result = {}
-    try: yaml_subset_guard(lines := rtext_s(Path(path or Path.home() / ".omp/agent/models.yml")).splitlines())
+    try:
+        txt = rtext_s(Path(path or Path.home() / ".omp/agent/models.yml")).replace("\r\n", "\n")
+        ban(any_in("\r\v\f\x1c\x1d\x1e\x85\u2028\u2029", txt), "NL")
+        yaml_subset_guard(lines := txt.split("\n"))
     except (*_E_OUV, ModelGuardError): return {}
     inside = seen_p = False
     prov = subk = None
@@ -709,8 +712,11 @@ def _omp_provider_urls(path=None):
         if (d := len(raw) - len(ls)) % 2 or d > bd: return {}
         bd = 999
         if not d:
-            if ls == "providers:":
-                if seen_p: return {}
+            if ls == "---" and not seen_p: continue
+            k0, sep0, rest0 = ls.partition(":")
+            if not sep0 or (rest0 and rest0[0] != " ") or nfm(_QR119, k0 + ":"): return {}
+            if k0 == "providers":
+                if seen_p or rest0.strip(): return {}
                 seen_p = inside = True
             else: inside = False
             prov = subk = None
@@ -725,11 +731,11 @@ def _omp_provider_urls(path=None):
             while inner[:2] in ("-", "- "):
                 sq, inner = True, inner[1:].lstrip(" ")
             if not inner: continue
-            if inner[0] == "?": return {}
+            if inner[0] in "?!&*": return {}
             k, sep, rest = inner.partition(":")
             if (d == 4 and not sq and nfm(_QR119, k + ":")) or (not sq and (not sep or (rest and rest[0] != " "))): return {}
             if sep and (not rest or rest[0] == " " or k[:1] in "'\""):
-                if not (ks := k.strip(" '\"")) or any_in("'\"\\", ks): return {}
+                if not (ks := k.strip(" '\"")) or any_in("'\"\\!&* ", ks): return {}
                 if d == 4 and not sq: subk = ks
                 if ks == "baseUrl":
                     bd = len(raw) - len(inner)
