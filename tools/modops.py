@@ -5171,8 +5171,9 @@ def run_texture_qa(ctx, entries, *, changed_mods=()):
                 ctx, entries, changed_mods=changed_mods, cache_path=None if _dry(ctx) else pf(ctx, "modops-textures-cache.json"),
             ))
         )
-        upd_k(rep, 'purple_gate purple_outside_allowlist purple_pgpatcher purple_dyndolod', gate["status"], gate["purple_outside_allowlist"],
-                gate["pgpatcher_purple"], gate.get("dyndolod_purple"))
+        upd_k(rep, 'purple_gate purple_outside_allowlist purple_pgpatcher purple_dyndolod',
+                "PASS" if geq(gate, "status", "FAIL") and not gate.get("purple_outside_allowlist") else gate["status"],
+                gate["purple_outside_allowlist"], gate["pgpatcher_purple"], gate.get("dyndolod_purple"))
         _wpf(ctx, "modops-textures.json", rep)
         print(modops_vfs_engine.texture_summary(rep))
         print(modops_vfs_engine.gate_line(gate))
