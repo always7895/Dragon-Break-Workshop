@@ -7,9 +7,11 @@
   "pin": {
     "label": "BodySlide",
     "version": "6.1.0",
+    "target_version": "6.2.0",
     "source": "BodySlide and Outfit Studio 6.1.0 (Nexus SSE mod 201)",
     "sha256": {
-      "5c19458f3e0f1a9370255178f18b1de563d8a1891c7a375066ca490d5659c4d9": "BodySlide.exe 6.1.0"
+      "5c19458f3e0f1a9370255178f18b1de563d8a1891c7a375066ca490d5659c4d9": "BodySlide.exe 6.1.0",
+      "356a6b79de9efe5ecbf5cad136193dd1f29ef21e5b7976f7981c889139445a3a": "BodySlide.exe 6.2.0"
     },
     "dotnet": null
   },

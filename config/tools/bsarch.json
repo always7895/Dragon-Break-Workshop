@@ -1,0 +1,21 @@
+{
+  "schema": "modops.tool-manifest.v1",
+  "tool_id": "bsarch",
+  "display_name": "BSArch",
+  "phase": "asset_pack",
+  "mode": "cli",
+  "pin": {
+    "label": "BSArch",
+    "version": "0.9",
+    "source": "https://www.nexusmods.com/fallout4/mods/63243 (BSArch 0.9)",
+    "env": "MODOPS_BSARCH_EXE",
+    "sha256": {
+      "5a8f1fd36adb183fcf3eec04e092f61f2afa5e9a869ab181f81bd65a55e5b267": "BSArch.exe 0.9",
+      "d9859afc25e30662f4308964e9d1a4f66f3e94f303978f3f9eb8ee949b22db01": "BSArch.exe (xEdit 4.1.5f)"
+    },
+    "dotnet": null
+  },
+  "exe_candidates": [
+    "BSArch.exe"
+  ]
+}

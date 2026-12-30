@@ -7,9 +7,12 @@
   "pin": {
     "label": "DynDOLOD",
     "version": "Alpha-221.1",
+    "target_version": "Alpha-222.1",
+    "target_fileid": 845098,
     "source": "https://www.nexusmods.com/skyrimspecialedition/mods/68518 (DynDOLOD 3 Alpha-221.1)",
     "sha256": {
-      "9f782200dd22ef5a4ebe329fb7d95c7ce97a04125078bdd6fd5c5ef8e40b4dc6": "DynDOLODx64.exe 3.0.0.221"
+      "9f782200dd22ef5a4ebe329fb7d95c7ce97a04125078bdd6fd5c5ef8e40b4dc6": "DynDOLODx64.exe 3.0.0.221",
+      "32c45d88afc464ecc306e18f6830468f6455ab9c6f52c26061d208401b701273": "DynDOLODx64.exe 3.0.0.222"
     },
     "dotnet": null
   },
