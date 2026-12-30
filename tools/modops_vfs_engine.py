@@ -3716,24 +3716,30 @@ def run_v1113_static_gates(ctx, eff_order, visible, have_nifs=None, have_dds=Non
     mods_dir = mp(ctx)
     ord_mods = ordered_mods(ctx.profile_dir) if ga(ctx, 'profile_dir') and isf(pf(ctx, 'modlist.txt')) else []
     p_rank = {stcf(n): k for k, n in enumerate(eff_order)}
-    win_b = {ncf(p): (i, p) for i, m in enumerate(ord_mods) for p in _ls(Path(mods_dir, m), '*.bsa')}
+    tiers = ([(True, gm(ctx, 'Data'))] if ga(ctx, 'game') else []) + [(False, Path(mods_dir, m)) for m in ord_mods] + (
+        [(False, _ow(ctx))] if ga(ctx, 'mo2') else [])
+    win_b = {ncf(p): (i, is_data, p) for i, (is_data, rt) in enumerate(tiers) for p in _ls(rt, '*.bsa')}
     bsa_rows = []
-    for bn, (i, p) in win_b.items():
-        if not p_rank: bsa_rows.append((0, False, i, bn, p))
-        elif (ms := [s for s in p_rank if _bsa_hit((bs := stemcf(p)), s)]):
+    for bn, (i, is_data, p) in win_b.items():
+        bs = stemcf(p)
+        if not p_rank: bsa_rows.append((0, False, i, bn, is_data, p))
+        elif (ms := [s for s in p_rank if _bsa_hit(bs, s)]):
             ow = max(ms, key=len)
-            bsa_rows.append((p_rank[ow], bs != ow, i, bn, p))
-    bsas = [r[-1] for r in sorted(bsa_rows)]
+            bsa_rows.append((p_rank[ow], bs != ow, i, bn, is_data, p))
+        elif bn.startswith('skyrim - '):
+            bsa_rows.append((-1, False, i, bn, is_data, p))
+    bsa_rows.sort()
+    vfs_bsas, mod_bsas = [r[-1] for r in bsa_rows], [r[-1] for r in bsa_rows if not r[-2]]
     if have_nifs is None or have_dds is None:
         exts = (*(('.nif',) if have_nifs is None else ()), *(('.dds',) if have_dds is None else ()))
-        got = _collect_vfs_exts(ctx, ord_mods, bsas, exts)
+        got = _collect_vfs_exts(ctx, ord_mods, vfs_bsas, exts)
         if have_nifs is None: have_nifs = {r for r in got if r.endswith('.nif')}
         if have_dds is None: have_dds = {r for r in got if r.endswith('.dds')}
     bos = _missing_bos_meshes(mods_dir, ord_mods, have_nifs)
     pbr = _audit_pbr_jsons(mods_dir, ord_mods, have_dds)
     xt, sm, dr = gv(_audit_xtel_and_vhgt(eff_order, visible, deleted_refs=deleted_refs), 'xtel seams deleted_refs')
     al = _audit_qust_alfr(eff_order, visible, deleted_refs=dr, _precomputed_refs=True)
-    fuz = audit_voice_fuz_headers(mods_dir, ord_mods, bsas)
+    fuz = audit_voice_fuz_headers(mods_dir, ord_mods, mod_bsas)
     hw_d = {**as_dict(ga(ctx, '_hw_policy')),
         **gmap(as_dict(ga(ctx, 'profile_dir') and read_json_or(pf(ctx, 'modops-hardware-report.json'), {})), 'display')}
     try:

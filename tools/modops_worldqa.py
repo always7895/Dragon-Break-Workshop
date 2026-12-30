@@ -5967,7 +5967,8 @@ def run_go_game_unified(ctx, args=None, entries=None, *, callbacks=None, boot=No
         multi = g0(sl, 'launch_count') > 1 or lgt(gseq(sl, 'observed_pids'), 1)
         if not allow_fallback_relaunch and multi and _SEV.get(res.get('status'), 0) <= _SEV['FAIL']:
             upd_k(res, 'status reason', 'FAIL', 'SINGLE_PID_VIOLATION')
-        upd_k(res, 'single_launch_verified unified_session_done', bool(sl.get('single_launch_verified')), True)
+        upd_k(res, 'single_launch_verified unified_session_done',
+            bool(sl.get('single_launch_verified')) and not multi and res.get('reason') != 'SINGLE_PID_VIOLATION', True)
     else:
         pick = lambda k, d=None: opt[k] if opt[k] is not None else (cb[k] if k in cb else d)
         raw = world_qa(ctx, review=bool(pick('world', False)), save_check=bool(gaf(args, 'save_check') or gaf(args, '_smoke')), visual_checks=True,
@@ -5975,10 +5976,13 @@ def run_go_game_unified(ctx, args=None, entries=None, *, callbacks=None, boot=No
         res = dict(raw) if is_dict(raw) else st_r('UNVERIFIED', 'WORLD_QA_NON_DICT_RESULT')
         _apply_il(res, res.get('interior_frames'))
         bgt = ga(ctx, '_go_launch_budget')
-        multi = (og(bgt, 'launch_attempts', 1) > 1 or lgt(gseq(bgt, 'game_pids'), 1)) if bgt else bool(res.get('retried'))
-        slv = not multi
+        att = bgt.get('launch_attempts', 1) if is_dict(bgt) else getattr(bgt, 'launch_attempts', 1) if bgt else 1
+        pids = bgt.get('game_pids', ()) if is_dict(bgt) else getattr(bgt, 'game_pids', ()) if bgt else ()
+        n_pids, att_ok = len(pids) if isinstance(pids, (list, tuple, set, frozenset)) else 0, is_int(att) and not is_bool(att)
+        multi = bool(res.get('retried')) or (bool(bgt) and ((att_ok and att > 1) or n_pids > 1))
         if not allow_fallback_relaunch and multi and _SEV.get(res.get('status'), 0) <= _SEV['FAIL']:
             upd_k(res, 'status reason', 'FAIL', 'SINGLE_PID_VIOLATION')
+        slv = is_dict(raw) and not multi and res.get('reason') != 'SINGLE_PID_VIOLATION' and (not bgt or (att_ok and att == 1 and n_pids <= 1))
         upd_k(res, 'single_launch_verified unified_session_done', bool(slv and res.get('single_launch_verified', True)), True)
     res['interior_luma_stops'] = list(INTERIOR_LUMA_STOPS)
     if is_dict(ga(ctx, '_go_report')):

@@ -66,6 +66,14 @@ def _dds_hdr(w, h):
     return bytes(b)
 
 
+def _bsa_one(rel, payload=b"x"):
+    folder, fname = rel.rsplit("/", 1)
+    ef, fn = folder.encode() + b"\0", fname.encode() + b"\0"
+    foff, doff = 60 + len(fn), 77 + len(ef) + len(fn)
+    return (struct.pack("<4s8IQIIQ", b"BSA\0", 105, 36, 3, 1, 1, len(ef), len(fn), 0, 0, 1, 0, foff)
+            + bytes([len(ef)]) + ef + struct.pack("<QII", 0, len(payload), doff) + fn + payload)
+
+
 class TrackBCoordTests(FakeMO2, unittest.TestCase):
     def test_ess_papyrus_pv6_legacy_and_uncompressed_parsing(self):
         cases = (("pv6.ess", 6, 3, {}), ("pv5.ess", 5, 2, {}), ("pv5s.ess", 5, 2, {"sentinel": True}),
@@ -252,6 +260,15 @@ class TrackBCoordTests(FakeMO2, unittest.TestCase):
         ae(2, len(rep_pbr["hidden"]))
         at(self.mp("M1/PBRTextureSets/bad.json.mohidden").is_file() and self.mp("M1/PBRTextureSets/tex.json.mohidden").is_file()
            and not self.mp("M1/PBRTextureSets/bad.json").exists() and not self.mp("M1/PBRTextureSets/tex.json").exists())
+        # Vanilla Data/Skyrim - *.bsa & overwrite/*.bsa satisfy auto-collected PBR/BOS without auditing Data/*.bsa audio
+        put(self.pf("modlist.txt"), "+M2\n")
+        put(self.mp("M2/M2_SWAP.ini"), "[Models]\nmeshes/a.nif|meshes/ow_ok.nif\n")
+        put(self.mp("M2/PBRTextureSets/van.json"), json.dumps({"diffuse": "textures/pbr/van.dds"}))
+        put(self.game / "Data/Skyrim - Textures0.bsa", _bsa_one("textures/pbr/van.dds"))
+        put(self.game / "Data/Skyrim - Sounds.bsa", _bsa_one("sound/fx/van_zero.wav", b""))
+        put(self.mo2 / "overwrite/M2.bsa", _bsa_one("meshes/ow_ok.nif"))
+        g_van = vfs.run_v1113_static_gates(self.ctx, ["M2.esp"], {})
+        ae(([], [], []), (g_van["pbr_issues"], g_van["bos_missing"], g_van["fuz_issues"]))
 
     def test_g11b_maybe_vram_overlay_and_g14b_q07_finalscan(self):
         ae("SKIPPED", size.maybe_build_vram_overlay(self.ctx, {"vram_gb": 24, "texture_tier": "4K"})["status"])
@@ -373,6 +390,20 @@ class TrackBCoordTests(FakeMO2, unittest.TestCase):
                 ctl.reply_for(bad_id)
         dr = wq.dispatch_auto_repairs(self.ctx, {"status": "PASS", "frame_lumas": [20.0, 220.0, 20.0, 220.0, 20.0, 220.0]}, apply=False)
         ain("render_flicker", {f["failure_class"] for f in dr["diagnosis"]["findings"]})
+        # world_qa branch: 0-launch, non-dict raw, and set-backed object bgt.game_pids
+        self.ctx._go_launch_budget = SimpleNamespace(launch_attempts=0, game_pids=())
+        with po(wq, "world_qa", rv={"status": "PASS"}):
+            r0 = wq.run_go_game_unified(self.ctx, SimpleNamespace(), [])
+        ae(("PASS", False), (r0["status"], r0["single_launch_verified"]))
+        self.ctx._go_launch_budget = None
+        with po(wq, "world_qa", rv="not_a_dict"):
+            rnd = wq.run_go_game_unified(self.ctx, SimpleNamespace(), [])
+        ae(("UNVERIFIED", False), (rnd["status"], rnd["single_launch_verified"]))
+        self.ctx._go_launch_budget = SimpleNamespace(launch_attempts=1, game_pids={10, 20})
+        with po(wq, "world_qa", rv={"status": "PASS"}):
+            rmp = wq.run_go_game_unified(self.ctx, SimpleNamespace(), [])
+        ae(("FAIL", "SINGLE_PID_VIOLATION", False), (rmp["status"], rmp["reason"], rmp["single_launch_verified"]))
+        self.ctx._go_launch_budget = None
 
     def test_g11b_g12b_hw_policy_autogen_and_toolpins(self):
         wjson(self.pf("modops-hardware-report.json"), {
@@ -440,8 +471,13 @@ class TrackBCoordTests(FakeMO2, unittest.TestCase):
             lg.gate_audio_seq(self.ctx, have_seq=(), srd_log="FATAL error loading SRD")["status"],
             lg.gate_audio_seq(self.ctx, have_seq=(), srd_log="FATAL error loading SRD")["reason"],
             lg.gate_audio_seq(self.ctx, have_seq=(), srd_log="SRD loaded with 0 errors", fuz_log="ok")["status"]))
+        ae(("PASS", "FAIL", "FAIL"), (
+            lg.gate_audio_seq(self.ctx, required_stems=("Kaidan 2.1.1", "Kaidan 2.1.1.esp"), have_seq=("kaidan 2.1.1.seq",))["status"],
+            lg.gate_audio_seq(self.ctx, required_stems=("Kaidan 2.1.1",), have_seq=("kaidan 2.1.seq",))["status"],
+            lg.gate_audio_seq(self.ctx, required_stems=("MyMod.v2",), have_seq=("mymod.seq",))["status"]))
         put(self.ini / "SKSE/skse64.log", skse_bad)
         put(self.ini / "SKSE/SoundRecordDistributor.log", "ERROR: hook failed\n")
+        ae("PASS", lg.gate_audio_seq(self.ctx, required_stems=(), have_seq=())["status"])
         e4 = lg.evaluate_e4(self.ctx, 1700000000.0, tdr_runner=_tdr)
         merged = lg.merge_e4({"status": "PASS", "blockers": []}, e4)
         ae(("UNVERIFIED", True, "FAIL", "FAIL", "FAIL"),

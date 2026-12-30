@@ -361,10 +361,11 @@ def gate_audio_seq(ctx, log_text='', *, required_stems=(), have_seq=None, srd_lo
     sh = ({ncf(Path(str(x))) for x in have_seq} if have_seq is not None else {ncf(p) for d in ([gm(ctx, 'Data/Seq')] if ga(ctx, 'game') else [])
         + ([*(mp(ctx, m, 'Seq') for m in (enabled_mods(ctx.profile_dir) if ga(ctx, 'profile_dir') else ())), m2(ctx,
         'overwrite/Seq')] if ga(ctx, 'mo2') else []) if isd(d) for p in pglob(d, '*.seq')}) if required_stems else frozenset()
-    miss = [f'{st}.seq' for s in required_stems if cf(f'{(st := Path(str(s)).stem)}.seq') not in sh]
+    miss = [f'{st}.seq' for s in required_stems
+        if cf(f"{(st := n[:-4] if cf((n := Path(str(s)).name)).endswith(('.seq', '.esp', '.esm', '.esl')) else n)}.seq") not in sh]
     xa = ['XAUDIO2_ERROR'] if any('xaudio2' in (cl := cf(ln)) and _LGX[2].search(cl) and nrx(_LGX[3], cl) for ln in (log_text or '').splitlines()) else []
     def _rd(p): return (read_run_log(p, launched_at)[0] or '') if launched_at is not None else _try(lambda: dec_sr(rbytes(p)), '', OSError)
-    scan_disk = launched_at is not None or not required_stems
+    scan_disk = launched_at is not None or (not required_stems and have_seq is None)
     aux_t = jn(val if val is not None else (jn(_rd(p) for n in names if ga(ctx, 'ini') and isf((p := ini_p(ctx, 'SKSE', n)))) if scan_disk else '')
         for val, names in ((srd_log, ('SoundRecordDistributor.log',)), (fuz_log, ("Fuz Ro D'oh.log", 'FuzRoDoh.log'))))
     return _g_ev(miss + xa + [ln.strip()[:240] for ln in aux_t.splitlines() if _LGX[2].search(ln) and nrx(_LGX[3], ln)],
