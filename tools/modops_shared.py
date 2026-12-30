@@ -33,15 +33,19 @@ def inherited_temp_dir(parent, prefix):
         orig = sys.exc_info()[1]
         try: shutil.rmtree(stage, onerror=unlock)
         except Exception as exc:
-            msg = f"could not clean inherited staging directory {stage}: {exc}"
+            msg = 'could not clean inherited staging directory {}: {}'.format(stage, exc)
             if orig is not None and hasattr(orig, "add_note"): orig.add_note(msg)
             print(f"[temp] warning: {msg}", file=sys.stderr)
-_upf_s, _G = struct.unpack_from, globals()
+_upf_s = struct.unpack_from
+_G = globals()
 def sha256_bytes(data): return hashlib.sha256(data).hexdigest()
 def sha256_json(obj): return sha256_bytes(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode("utf-8"))
 _HASH_MEMO, _HASH_LOADED, _HASH_DIRTY, _HASH_LOCK = {}, set(), False, threading.Lock()
-_SHARED_POOL, _POOL_LOCK, _IN_PMAP = None, threading.Lock(), threading.local()
-_REGISTERED_CACHES, _CACHE_REG_LOCK = [], threading.Lock()
+_SHARED_POOL = None
+_POOL_LOCK = threading.Lock()
+_IN_PMAP = threading.local()
+_REGISTERED_CACHES = []
+_CACHE_REG_LOCK = threading.Lock()
 _PRIMITIVE_TYPES = (int, float, str, bytes, bool, type(None))
 
 
@@ -126,9 +130,11 @@ def lz4_decompress_frame(data, *, max_size=128 << 20):
             pos += 8 + skip_sz
             continue
         chk(magic == 0x184D2204 and pos + 7 <= n, 'invalid LZ4 frame magic')
-        flg, bd = mv[hs := pos + 4], mv[pos + 5]
+        flg = mv[hs := pos + 4]
+        bd = mv[pos + 5]
         chk(flg >> 6 == 1 and not flg & 3 and not bd & 143 and (bcode := bd >> 4 & 7) in _LZ4_BLK_MAX, 'unsupported LZ4 frame header')
-        pos, declared = hs + 2, None
+        pos = hs + 2
+        declared = None
         if flg & 8:
             chk(pos + 9 <= n and len(out) + (declared := u64(mv, pos)) <= max_size, 'LZ4 content size invalid')
             pos += 8
@@ -184,7 +190,9 @@ class StatMemo:
     def __delitem__(s, k): return s._wr(lambda d: d.__delitem__(k))
     def stat_key(self, path):
         try:
-            st, mft_ns, now_ns = os.stat(path), __import__("modops_win32").mft_change_time_ns(path), time.time_ns()
+            st = os.stat(path)
+            mft_ns = __import__("modops_win32").mft_change_time_ns(path)
+            now_ns = time.time_ns()
             chg_ns = mft_ns if mft_ns is not None else (st.st_ctime_ns if os.name != "nt" and st.st_ino else None)
             if (st.st_size <= self._small_sha_bytes or not st.st_ino or chg_ns is None
                     or abs(now_ns - st.st_mtime_ns) < self._racy_window_ns or (mft_ns is not None and abs(now_ns - mft_ns) < self._racy_window_ns)):
@@ -195,7 +203,8 @@ class StatMemo:
         except OSError: return
     def get_or_compute(self, path, factory, *, extra_key=None):
         if (skey := self.stat_key(path)) is None: return factory(path)
-        key, tid = skey if extra_key is None else (skey, extra_key), threading.get_ident()
+        key = skey if extra_key is None else (skey, extra_key)
+        tid = threading.get_ident()
         while True:
             with self._lock:
                 if key in self._data:
@@ -205,7 +214,8 @@ class StatMemo:
                     ban(w[1] == tid, f"StatMemo re-entrant compute for {path}", RuntimeError)
                     ev = w[0]
                 else:
-                    ev, start_epoch = threading.Event(), self._epoch
+                    ev = threading.Event()
+                    start_epoch = self._epoch
                     self._inflight[key] = (ev, tid)
                     break
             ev.wait()
@@ -331,7 +341,6 @@ def is_link(path):
     try: return getattr(os.lstat(p), "st_reparse_tag", 0) == 0xA0000003
     except OSError: return False
 def rtext(p, enc="utf-8", err="replace"): return p.read_text(enc, err)
-def cfo(x): return str(x or "").casefold()
 def text_of(x): return str(x or "")
 def gt1(d, k): return d.get(k, True)
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -344,7 +353,6 @@ def rd_mmap(f): return (mm := __import__("mmap")).mmap(f.fileno(), 0, access=mm.
 def g_sec(clock, started): return round(clock() - started, 3)
 def gm_data(ctx): return gm(ctx, "Data") if ga(ctx, "game") else None
 def ent_dir(ctx, e): return mp(ctx, e["name"])
-def env(k, default=None): return os.environ.get(k, default)
 def pmap(fn, items, threshold=16):
     global _SHARED_POOL
     if len((items := list(items))) <= threshold or gaf(_IN_PMAP, "active"): return list(map(fn, items))
@@ -482,8 +490,7 @@ def use_shared(ns, section=None):
     for k, v in _SHARED_EXPORT.items(): ns.setdefault(k, v)
     return load_consts(ns, section) if section is not None else None
 def load_consts(ns, section):
-    t = qa_table(section) if is_text(section) else copy.deepcopy(section)
-    ns.update(gseq(t, "consts"))
+    ns.update(gseq((t := qa_table(section) if is_text(section) else copy.deepcopy(section)), "consts"))
     for k, fn in (("tuples", tuple), ("ntuples", _deep_tuple), ("frozensets", frozenset), ("sets", set)):
         ns.update({n: fn(v) for n, v in (gmap(t, k)).items()})
     for k, fn in (("btuples", tuple), ("bfrozensets", frozenset), ("bsets", set)):
@@ -777,8 +784,7 @@ def owner_gone(record):
 @contextmanager
 def aside_owner(target):
     target = Path(target)
-    marker = target.with_name(target.name + OWNER_SUFFIX)
-    mkdirs(marker.parent)
+    mkdirs((marker := target.with_name(target.name + OWNER_SUFFIX)).parent)
     marker.write_text(json.dumps(owner_record()), encoding="utf-8")
     try: yield marker
     finally: unlink_ok(marker)
@@ -806,21 +812,25 @@ def is_unsafe_reparse(path):
     return True if not tag or tag & 536870912 or tag == 2147483675 else False if tag in (2147483671, 2147483667) else not _cloud_tag(tag)
 def mk(ks, *vals): return dict(zip(ks.split(), vals))
 mkd = mk
-def mku(base, ks, *vals): return {**base, **dict(zip(ks.split(), vals))}
+def mku(base, ks, *vals): return {**base, **mk(ks, *vals)}
 def gg(d, ks): return tuple(d.get(k) for k in ks.split())
 def gv(d, ks): return tuple(d[k] for k in ks.split())
 def og(d, k, fb=None): return d.get(k, fb) if isinstance(d, dict) else fb
 def vor(d, k, fb): return d[k] or fb
+from operator import attrgetter as ag, itemgetter as ig
 _SG = _qa_tables()["shared_gen"]
-_LEASE_ENV_KEYS, _LEASE_FIELDS, _PRUNE_BARRIER_KEYS = tuple(_SG["lease_keys"]), frozenset(_SG["lease_fields"]), tuple(_SG["prune_keys"])
+_LEASE_ENV_KEYS = tuple(_SG["lease_keys"])
+_LEASE_FIELDS = frozenset(_SG["lease_fields"])
+_PRUNE_BARRIER_KEYS = tuple(_SG["prune_keys"])
 _LZ4_BLK_MAX = {int(k): v for k, v in _SG["lz4_max"].items()}
 _BT = __builtins__ if isinstance(__builtins__, dict) else vars(__builtins__)
 _OP = {"eq": _op.eq, "ne": _op.ne, "gt": _op.gt, "lt": _op.lt, "ge": _op.ge, "le": _op.le, "in": lambda a, b: a in b, "nin": lambda a, b: a not in b}
 _FN = {"isT": lambda v: v is True, "isF": lambda v: v is False, "no": lambda v: v is None, "ok": lambda v: v is not None, "nT": lambda v: v is not True,
-       "nF": lambda v: v is not False, "not": _op.not_, "bool": bool, "str": str, "int": int, "tuple": tuple, "len": len, "Path": Path, "cfo": cfo,
-       "strip": lambda v: str(v or "").strip(), "so": text_of, "i0": lambda v: int(v or 0), "f0": lambda v: float(v or 0), "lg": lambda v: len(v or ()),
-       "is_i": lambda v: type(v) is int, "as_d": lambda v: v if isinstance(v, dict) else {}, "mit": lambda v: (v or {}).items(),
-       "list": list, "dict": dict, "split": str.split, "frozenset": frozenset}
+       "nF": lambda v: v is not False, "not": _op.not_, "strip": lambda v: str(v or "").strip(), "so": text_of, "i0": lambda v: int(v or 0),
+       "f0": lambda v: float(v or 0), "lg": lambda v: len(v or ()), "is_i": lambda v: type(v) is int, "as_d": lambda v: v if isinstance(v, dict) else {},
+       "mit": lambda v: (v or {}).items(), "split": str.split, "fk": dict.fromkeys, "spl": str.splitlines, "par": ag("parent"), "pth": ag("path"),
+       "nm": ig("name"), "dn": ag("__name__")}
+_lk = lambda a: _FN.get(a) or _BT.get(a) or _G[a]
 _POST = {"": lambda x: x, "sorted": sorted, "list": list, "sdict": lambda x: dict(sorted(x)), "not": _op.not_, "cf": str.casefold}
 _PM = {0: lambda x, s: x in s, 1: lambda x, s: cf(x) in s, 2: _op.eq, 3: _op.ne, 4: lambda x, s: x not in s, 5: str.startswith}
 for _n, _m, _ts in _SG["types"]:
@@ -868,13 +878,14 @@ for _n, _m, _a, _b in _SG["sm"]:
 for _n, _m, _a, _b in _SG["u1"]:
     _G[_n] = (
         (lambda d, k, _a=_a: getattr(d[k], _a)()) if _m == 0
-        else (lambda d, k, _f=(_FN.get(_a) or _G[_a]): _f(d[k])) if _m == 1
-        else (lambda d, k, _f=_FN[_a]: _f(d.get(k))) if _m == 2
+        else (lambda d, k, _f=_lk(_a): _f(d[k])) if _m == 1
+        else (lambda d, k, _f=_lk(_a): _f(d.get(k))) if _m == 2
         else (lambda d, _k=_a: d.get(_k)) if _m == 3
-        else (lambda x, _f=(_BT.get(_a) or _G[_a]): not _f(x)) if _m == 4
+        else (lambda x, _f=_lk(_a): not _f(x)) if _m == 4
         else (lambda p, _a=_a, _b=_b: getattr(getattr(p, _a), _b)()) if _m == 5
         else (lambda p, _a=_a: getattr(p.stat(), _a)) if _m == 6
-        else (lambda x, _a=_a, _po=_POST[_b]: _po(getattr(Path(x), _a))))
+        else (lambda x, _a=_a, _po=_POST[_b]: _po(getattr(Path(x), _a))) if _m == 7
+        else (lambda x, _f=_lk(_a), _g=_lk(_b): _f(_g(x))))
 for _n, _m, _f, _x in _SG["cmp"]:
     _op_f = _OP[_f]
     _G[_n] = (
@@ -887,49 +898,36 @@ for _n, _m, _a in _SG["m2"]:
     _G[_n] = (
         (lambda s, p, _m=_a: not getattr(s, _m)(p)) if _m == 0
         else (lambda x, s, _m=_a: getattr(x.lower() if is_by(x) else x.casefold(), _m)(s)) if _m == 1
-        else (lambda d, k, x, _m=_a: getattr(d[k], _m)(x)) if _m == 2
+        else (lambda d, k, *a, _m=_a: getattr(d[k], _m)(*a)) if _m == 2
         else (lambda r, s, _m=_a: bool(getattr(r, _m)(s))))
 for _n, _m, _a, _b in _SG["colf"]:
     _G[_n] = (
-        (lambda f, xs, _c=_BT[_a]: _c(map(f, xs))) if _m == 0
+        (lambda f, xs, _c=_BT[_a], _p=_BT[_b or "map"]: _c(_p(f, xs))) if _m == 0
         else (lambda xs, _c=_BT[_a]: _c(x.casefold() for x in xs)) if _m == 1
         else ((lambda xs, k: map(ig(k), xs)) if not _a else (lambda xs, k, _c=_BT[_a]: _c(x[k] for x in xs))) if _m == 2
         else (lambda xs, s, _in=_a, _cf=_b: [x for x in xs if ((x.casefold() if _cf else x) in s) is _in]) if _m == 3
         else (lambda xs, k, v, _f=_G[_a]: [x for x in xs if _f(x, k, v)]) if _m == 4
         else (lambda xs, k2, k, v, _f=_G[_a]: [x[k2] for x in xs if _f(x, k, v)]))
 def hash_file(path, algorithm="sha256"): return _hash_algs(path, (algorithm,))[0]
-def md5_and_sha256(path): return _hash_algs(path, ("md5", "sha256"))
 def chk(cond, msg, exc=ValueError):
     if not cond: raise exc(msg)
 def ban(cond, msg, exc=ValueError):
     if cond: raise exc(msg)
-def uniq(xs): return list(dict.fromkeys(xs))
-def suniq(xs): return sorted(set(xs))
-def srev(xs): return sorted(xs, reverse=True)
-def jcs(xs): return jc(sorted(xs))
 def sub2(d, k1, k2): return d[k1][k2]
 def nn(a, b): return a if a is not None else b
-def rm_tree(p): shutil.rmtree(p, ignore_errors=True)
 def wtext(p, s): return Path(p).write_text(s, encoding="utf-8", newline="\n")
-def rlines(p): return rtext(p).splitlines()
-def i16(x): return int(x, 16)
-def vget(d, k, k2, *a): return d[k].get(k2, *a)
-def vfmt(d, k, *a): return d[k].format(*a)
 def nis(x, t): return not isinstance(x, t)
-from operator import attrgetter as ag, itemgetter as ig
 def kcf(k): return lambda x: x[k].casefold()
 _EM = {"A": AttributeError, "K": KeyError, "O": OSError, "R": RuntimeError, "S": struct.error, "T": TypeError, "U": UnicodeError, "V": ValueError,
        "Z": zlib.error, "B": subprocess.SubprocessError, "X": subprocess.TimeoutExpired}
 for _n, _ks in _SG["exc"]: _G[_n] = tuple(_EM[c] for c in _ks)
 def ap(xs, *a): xs.append(a[0] if len(a) == 1 else a)
-def ap_d(xs, keys, *vals): xs.append(dict(zip(keys.split(), vals)))
+def ap_d(xs, keys, *vals): xs.append(mk(keys, *vals))
 def nx(it, d=None): return next(it, d)
 def sk(xs, key, *, rev=False): return sorted(xs, key=key, reverse=rev)
 def upd_k(d, keys, *vals): d.update(zip(keys.split(), vals))
-def ename(x): return type(x).__name__
 def sfx_p(p, s): return p.with_name(p.name + s)
 def wraps(s, a, b): return s.startswith(a) and s.endswith(b)
-def mono(): return time.monotonic()
 def since(t): return time.monotonic() - t
 def gor(d, k, fb): return d.get(k) or fb
 def gor2(d, a, b): return d.get(a) or d.get(b)
@@ -951,7 +949,6 @@ def add_cli_args(target, spec, *, types=None, choices=None):
     for grp in spec.get("mutex") or (): add_cli_args(target.add_mutually_exclusive_group(required=bool(grp.get("required"))), grp, types=types, choices=choices)
 def sw_in(xs, p): return [x for x in xs if x.startswith(p)]
 def inc(d, k, n=1): d[k] = d.get(k, 0) + n
-def jdump(x, **kw): return json.dumps(x, ensure_ascii=False, **kw)
 def ps_json(cmd, *, runner=None, timeout=12):
     argv = ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', cmd]
     try:
@@ -972,17 +969,20 @@ def ps_cmdlines(pids, *, timeout=15, runner=None, limit=None):
         if pid_s.strip().isdigit(): out[int(pid_s)] = txt.strip()[:limit] if limit else txt.strip()
     return out
 def pfm(s, *a, **kw): print(s.format(*a), **kw)
-def lflt(f, xs): return list(filter(f, xs))
-def mkdirp(p): mkdirs(p.parent)
-def cfn(d): return d["name"].casefold()
 def last(x): return x[-1]
 def jnl(xs): return jn(xs) + "\n"
 def cg(d, k): return d.get(cf(k))
 def cv(d, k): return d[cf(k)]
-def ncfin(d, s): return cf(d["name"]) in s
-def ncfnin(d, s): return cf(d["name"]) not in s
-def p_ent(e): return Path(e.path)
 def pglob(x, p): return Path(x).glob(p)
+for _n, _m, _a, _kw in _SG["pt"]:
+    if "." in _m:
+        _ps = _m.split(".")
+        _G[_n] = lambda *x, _ps=_ps, _a=_a, _kw=_kw, **k: functools.reduce(getattr, _ps[1:], _G[_ps[0]])(*x, *_a, **{**_kw, **k})
+    else:
+        _f = _BT.get(_m) or _G[_m]
+        _G[_n] = lambda *x, _f=_f, _a=_a, _kw=_kw, **k: _f(*x, *_a, **{**_kw, **k})
+for _n, _m, _k in _SG.get("p1", ()):
+    _G[_n] = lambda x, *r, _f=(_BT.get(_m) or _G[_m]), _k=_k: _f(x, _k, *r)
 def _ess_wstr(buf, pos, end, enc="utf-8", err="replace", strict=False):
     chk(pos + 2 <= end and (ln := u16(buf, pos)) <= 4096 and pos + 2 + ln <= end, "invalid or truncated save wstring")
     raw = buf[pos + 2:pos + 2 + ln]

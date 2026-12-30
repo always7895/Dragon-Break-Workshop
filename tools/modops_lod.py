@@ -14,16 +14,16 @@ def prune_orphan_underside_nifs(output_dir, ctx=None, *, extra_roots=(), dry_run
         and cf_end(p.name, '_underside.nif')]):
         return []
     roots = [root, *map(Path, extra_roots)]
-    if ctx is not None and ga(ctx, 'mo2'):
+    if ctx is not None and _X134(ctx):
         mods_dir = mp(ctx)
-        if (has_ml := bool((prof := ga(ctx, 'profile_dir')) and isf((ml := Path(prof, 'modlist.txt'))))):
-            roots += [mods_dir / ln[1:].strip() for ln in rtext_s(ml).splitlines() if ln.startswith('+') and ln[1:].strip()]
+        if (has_ml := bool((prof := _X52(ctx)) and isf((ml := _X326(prof))))):
+            roots += [mods_dir / ln[1:].strip() for ln in rtext_s(ml).splitlines() if _X268(ln) and ln[1:].strip()]
         if isd(mods_dir):
             roots += [d for d in mods_dir.iterdir() if isd(d) and (dn := ncf(d))
-                and ('xlodgen' in dn and 'output' in dn if has_ml else new(dn, '_separator'))]
-        if isd((ov := m2(ctx, 'overwrite'))):
+                and ('xlodgen' in dn and 'output' in dn if has_ml else _X597(dn))]
+        if isd((ov := _X132(ctx))):
             roots.append(ov)
-        if (g := ga(ctx, 'game')) and isd((gd := Path(g, 'Data'))):
+        if (g := _X48(ctx)) and isd((gd := _X258(g))):
             roots.append(gd)
     have_dds = set()
     bsa_list = []
@@ -32,11 +32,11 @@ def prune_orphan_underside_nifs(output_dir, ctx=None, *, extra_roots=(), dry_run
         if nisd(r):
             continue
         if isd((td := (r / 'textures/terrain'))):
-            have_dds.update((relp(d, r).casefold() for d in td.rglob('*.dds') if isf(d)))
-        bsa_list.extend(filter(isf, r.glob('*.bsa')))
+            have_dds.update((relp(d, r).casefold() for d in _X335(td) if isf(d)))
+        bsa_list.extend(filter(isf, _X598(r)))
     for nif in nifs:
         try:
-            if (refs := {slcf(m[0].decode('ascii', 'ignore')) for m in _UNDERSIDE_TEX_RE.finditer(nif.read_bytes())}):
+            if (refs := {slcf(_X94(m[0])) for m in _UNDERSIDE_TEX_RE.finditer(nif.read_bytes())}):
                 if bsa_list and (not refs <= have_dds):
                     from modops_vfs_engine import bsa_paths
                     for b in bsa_list:
@@ -50,7 +50,7 @@ def prune_orphan_underside_nifs(output_dir, ctx=None, *, extra_roots=(), dry_run
             pass
     return pruned
 def _topo_band(items, masters_of):
-    if masters_of is None or llt(items, 2): return items
+    if masters_of is None or _X98(items): return items
     by_k = cfm(items)
     out = []
     done = set()
@@ -178,18 +178,18 @@ def post_lod_report(ctx, capacity_result, *, implicit, is_master, is_light, fing
     from modops_vfs_engine import FAIL_THRESHOLD
     from modops_stability import FULL_LIMIT, LIGHT_LIMIT
     ap_ = (problems := placement_problems((active := lflt(None, active_plugins_list((profile := pf(ctx))))), is_master, tail, masters_of)).append
-    if not (built := (state.get('input_fingerprint') if geq((state := _read_json(profile / 'modops-lod-auto.json')), 'status', 'CURRENT') else None)):
+    if not (built := (_X238(state) if _X241(state := _read_json(profile / 'modops-lod-auto.json')) else None)):
         ap_('ORDER_UNVERIFIED: modops-lod-auto.json holds no CURRENT input fingerprint')
     elif fingerprint_now != built:
         ap_('ORDER_DRIFT: the load order differs from the one LOD was generated for')
     extra = cf_excl(implicit, cfs(active))
-    light = gi((counts := gmap((cap := (capacity_result or {})), 'counts')),
+    light = gi((counts := _X384(cap := (capacity_result or {}))),
         'light') + (lights := (0 if (imp_in := bool(cap.get('implicit_included'))) else sum((bool(is_light(n)) for n in extra))))
     if cap.get('issues'):
         ap_('PLUGIN_BUDGET_UNVERIFIED: %s active plugin(s) missing or unreadable' % vl(cap, 'issues'))
     if (full := (gi(counts, 'full') + (0 if imp_in else len(extra) - lights))) > FULL_LIMIT or light > LIGHT_LIMIT:
         ap_('PLUGIN_BUDGET: full {}/{}, light {}/{}'.format(full, FULL_LIMIT, light, LIGHT_LIMIT))
-    refs = count_refs(ctx.mo2, profile, Path(game, 'Data') if (game := ga(ctx, 'game')) else None, implicit=extra)
+    refs = count_refs(ctx.mo2, profile, _X258(game) if (game := _X48(ctx)) else None, implicit=extra)
     if (bad := ((_c0 := refs.get)('error') or (_c0('missing') or _c0('unreadable') or [])[:5])):
         ap_(f'REFS_UNVERIFIED: {bad}')
     elif gi0(refs, 'spec_count') >= FAIL_THRESHOLD:
@@ -201,11 +201,11 @@ LOD_PATCH_MOD = "ModOps_LOD_Patch"
 LOD_PATCH_ESP = "ModOps_LOD_Patch.esp"
 LOD_PATCH_SCHEMA = "modops.lod-patch.v1"
 _LOD_OV = (LOD_ESP, OCCLUSION)
-_CELL_WT = ("XCWT", "XCLW", "LTMP", "XCAS", "XCMO")
+_CELL_WT = _QT5105
 def build_lod_patch(ctx, order, visible, *, out_dir=None):
     import modops_conflict_patch as cp, modops_leveled as lv
     from modops_conflicts import stat_sha256
-    clean = [n for n in order if cfnin(n, (cf(LOD_PATCH_ESP), 'modops_cht_overrides.esp')) and (not cf_start(n, 'modops - ')) and cfin(n, visible)]
+    clean = [n for n in order if cfnin(n, (cf(LOD_PATCH_ESP), 'modops_cht_overrides.esp')) and (not _X303(n)) and cfin(n, visible)]
     esp_p = (folder := (Path(out_dir) if out_dir else mp(ctx, LOD_PATCH_MOD))) / LOD_PATCH_ESP
     rec_p = folder / '.modops-generate.json'
 
@@ -223,11 +223,11 @@ def build_lod_patch(ctx, order, visible, *, out_dir=None):
     if not {LOD_ESP, OCCLUSION} & cfs(clean):
         return empty('')
     fp = sha256_json([LOD_PATCH_SCHEMA, [[k, stat_sha256(sub2(visible, k, 'path'))] for n in clean if (k := cf(n))]])
-    if geq((rec := read_json_or(rec_p, {})), 'schema', LOD_PATCH_SCHEMA) and geq(rec, 'fingerprint', fp):
-        if geq(rec, 'plugins', []) and nisf(esp_p):
+    if _X21(rec := read_json_or(rec_p, {}), LOD_PATCH_SCHEMA) and _X308(rec, fp):
+        if _X305(rec, []) and nisf(esp_p):
             return res('EMPTY', fp)
         if isf(esp_p) and g2(rec, 'files', LOD_PATCH_ESP) == sha256_bytes(esp_p.read_bytes()):
-            return res('CURRENT', fp, g0(rec, 'records'), g0(rec, 'masters'))
+            return res('CURRENT', fp, _X306(rec), g0(rec, 'masters'))
     meta = cp.scan_order(clean, visible)
     pos = {cf(n): i for i, n in enumerate(clean)}
     by_r = {}
@@ -244,15 +244,15 @@ def build_lod_patch(ctx, order, visible, *, out_dir=None):
         rep_s = cp._replace_subs
         for rk, hs in by_r.items():
             ph = [p for p in hs if p not in LOD_PLUGIN_KEYS and p != rk[0]]
-            if not (lh := keep(hs, _LOD_OV)) or not (ph or lgt(lh, 1)) or rk not in g2(meta, rk[0], 'recs', ()):
+            if not (lh := keep(hs, _LOD_OV)) or not (ph or _X145(lh)) or rk not in g2(meta, rk[0], 'recs', ()):
                 continue
             if ((lr := rof((lw := max(lh, key=pos.get)), rk))['flags'] | (pr := rof((pw := (max(ph, key=pos.get) if ph else rk[0])), rk))['flags']) & 32:
                 continue
             try:
                 if (is_w := ((rt := rk[2].decode()) == 'WRLD')):
                     loc_w = bool(sub2(meta, pw, 'flags') & 128 and (not sub2(meta, lw, 'flags') & 128))
-                    ds = dec_a({**pr, 'subs': [s for s in pr['subs'] if vne(s, 0, b'OFST') and (not (loc_w and veq(s, 0, b'FULL')))]}, ot)
-                    ol = dec_a({**lr, 'subs': by_vne(lr['subs'], 0, b'OFST')}, ot)
+                    ds = dec_a({**pr, 'subs': [s for s in pr['subs'] if _X70(s, b'OFST') and (not (loc_w and _X149(s, b'FULL')))]}, ot)
+                    ol = dec_a({**lr, 'subs': _X599(lr['subs'], b'OFST')}, ot)
                     if loc_w and (fl_ := dec_a(lr, ot, {'FULL'})):
                         ds = rep_s(ds, rt, {'FULL'}, fl_)
                     for s, tg in ((OCCLUSION, 'MHDT'), (LOD_ESP, 'RNAM')):
@@ -261,19 +261,18 @@ def build_lod_patch(ctx, order, visible, *, out_dir=None):
                     if OCCLUSION not in lh and nany((veq(x, 0, 'MHDT') for x in ds)) and (mh := dec_a(lr, ot, {'MHDT'})):
                         ds = rep_s(ds, rt, {'MHDT'}, mh)
                 else:
-                    ls = vdict(lr, 'subs')
+                    ls = _X600(lr)
                     if lw not in worlds.cells:
                         worlds.cells[lw] = cp.world_cells(sub2(meta, lw, 'path'), sub2(meta, lw, 'name'))
-                    if lr['flags'] & 1024 or not (ld := ls.get(b'DATA', b'')) or ld[0] & 1 or llt((xc := ls.get(b'XCLC', b'')),
-                        8) or ((wk := vget(worlds.cells, lw, rk[:2])) is None):
+                    if lr['flags'] & 1024 or not (ld := ls.get(b'DATA', b'')) or ld[0] & 1 or _X601(xc := ls.get(b'XCLC', b'')) or ((wk := vget(worlds.cells, lw, rk[:2])) is None):
                         continue
                     ol = ds = dec_a(lr, ot)
-                    ps = vdict(pr, 'subs')
+                    ps = _X600(pr)
                     for sr, tg in [(rof(s, rk), t) for s, t in ((OCCLUSION, 'TVDT'), (LOD_ESP, 'XCLC')) if s in lh and lw != s] + [(pr,
                         t) for t in _CELL_WT if ph and t.encode() in ps]:
                         if (dec := dec_a(sr, ot, {tg})):
                             ds = rep_s(ds, rt, {tg}, dec)
-                    if ph and (md := cp._merge_cell_data(vdict(rof(rk[0], rk), 'subs').get(b'DATA', b'\x00\x00'), ld, ps.get(b'DATA', ld),
+                    if ph and (md := cp._merge_cell_data(_X600(rof(rk[0], rk)).get(b'DATA', b'\x00\x00'), ld, ps.get(b'DATA', ld),
                         force_water=bool(ps.keys() & {b'XCWT', b'XCLW'}))) != ld:
                         ds = rep_s(ds, rt, {'DATA'}, [('DATA', [md])])
                 if (sd := cp._semantic(rt, ds)) != (so := cp._semantic(rt, ol)):
@@ -285,9 +284,9 @@ def build_lod_patch(ctx, order, visible, *, out_dir=None):
     if not items:
         return empty(fp)
     parts, skipped = cp.partition(items, clean, visible, max_masters=250)
-    ban(lne(parts, 1) or bool(skipped), 'LOD patch exceeds 250-master cap (parts={}, skipped={})'.format(len(parts), len(skipped)))
+    ban(_X92(parts) or bool(skipped), 'LOD patch exceeds 250-master cap (parts={}, skipped={})'.format(len(parts), len(skipped)))
     data, info = cp.build_plugin(parts[0], clean, visible, 1)
-    ban((nm := vl(info, 'masters')) > 250, 'LOD patch exceeds 250 masters (%s)' % nm)
+    ban((nm := _X311(info)) > 250, 'LOD patch exceeds 250 masters (%s)' % nm)
     mkdirs(folder)
     (tmp := (folder / (LOD_PATCH_ESP + '.tmp'))).write_bytes(data)
     try:

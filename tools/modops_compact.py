@@ -10,18 +10,18 @@ _GEN_MARKERS = _QT100
 def external_blocker(ctx, path, provider, active_mods=None):
     return "NO_PROVIDER" if nisd(path.parent) else "GENERATED_OUTPUT" if cfeq(provider, "generated") or any(
         exi(p := path.parent / m) or p.is_symlink() for m in _GEN_MARKERS
-    ) else vget(build_reference_index(ctx, [{"plugin": path.name, "mod": provider}], progress_every=0), "hits", ncf(path))
+    ) else _X575(build_reference_index(ctx, [{"plugin": path.name, "mod": provider}], progress_every=0), ncf(path))
 def has_cht_translation(ctx, provider):
-    try: rows = gt(read_json(ctx.catalogue), "entries")
+    try: rows = _X420(read_json(ctx.catalogue))
     except _E_OV: return True
     key = provider.casefold()
     return any(
-        (gcf(e, "name") == key and e.get("cht"))
+        (_X45(e) == key and e.get("cht"))
         or (geq(e, "category", "Translation") and key in _folded(str(r) for f in _QT101 for r in gt(e, f)))
         for e in rows if is_dict(e)
     )
 def _esp_ok(path):
-    return isf(path) and nsym(path) and extcf_eq(path, '.esp')
+    return isf(path) and nsym(path) and _X523(path)
 def _check_compactable(ctx, path, provider, dependents, reference_index, *, for_commit=False, data=None):
     from modops_vfs_engine import save_blocker
     info = scan_formids(path)
@@ -31,17 +31,17 @@ def _check_compactable(ctx, path, provider, dependents, reference_index, *, for_
     good, reason = eligibility(info)
     if good or reason != "NEW_FORMID_OUT_OF_RANGE":
         raise CompactSkip("ALREADY_ELIGIBLE" if good else reason)
-    if for_commit and vge(info, "new_records", 4096):
+    if for_commit and _X423(info):
         raise CompactSkip("TOO_MANY_NEW_RECORDS")
     real_deps, regen_deps = partition_dependents(dependents)
     if real_deps:
         raise CompactSkip("HAS_ACTIVE_DEPENDENTS", jc(real_deps) if for_commit else "")
     info["_regen_deps"] = regen_deps
-    if for_commit and g0(info, "flags") & 1:
+    if for_commit and _X422(info) & 1:
         raise CompactSkip("ESM_MASTER")
     if isf(ctx.catalogue) and has_cht_translation(ctx, provider):
         raise CompactSkip("CHT_TRANSLATION_DEPENDENCY")
-    if (blocked := (external_blocker(ctx, path, provider) if reference_index is None else vget(reference_index, "hits", ncf(path)))):
+    if (blocked := (external_blocker(ctx, path, provider) if reference_index is None else _X575(reference_index, ncf(path)))):
         raise CompactSkip(blocked)
     explicit = _folded(map(str, getattr(ctx, "compact_plugins", ())))
     if (saved := save_blocker(ctx, path.name, owner_override=ncf(path) in explicit, inventory=reference_index["saves"] if reference_index else None,
@@ -74,14 +74,14 @@ def budget_compaction_projection(ctx, entries):
     todo = []
     seen = set()
     for row in entries:
-        if ndict(row) or not gt1(row, 'enabled') or ntext((owner := gnm(row))):
+        if ndict(row) or not _X46(row) or ntext((owner := gnm(row))):
             continue
         try:
             if modops.requires_install(ctx, row):
                 continue
         except _E_OV:
             continue
-        for plugin in gl(row, 'plugins'):
+        for plugin in _X101(row):
             if (key := plugin.casefold()) not in seen and key not in depends:
                 seen.add(key)
                 ap(todo, plugin, owner, key)
@@ -89,33 +89,33 @@ def budget_compaction_projection(ctx, entries):
         return []
     ref_idx = build_reference_index(ctx, [{'plugin': p, 'mod': o} for p, o, _ in todo], progress_every=0)
     return [plugin for plugin, owner, key in todo if preview_one(ctx, plugin, provider=owner, dependents=gt(depends, key), reference_index=ref_idx)[0]]
-def _rel_mod(ctx): return __import__("modops_relief") if ga(ctx, "profile_dir") and isd(ctx.profile_dir) else None
+def _rel_mod(ctx): return __import__("modops_relief") if _X52(ctx) and isd(ctx.profile_dir) else None
 def _has_tx(ctx, rel, name, min_l, exact=False):
-    return any((veq(t, "layer", min_l) if exact else vgt(t, "layer", min_l))
-               and any(cfk(r, "plugin") == cf(name) and ng(r, "restored_at") for r in gseq(t, "receipts")) for t in rel._act_txs(ctx))
+    return any((_X512(t, min_l) if exact else vgt(t, "layer", min_l))
+               and any(_X223(r) == cf(name) and _X511(r) for r in _X510(t)) for t in rel._act_txs(ctx))
 def compact_one(ctx, name, *, provider, dependents=(), allow=True, verifier=validate_rewrite, reference_index=None, allow_hedr_upgrade=False):
 
     def skip(reason, **extra):
         return {"plugin": name, "mod": provider, "status": "SKIPPED", "reason": reason, **extra}
     if not allow:
         return skip("PRIOR_SOAK_REQUIRES_EXPLICIT_COMPACT")
-    if ga(ctx, "profile_dir") and isf(pf(ctx, "modops-adopted.json")) and __import__("modops_adopt").is_adopted_immutable(provider, ctx):
+    if _X52(ctx) and isf(_X461(ctx)) and __import__("modops_adopt").is_adopted_immutable(provider, ctx):
         return skip("ADOPTED_IMMUTABLE")
     if not _esp_ok((path := mp(ctx, provider, name))):
         return skip("NOT_REGULAR_ESP")
-    orig_file = (rdir := path.with_name(".modops-compact")) / (name + ".orig")
+    orig_file = (rdir := _X576(path)) / (name + ".orig")
     before_hash = digest((data := path.read_bytes()))
     if nexi((receipt := (rdir / (name + ".json")))) and isf(orig_file) and (digest(orig_file.read_bytes()) == before_hash):
         orig_file.unlink()
     if exi(receipt) or exi(orig_file):
         if is_dict((prev := read_json_or(receipt, {}, encoding="utf-8"))) and isf(orig_file):
             orig_hash = digest(orig_file.read_bytes())
-            if geq(prev, "target_sha256", before_hash) and orig_hash == prev.get("source_sha256"):
+            if _X577(prev, before_hash) and orig_hash == prev.get("source_sha256"):
                 if (rel := _rel_mod(ctx)) and (not _has_tx(ctx, rel, name, 2, exact=True)):
-                    rel.sync_l2_receipt(ctx, provider, name, orig_file.read_bytes(), data, {i16(k): i16(v) for k, v in gmit(prev, "formids")},
-                        hedr_upgraded=gb(prev, "hedr_upgraded"), invalidated=gseq(prev, "invalidated_generators"))
+                    rel.sync_l2_receipt(ctx, provider, name, orig_file.read_bytes(), data, {i16(k): i16(v) for k, v in _X578(prev)},
+                        hedr_upgraded=gb(prev, "hedr_upgraded"), invalidated=_X377(prev))
                 return mk("plugin mod status source_sha256", name, provider, "ALREADY_COMPACTED", prev["source_sha256"])
-            if geq(prev, "source_sha256", before_hash) and orig_hash == before_hash:
+            if _X291(prev, before_hash) and orig_hash == before_hash:
                 archive_receipt(rdir, name)
         if exi(receipt) or exi(orig_file):
             return skip("RECEIPT_CONFLICT")
@@ -149,9 +149,9 @@ def compact_capacity(ctx, candidates, *, allow=False, reference_index=None, allo
     for c in candidates:
         if gne(c, "reason", "NEW_FORMID_OUT_OF_RANGE"):
             continue
-        pfm("[compact] {}: {} {}", (res := compact_one(ctx, c["plugin"], provider=c["mod"], dependents=gseq(c, "dependents"), allow=allow,
-            reference_index=reference_index, allow_hedr_upgrade=allow_hedr_upgrade))["plugin"], res["status"], gs(res, "reason"))
-        (compacted if vin(res, "status", _QT104) else skipped).append(res)
+        pfm("[compact] {}: {} {}", (res := compact_one(ctx, c["plugin"], provider=c["mod"], dependents=_X431(c), allow=allow,
+            reference_index=reference_index, allow_hedr_upgrade=allow_hedr_upgrade))["plugin"], res["status"], _X543(res))
+        (compacted if _X435(res, _QT104) else skipped).append(res)
     return (compacted, skipped)
 def restore_compact_cli(ctx, plugin, *, provider=None):
     from modops import ModopsError, skyrim_running
@@ -163,13 +163,12 @@ def restore_compact_cli(ctx, plugin, *, provider=None):
     if pn_of(plugin) != plugin or new(plugin.lower(), ".esp"):
         raise ModopsError("restore-compact requires an exact ESP filename")
     root = mp(ctx)
-    if lne((cands := [p for f in (root.iterdir() if isd(root) else ()) if isd(f)
-        and (provider is None or ncf(f) == provider.casefold()) for p in f.iterdir() if isf(p) and ncf(p) == plugin.casefold()]), 1):
+    if _X92(cands := [p for f in (root.iterdir() if isd(root) else ()) if isd(f)
+        and (provider is None or ncf(f) == provider.casefold()) for p in f.iterdir() if isf(p) and ncf(p) == plugin.casefold()]):
         raise ModopsError("restore-compact: expected one installed {}, found {}".format(plugin, len(cands)))
     if (rel := _rel_mod(ctx)) and _has_tx(ctx, rel, plugin, 2):
         raise ModopsError("RELIEF_HIGHER_LAYER_ACTIVE: run restore-relief before restore-compact for " + plugin)
-    inv = set(gseq(prev_rec,
-        "invalidated_generators")) if is_dict((prev_rec := read_json_or(cands[0].with_name(".modops-compact") / (cands[0].name + ".json"), None,
+    inv = set(_X377(prev_rec)) if is_dict((prev_rec := read_json_or(_X576(cands[0]) / (cands[0].name + ".json"), None,
         encoding="utf-8"))) else set()
     out = restore_compacted(cands[0])
     if rel:

@@ -45,10 +45,13 @@ class V1113aReliefAdoptBootFFTests(FakeMO2, unittest.TestCase):
             p = lock[k]
             at(p["url"].startswith("https://") and re.fullmatch(r"[0-9a-f]{64}", p["sha256"]) and p["filename"] and p["version"])
         ver = "10.0.16"
-        good = _zip_b({"dotnet.exe": b"MZ", f"shared/Microsoft.WindowsDesktop.App/{ver}/WindowsBase.dll": b"MZ"})
+        good = _zip_b({"dotnet.exe": b"MZ", f"shared/Microsoft.NETCore.App/{ver}/coreclr.dll": b"MZ",
+                       f"shared/Microsoft.WindowsDesktop.App/{ver}/WindowsBase.dll": b"MZ"})
         bad = _zip_b({"dotnet.exe": b"MZ", f"shared/Microsoft.NETCore.App/{ver}/coreclr.dll": b"MZ"})
+        bad_no_core = _zip_b({"dotnet.exe": b"MZ", f"shared/Microsoft.WindowsDesktop.App/{ver}/WindowsBase.dll": b"MZ"})
         sg = sh.sha256_bytes(good)
         sb = sh.sha256_bytes(bad)
+        snc = sh.sha256_bytes(bad_no_core)
         pin_doc = {"artifacts": {k: dict(url=f"https://builds.dotnet.microsoft.com/{k}.zip", filename=f"{k}.zip", version=ver, sha256=sg)
                                  for k in ("dotnet10_desktop", "dotnet8", "dotnet")}}
         def _ops(blob):
@@ -56,13 +59,16 @@ class V1113aReliefAdoptBootFFTests(FakeMO2, unittest.TestCase):
                 with zipfile.ZipFile(arc) as zf: zf.extractall(dst)
             return _NS(download=lambda u, d, sha256=None: put(d, blob), extract=ex)
         with _po(boot, "read_json", return_value=pin_doc):
+            r_nd, _ = boot.ensure_isolated_dotnet(ctx, major=10, ops=_ops(bad), desktop=False)
+            at(r_nd.is_dir())
             root, env = boot.ensure_isolated_dotnet(ctx, major=10, ops=_ops(good), desktop=True)
             ae((str(root), True), (env["DOTNET_ROOT"], (root / f"shared/Microsoft.WindowsDesktop.App/{ver}/WindowsBase.dll").is_file()))
             with ar(boot.BootstrapError): boot.ensure_isolated_dotnet(ctx, major=8, ops=_ops(good), desktop=True)
         sh.rm_tree(root)
-        with _po(boot, "read_json", return_value={"artifacts": {"dotnet10_desktop": {**pin_doc["artifacts"]["dotnet10_desktop"], "sha256": sb}}}), \
-             ar(boot.BootstrapError):
-            boot.ensure_isolated_dotnet(ctx, major=10, ops=_ops(bad), desktop=True)
+        for blob, sha_x in ((bad, sb), (bad_no_core, snc)):
+            with _po(boot, "read_json", return_value={"artifacts": {"dotnet10_desktop": {**pin_doc["artifacts"]["dotnet10_desktop"], "sha256": sha_x}}}), \
+                 ar(boot.BootstrapError):
+                boot.ensure_isolated_dotnet(ctx, major=10, ops=_ops(blob), desktop=True)
         af(root.exists())
         b = boot.Bootstrap(self.mo2.parent, ops=_NS(provision_host=lambda *_: {}, extract=None))
         b.context = ctx
@@ -76,7 +82,8 @@ class V1113aReliefAdoptBootFFTests(FakeMO2, unittest.TestCase):
         with _P.multiple(b, discover=lambda: True, clicks=lambda: [], packages=lambda: [], **pm), \
              _po(boot, "ensure_isolated_dotnet", side_effect=lambda *a, **kw: (calls.append(kw), (root, {}))[1]):
             b.prepare()
-        at(any(c.get("major") == 10 and c.get("desktop") is True for c in calls) and b.receipt["dotnet10_desktop"] == str(root))
+        at({c.get("major") for c in calls if c.get("desktop") is True} >= {8, 10}
+           and b.receipt["dotnet8_desktop"] == str(root) and b.receipt["dotnet10_desktop"] == str(root))
 
     def test_g02_adopt_effective_entries_and_immutable_routing(self):
         ctx = self.ctx
@@ -91,64 +98,88 @@ class V1113aReliefAdoptBootFFTests(FakeMO2, unittest.TestCase):
             (om / "SKSE/Plugins/SSEDisplayTweaks.ini", "[Render]\nFullscreen=true\n"),
             (om / "SKSE/Plugins/po3_BaseObjectSwapper.dll", b"MZ"), (om / "legacy_SWAP.ini", "[Forms]\n"),
             (om / "Orig.esp", _rec("MISC", 0x01000801)), (om / "Textures/a.dds", b"DDS " + b"\x00" * 124),
+            *((om / f"O{i}.esp", _rec("MISC", 0x00000801, [edid(f"O{i}")], fl=0x200)) for i in range(4)),
         ))
-        self._pl(("Orig.esp",), op)
-        self._pl(("Orig.esp",))
+        self._pl(("Orig.esp", *(f"O{i}.esp" for i in range(4))), op)
+        self._pl(("Orig.esp", *(f"O{i}.esp" for i in range(4))))
         wjson(pf("modops-adopted.json"), dict(schema=adopt.ADOPT_SCHEMA, source_profile_dir=str(op),
                                               mods_dir=str(self.mo2 / "mods"), immutable_mods=["OrigMod"]))
         wjson(ctx.catalogue, jl('{"schema":"modops.catalogue.v1","entries":[]}'))
         dig = sh.folder_digest(om)
         at(any(r["name"] == "OrigMod" and r.get("adopted_immutable") for r in modops.read_catalogue(ctx)))
         st.tune(ctx)
-        mcm.apply_runtime_settings(ctx, cpu_cores=8, ram_gb=32)
-        at((mp(adopt.OVERLAY_MOD) / "SKSE/Plugins/EngineFixes.toml").is_file() and (om / "legacy_SWAP.ini").is_file()
-           and "+" + adopt.OVERLAY_MOD in rtxt(pf("modlist.txt")).splitlines())
+        mcm_rep = mcm.apply_runtime_settings(ctx, cpu_cores=8, ram_gb=32)
+        ml_lines = rtxt(pf("modlist.txt")).splitlines()
+        at((mp(adopt.OVERLAY_MOD) / "SKSE/Plugins/EngineFixes.toml").is_file()
+           and (mp(adopt.OVERLAY_MOD) / "SKSE/Plugins/SSEDisplayTweaks.ini").is_file()
+           and (om / "legacy_SWAP.ini").is_file()
+           and ml_lines.index("+" + adopt.OVERLAY_MOD) < ml_lines.index("+OrigMod")
+           and any("ADOPTED_IMMUTABLE_DELETE_BLOCKED" in str(b) for b in mcm_rep.get("blocked", ())))
         with _po(vfs, "dirty_plugins", return_value={"clean": ["Orig.esp"]}), _po(modops, "clean_official_masters", return_value=[]), \
              _po(modops, "run_quick_auto_clean", side_effect=AssertionError("immutable")):
             af(modops.go_clean_plugins(ctx))
-        ae(("ADOPTED_IMMUTABLE",) * 3 + ("NO_ELIGIBLE_ASSETS", dig), (
+        ae(("ADOPTED_IMMUTABLE",) * 3 + ("MERGED", "NO_ELIGIBLE_ASSETS", dig, rtxt(op / "plugins.txt")), (
             compact.compact_one(ctx, "Orig.esp", provider="OrigMod", allow=True)["reason"],
             relief.apply_layer1(ctx, [dict(plugin="Orig.esp", mod="OrigMod")], engine_fixes={"bESLCellLoadBug": True})[1][0]["reason"],
             relief.apply_layer4(ctx, force=True, spec_count=700_000)["skipped"][0]["reason"],
-            relief.pack_loose_asset_packs(ctx, force=True)["status"], sh.folder_digest(om),
+            relief.apply_layer3(ctx, force=True)["status"],
+            relief.pack_loose_asset_packs(ctx, force=True)["status"], sh.folder_digest(om), rtxt(op / "plugins.txt"),
         ))
-        with self.assertRaises(adopt.AdoptError) as cm: adopt.route_adopted_tweak(ctx, "../evil.ini", b"x")
-        ae("INVALID_OVERLAY_PATH", cm.exception.code)
+        for bad_rel in ("../evil.ini", "\\evil.ini", "C:evil.ini", "SKSE/../../evil.ini", "meta.ini"):
+            with self.assertRaises(adopt.AdoptError) as cm: adopt.route_adopted_tweak(ctx, bad_rel, b"x")
+            ae("INVALID_OVERLAY_PATH", cm.exception.code)
 
     def test_g03_g04_g05_l3_land_vfs_ini_and_loot_order_rollback(self):
         ctx = self.ctx
         ma = self.mod_a
         pf = self.pf
+        def _cell_nested(kind, fid, fl=0):
+            ch = record(kind, fid, [sub("DATA", b"\x00" * 4)])
+            cg = b"GRUP" + struct.pack("<I4sIII", 24 + len(ch), struct.pack("<I", 0x00000100), 8, 0, 0) + ch
+            return _esp([group("CELL", [record("CELL", 0x00000100, [sub("DATA", b"\x01\x00")]) + cg])], ("Skyrim.esm",), fl)
         for k in jl('["LAND","PGRE","PMIS","PHZD","PARW","PBEA","PFLA","PCON","PBAR"]'):
             put(p := ma / f"bad_{k}.esp", _rec(k, 0x00000801, [sub("DATA", b"\x00" * 4)], fl=0x200))
             ae((None, "UNSUPPORTED_TYPE:" + k), relief._decode_esl_plugin(p.name, p))
-        ps = [f"P{i}.esp" for i in range(1, 5)]
-        _puts([(ma / fn, _rec("MISC", 0x00000801, [edid(fn)], fl=0x200)) for fn in ps]
-              + [(b_ini := self.mp("ModB") / "P1.ini", "[G]\n"), (ow_ini := self.mo2 / "overwrite/P2.ini", "[G]\n"),
-                 (pf("modlist.txt"), "+ModB\n+ModA\n")])
+        put(pn := ma / "bad_nested.esp", _cell_nested("LAND", 0x00000801, fl=0x200))
+        ae((None, "UNSUPPORTED_TYPE:CELL"), relief._decode_esl_plugin(pn.name, pn))
+        ps = [f"P{i}.esp" for i in range(1, 7)]
+        _puts([(ma / fn, _rec("MISC", 0x00000801, [edid(fn)], fl=0x200)) for fn in ps] + [(pf("modlist.txt"), "+ModB\n+ModA\n")])
         self._pl(ps)
-        ae([], relief._l3_windows(ctx, *relief._active_vis(ctx), None, False))
+        put(b_ini := self.mp("ModB") / "p1.INI", "[G]\n")
+        w_b = [n for w in relief._l3_windows(ctx, *relief._active_vis(ctx), None, False) for n, _ in w]
+        ae(ps[1:], w_b)
+        put(pf("modlist.txt"), "-ModB\n+ModA\n")
+        ae(ps, [n for w in relief._l3_windows(ctx, *relief._active_vis(ctx), None, False) for n, _ in w])
         b_ini.unlink()
+        put(ow_ini := self.mo2 / "overwrite/P2.ini", "[G]\n")
+        ae(ps[2:], [n for w in relief._l3_windows(ctx, *relief._active_vis(ctx), None, False) for n, _ in w])
         ow_ini.unlink()
         put(ma / "Mid.esp", _rec("MISC", 0x00000801, [edid("Mid")]))
         self._pl((*ps, "Mid.esp"))
-        orig_pl = rtxt(pf("plugins.txt"))
+        orig_pl, orig_lo, orig_ml = rtxt(pf("plugins.txt")), rtxt(pf("loadorder.txt")), rtxt(pf("modlist.txt"))
+        orig_ps = {fn: rbytes(ma / fn) for fn in ps}
         res = relief.apply_layer3(ctx, force=True, loot_fn=lambda c: self._pl(("Mid.esp", "ModOps - Light Patch Merge 1.esp")))
-        at(res["status"] == "ROLLED_BACK" and "L3_LOOT_ORDER_CONFLICT" in res["reason"] and rtxt(pf("plugins.txt")) == orig_pl
+        at(res["status"] == "ROLLED_BACK" and "L3_LOOT_ORDER_CONFLICT" in res["reason"]
+           and (rtxt(pf("plugins.txt")), rtxt(pf("loadorder.txt")), rtxt(pf("modlist.txt"))) == (orig_pl, orig_lo, orig_ml)
+           and all(rbytes(ma / fn) == orig_ps[fn] for fn in ps)
            and not (self.mp(relief._MERGE_MOD) / "ModOps - Light Patch Merge 1.esp").exists())
 
     def test_g06_g07_l4_order_conflict_ov_kinds_and_vfs_bsa_seq(self):
         ctx, ma = self.ctx, self.mod_a
         ae(set(jl('["LAND","NAVM","REFR","ACHR","PGRE","PMIS","PHZD","PARW","PBAR","PBEA","PCON","PFLA"]')),
            set(rjson(ROOT / "config/qa-tables.json")["relief_c"]["bfrozensets"]["_OV_KINDS"]))
-        for k in ("PGRE", "PFLA"):
-            put(p := ma / f"ov_{k}.esp", _rec(k, 0x00000801, [sub("DATA", b"\x00" * 4)]))
+        for k in ("LAND", "PGRE", "PFLA"):
+            ch = record(k, 0x00000801, [sub("DATA", b"\x00" * 4)])
+            cg = b"GRUP" + struct.pack("<I4sIII", 24 + len(ch), struct.pack("<I", 0x00000100), 8, 0, 0) + ch
+            put(p := ma / f"ov_{k}.esp", _esp([group("CELL", [record("CELL", 0x00000100, [sub("DATA", b"\x01\x00")]) + cg])], ("Skyrim.esm",)))
             ae((0, "MASTER_OVERRIDE_" + k), relief._esmify_check(p, ["Skyrim.esm"], ma))
         ec = lambda s: relief._esmify_check(qe, ["Skyrim.esm"], ma, seq_set=s)
         put(qe := ma / "QuestMod.esp", _rec("QUST", 0x01000801, [edid("Q1"), sub("DNAM", b"\x01\x00\x00\x00")]))
+        self._pl(("QuestMod.esp",))
         ae((0, "MISSING_SEQ_FOR_START_ENABLED_QUEST"), ec(set()))
         put(so := self.mp("ModOps_SEQ_Overrides") / "Seq/QuestMod.seq", b"\x01\x00\x00\x00")
-        ae((0, None), ec(relief._vfs_seq_set(ctx, ["ModA"])))
+        ae((0, "MISSING_SEQ_FOR_START_ENABLED_QUEST"), ec(relief._vfs_seq_set(ctx, ["ModA"])))
+        ae((0, None), ec(relief._vfs_seq_set(ctx, ["ModOps_SEQ_Overrides", "ModA"])))
         so.unlink()
         put(ma / "QuestMod.bsa", bsa_file({"seq/QuestMod.seq": b"\x01\x00\x00\x00"}))
         ae((0, None), ec(relief._vfs_seq_set(ctx, ["ModA"])))
@@ -161,8 +192,13 @@ class V1113aReliefAdoptBootFFTests(FakeMO2, unittest.TestCase):
         at(any(s["plugin"] == "Host.esp" and s["reason"] == "ESMIFY_ORDER_CONFLICT" for s in r1["skipped"]))
         put(ma / "Prior.esm", _rec("MISC", 0x00000801, [edid("P")], fl=1))
         self._pl(("Prior.esm", "Host.esp"))
+        h_orig, pl_orig, lo_orig = rbytes(ma / "Host.esp"), rtxt(self.pf("plugins.txt")), rtxt(self.pf("loadorder.txt"))
         with _po(relief, "ESMIFY_MIN_REFS", 5): r2 = l4(loot_fn=lambda c: self._pl(("Host.esp", "Prior.esm")))
-        at(r2["status"] == "ROLLED_BACK" and "ESMIFY_ORDER_CONFLICT" in r2["reason"])
+        at(r2["status"] == "ROLLED_BACK" and "ESMIFY_ORDER_CONFLICT" in r2["reason"]
+           and (rbytes(ma / "Host.esp"), rtxt(self.pf("plugins.txt")), rtxt(self.pf("loadorder.txt"))) == (h_orig, pl_orig, lo_orig))
+        with _po(relief, "ESMIFY_MIN_REFS", 5), _po(relief, "count_refs", return_value={"spec_count": 700_000}):
+            r3 = l4()
+        at(r3["status"] == "ROLLED_BACK" and "REF_COUNT_NOT_REDUCED" in r3["reason"] and rbytes(ma / "Host.esp") == h_orig)
 
     def test_g08_g09_auto_l4_external_stash_dual_bsa_tier14b_bsarch_and_rollback(self):
         ctx = self.ctx
@@ -173,12 +209,15 @@ class V1113aReliefAdoptBootFFTests(FakeMO2, unittest.TestCase):
         put(ma / "A.esp", _rec("MISC", 0x01000801))
         for no_e, want in ((False, True), (True, False)):
             ctx.no_esmify, ctx.pack_assets, ctx._in_go_sort = no_e, True, True
+            snaps = []
             with _po(relief, "count_refs", return_value={"spec_count": 660_000}), \
                  _po(relief, "apply_layer4", return_value={"status": "NO_CANDIDATES"}) as m4, _po(relief, "pack_loose_asset_packs") as mp_:
-                st.capacity(ctx, fix=True, snapshot_fn=lambda _: None)
-            ae((want, False), (m4.called, mp_.called))
+                st.capacity(ctx, fix=True, snapshot_fn=snaps.append)
+            ae((want, False, 1 if want else 0), (m4.called, mp_.called, len(snaps)))
         go = _NS(ctx=ctx, retexture=False)
         ctx._go_report, ctx.no_pack_assets = {}, False
+        with _po(relief, "pack_loose_asset_packs", return_value={"status": "NO_ELIGIBLE_ASSETS", "packs": []}): modops.go_asset_pack(go)
+        af(go.retexture)
         with _po(relief, "pack_loose_asset_packs", return_value={"status": "PACKED", "packs": [{}]}) as mp_: modops.go_asset_pack(go)
         at(mp_.called and go.retexture)
         ctx.no_pack_assets = True
@@ -187,18 +226,22 @@ class V1113aReliefAdoptBootFFTests(FakeMO2, unittest.TestCase):
         nif_b = b"Gamebryo\x00" + b"N" * 32
         dds_b = b"DDS " + b"D" * 128
         _puts(((ma / "meshes/foo/item.nif", nif_b), (ma / "textures/foo/item.dds", dds_b),
+               (self.game / "Data/meshes/foo/van.nif", b"VAN"), (ma / "meshes/foo/van.nif", b"MOD"),
                (pf("modlist.txt"), "# Generated by MO2\n+ModOps - CHT Fill\n+ModA\n")))
-        with self.assertRaisesRegex(ValueError, "STASH_INSIDE_MODS_FORBIDDEN"): pk_f(stash_dir=self.mo2 / "mods/bad")
+        for bad_s in (self.mo2 / "mods/bad", self.mo2):
+            with self.assertRaisesRegex(ValueError, "STASH_INSIDE_MODS_FORBIDDEN"): pk_f(stash_dir=bad_s)
         res = pk_f()
         pk = res["packs"][0]
         pdir = self.mp(relief._PACK_MOD)
         ml = rtxt(pf("modlist.txt")).splitlines()
         tx = relief.load_tx_log(ctx)["transactions"][-1]
-        ae(("PACKED", "ModOps - Asset Pack 1.bsa", "ModOps - Asset Pack 1 - Textures.bsa"), (res["status"], pk["bsa"], pk["textures_bsa"]))
+        ae(("PACKED", "ModOps - Asset Pack 1.bsa", "ModOps - Asset Pack 1 - Textures.bsa", True),
+           (res["status"], pk["bsa"], pk["textures_bsa"], (ma / "meshes/foo/van.nif").is_file()))
         at(ml[0].startswith("#") and ml.index("+ModOps - CHT Fill") < ml.index("+" + relief._PACK_MOD) < ml.index("+ModA")
            and all(sf["stash"].startswith("modops/relief-stash/") for sf in tx["stashed_files"]) and not (ma / "meshes/foo/item.nif").exists())
-        ae(("RESTORED", nif_b, dds_b, False), (rr_f()["status"], rbytes(ma / "meshes/foo/item.nif"),
-            rbytes(ma / "textures/foo/item.dds"), (pdir / pk["textures_bsa"]).exists()))
+        ae(("RESTORED", nif_b, dds_b, False, False, False, False), (rr_f()["status"], rbytes(ma / "meshes/foo/item.nif"),
+            rbytes(ma / "textures/foo/item.dds"), (pdir / pk["textures_bsa"]).exists(), (pdir / pk["bsa"]).exists(),
+            (pdir / pk["esl"]).exists(), "+" + relief._PACK_MOD in rtxt(pf("modlist.txt")).splitlines()))
         put(fb := self.mo2.parent / "BSArch.exe", b"MZ")
         ctx.bsarch_exe = str(fb)
         cmds = []
@@ -211,11 +254,13 @@ class V1113aReliefAdoptBootFFTests(FakeMO2, unittest.TestCase):
         at(len(cmds) == 2 and all("-sse" in c and "-z" in c for c in cmds))
         rr_f()
         for rel in ("meshes/foo/item.nif", "textures/foo/item.dds"): (ma / rel).unlink()
-        put(ma / "sound/fx/hit.wav", b"RIFF" + b"\x00" * 32)
+        _puts(((ma / "sound/fx/hit.wav", b"RIFF" + b"\x00" * 32), (ma / "meshes/foo/mix.nif", nif_b)))
         cmds.clear()
         with _po(relief, "run_hidden", side_effect=frun): pk_f()
         at(len(cmds) == 1 and "-sse" in cmds[0] and "-z" not in cmds[0])
         rr_f()
+        for rel in ("sound/fx/hit.wav", "meshes/foo/mix.nif", "meshes/foo/van.nif"): (ma / rel).unlink()
+        (self.game / "Data/meshes/foo/van.nif").unlink()
         ctx.bsarch_exe = None
         _puts(((ma / "meshes/foo/a.nif", nif_b), (ma / "meshes/foo/b.nif", nif_b + b"2")))
         rmv = relief._move_stash
@@ -225,7 +270,8 @@ class V1113aReliefAdoptBootFFTests(FakeMO2, unittest.TestCase):
             if cnt[0] == 2: raise OSError("disk full")
             return rmv(s, d)
         with _po(relief, "_move_stash", side_effect=fail2), self.assertRaises(OSError): pk_f()
-        at((ma / "meshes/foo/a.nif").is_file() and (ma / "meshes/foo/b.nif").is_file() and not (pdir / "ModOps - Asset Pack 1.esp").exists())
+        ae((nif_b, nif_b + b"2", False, []), (rbytes(ma / "meshes/foo/a.nif"), rbytes(ma / "meshes/foo/b.nif"),
+            (pdir / "ModOps - Asset Pack 1.esp").exists(), [q for q in (self.mo2 / "modops/relief-stash").rglob("*") if q.is_file()]))
 
     def test_g11a_to_g17a_and_live_purple_gate_wiring(self):
         ctx = self.ctx
@@ -241,27 +287,31 @@ class V1113aReliefAdoptBootFFTests(FakeMO2, unittest.TestCase):
         with _P("modops_stability.planning_hardware", return_value=hw8), \
              _P("modops_size.maybe_build_vram_overlay", create=True, side_effect=lambda c, p: (ov_c.append(p), {"status": "BUILT"})[1]):
             modops.go_texture_tier(ctx, [])
-        at(len(ov_c) == 1 and ov_c[0]["vram_gb"] <= 12 and ctx._go_report["vram_overlay"]["status"] == "BUILT")
+        at(len(ov_c) == 1 and ov_c[0]["vram_gb"] == 8 and ctx._go_report["vram_overlay"]["status"] == "BUILT")
         lm = base / ("a" * 50) / ("b" * 50) / "MO2"
+        md(lm)
         jc = []
+        j_tgt = Path((base.drive or "C:") + "\\DBW_TJ")
         b = boot.Bootstrap(base, ops=_NS(steam_roots=lambda: [], documents=lambda: base / "Docs", writable=lambda _: True,
-                                         runtime_version=lambda _: "1.7.104.0", create_junction=lambda j, t: (jc.append(j), md(j))[1]))
+                                         runtime_version=lambda _: "1.7.104.0", create_junction=lambda j, t: jc.append((j, t))))
         put(self.game / "SkyrimSE.exe", b"MZ")
         wjson(base / "config/local-settings.json", dict(game_root=str(self.game), mo2_root=str(lm),
                                                         ini_dir=str(base / "ini"), backup_dir=str(base / "bak")))
-        short_j = (base.drive or "C:") + "\\J"
-        with _po(b, "ensure_files"), _po(boot, "create_short_mo2_junction",
-                                         side_effect=lambda p, **kw: (jc.append(p), {"junction": short_j})[1]):
-            at(b.discover() and len(jc) == 1 and str(b.context.mo2) == short_j)
+        with _po(boot, "check_install_path_budget", return_value=dict(ok=False, recommended_junction=str(j_tgt), max_file_path=280, max_parent_dir_path=260)), \
+             _po(boot.os.path, "lexists", return_value=False), _po(b, "ensure_files"):
+            at(b.discover() and len(jc) == 1 and str(b.context.mo2) == str(j_tgt))
         es = jl('[{"name":"M1","kind":"nexus","modid":100,"fileid":1,"archive":"m1.7z","file_name":"m1.7z"},'
-                '{"name":"M2","kind":"nexus","modid":100,"fileid":2,"archive":"m2.7z","file_name":"m2.7z"}]')
+                '{"name":"M2","kind":"nexus","modid":100,"fileid":2,"archive":"m2.7z","file_name":"m2.7z"},'
+                '{"name":"M3","kind":"nexus","modid":200,"fileid":3,"archive":"m3.7z","file_name":"m3.7z"}]')
         mh = []
         with _P("modops_sources.match_mirror_entry", create=True,
                 side_effect=lambda e, ms, **kw: (mh.append((e["fileid"], kw.get("shared_modid"))), None)[1]), \
              _P("modops_sources.all_direct_mirrors", return_value=[]), \
              _P.multiple(modops, resolve_nexus=lambda *a, **k: {}, read_catalogue=lambda *_: es):
             modops.acquire(ctx, es, wait_seconds=0, force=True)
-        ae([(1, True), (2, True)], mh)
+        ae([(1, True), (2, True), (3, False)], mh)
+        with self.assertRaisesRegex(modops.ModopsError, "INVALID_EXCLUDE_FILES"):
+            modops.normalized_exclusions({"exclude_files": "SKSE/Plugins/bad.dll"})
         xml = ('<config><installSteps><installStep name="S1"><optionalFileGroups><group name="G1" type="SelectExactlyOne">'
                '<plugins><plugin name="OptA"><files><file source="A.esp" destination="A.esp"/></files></plugin>'
                '<plugin name="OptB"><files><file source="A.esp" destination="A.esp"/></files></plugin>'
@@ -286,13 +336,13 @@ class V1113aReliefAdoptBootFFTests(FakeMO2, unittest.TestCase):
             except RuntimeError: pass
         ae(["CoreA", "Hub"], seen[:2])
         ska = []
-        tqa = lambda c, e, **kw: (ska.append(kw.get("skip_if_unchanged")), jl(
-            '{"schema":"modops.textures.v2","rows":[],"purple_count":0,"missing_mesh_count":2,"scanned_meshes":5,"cache_misses":0}'))[1]
-        for oc, wg in ((0, "PASS"), (3, "FAIL")):
-            pg_r = jl(f'{{"status":"FAIL","purple_outside_allowlist":{oc},"pgpatcher_purple":0,"dyndolod_purple":0}}')
+        for oc, pgp, dp, sm, wg in ((0, 0, 0, 5, "PASS"), (3, 0, 0, 5, "FAIL"), (0, 2, 0, 5, "FAIL"), (0, 0, 1, 5, "FAIL"), (0, 0, 0, 0, "FAIL")):
+            tqa = lambda c, e, _sm=sm, **kw: (ska.append(kw.get("skip_if_unchanged")), jl(
+                f'{{"schema":"modops.textures.v2","rows":[],"purple_count":0,"missing_mesh_count":2,"scanned_meshes":{_sm},"cache_misses":0}}'))[1]
+            pg_r = jl(f'{{"status":"FAIL","purple_outside_allowlist":{oc},"pgpatcher_purple":{pgp},"dyndolod_purple":{dp}}}')
             with _P.multiple(vfs, texture_qa=tqa, purple_gate=lambda *_: pg_r, texture_summary=lambda *_: "", gate_line=lambda *_: ""):
                 ae(wg, modops.run_texture_qa(ctx, [], skip_if_unchanged=True)["purple_gate"])
-        ae([True, True], ska)
+        ae([True] * 5, ska)
         ctx._go_report = jl('{"mode":"VERIFY","startup":{"status":"PASS"},"ime":{},"prune":{}}')
         ctx._go_launch_budget = _NS(launch_attempts=1, retry=None, game_pids={1}, wer_clones=[])
         uc, fw = [], jl('{"status":"PASS","reason":"WORLD_PASS","startup":{"status":"PASS"},"profile_restored":true,"game_closed":true,"evidence":{}}')
@@ -300,12 +350,22 @@ class V1113aReliefAdoptBootFFTests(FakeMO2, unittest.TestCase):
         with _po(wq, "run_go_game_unified", create=True, side_effect=lambda c, a, e, **kw: (uc.append(kw), fw)[1]), \
              _P.multiple(wq, advisor_wanted=lambda *a: False, attempt_chain=lambda *a: "1", advisor_line=lambda *a: ""), _po(modops, "prune"):
             ae(0, modops.run_one_game_stage(ctx, _NS(launch_timeout=60, save_check=False, _smoke=False), []))
-        at(len(uc) == 1 and uc[0]["callbacks"]["tour"] is True and ctx._go_report["unified_session_done"] is True)
+        at(len(uc) == 1 and uc[0]["callbacks"]["world"] is True and uc[0]["callbacks"]["tour"] is True and ctx._go_report["unified_session_done"] is True)
         go_g = _NS(ctx=ctx)
         with _P.multiple(modops, go_c1=mock.Mock(side_effect=AssertionError("skip")), e3_last_step=mock.Mock(side_effect=AssertionError("skip"))):
             modops.go_quality(go_g)
             modops.go_new_game(go_g)
-        ctx._go_report["mode"] = "BOOT_ONLY"
+        ctx._go_report["unified_e3_done"] = False
+        e3_called = []
+        with _po(modops, "e3_last_step", side_effect=lambda c, x: e3_called.append(x)): modops.go_new_game(go_g)
+        ae([0], e3_called)
+        ctx._go_report = jl('{"mode":"VERIFY","startup":{"status":"PASS"},"ime":{},"prune":{}}')
+        fw_fail = jl('{"status":"FAIL","reason":"WORLD_FAIL","startup":{"status":"PASS"},"profile_restored":true,"game_closed":true,"evidence":{}}')
+        with _po(wq, "run_go_game_unified", create=True, return_value=fw_fail), \
+             _P.multiple(wq, advisor_wanted=lambda *a: False, attempt_chain=lambda *a: "1", advisor_line=lambda *a: ""):
+            ae(1, modops.run_one_game_stage(ctx, _NS(launch_timeout=60, save_check=False, _smoke=False), []))
+        af(ctx._go_report.get("unified_session_done"))
+        ctx._go_report = {"mode": "BOOT_ONLY"}
         modops.go_first_start(go_g)
         at(ctx._go_report["first_start_skipped"] is True)
 
@@ -317,7 +377,7 @@ class V1113aFaceForwardPartitionTests(_FFBase):
         self.skyrim = {NPC + i: npc(edid=f"Npc{i}") for i in range(4)}
         self.write_game()
         put(self.mods / "Donor/D.esp", _esp([group("NPC_", [
-            record("NPC_", NPC + i, [sub(t, p) for t, p in npc(face_ftst=900 + i, edid=f"Npc{i}")]) for i in range(3)
+            record("NPC_", NPC + i, [sub(t, p) for t, p in npc(face_ftst=0x01000800 + i, edid=f"Npc{i}")]) for i in range(3)
         ])], ("Skyrim.esm",)))
         for i in range(3):
             _puts(((self.mods / "Donor" / facegeom("skyrim.esm", NPC + i), b"NIF"),
@@ -330,19 +390,25 @@ class V1113aFaceForwardPartitionTests(_FFBase):
         st_p = mo2 / "profiles/P/modops-faceforward.json"
         cl = dict(mods_dir=self.mods, mods_lowest_first=jl('["Donor","M0","M1","M2"]'), game_data=self.game,
                   plugin_names=jl('["Skyrim.esm","D.esp","M0.esp","M1.esp","M2.esp"]'), forbid_cht_master=True)
-        run_ff = lambda mm, c=cl: (st_p.unlink(missing_ok=True), ff.run(c, mo2, st_p, max_masters=mm, partition=True))[1]
-        r3 = run_ff(2)
-        r2 = run_ff(3)
-        bad = run_ff(1)
+        run_ff = lambda mm, c=cl, keep_st=False: (None if keep_st else st_p.unlink(missing_ok=True), ff.run(c, mo2, st_p, max_masters=mm, partition=True))[1]
+        r3 = run_ff(3)
+        r2 = run_ff(4, keep_st=True)
+        ff_dir = mo2 / "mods" / ff.MOD
+        p2_b = rbytes(ff_dir / "ModOps - Face Forward 2.esp")
+        p2_t4 = ff.read_tes4(io.BytesIO(p2_b), len(p2_b))
         ae(("GENERATED", 3, jl('["ModOps - Face Forward.esp","ModOps - Face Forward 2.esp","ModOps - Face Forward 3.esp"]'),
-            "GENERATED", 3, jl('["ModOps - Face Forward.esp","ModOps - Face Forward 2.esp"]'), False),
+            "GENERATED", 3, jl('["ModOps - Face Forward.esp","ModOps - Face Forward 2.esp"]'),
+            True, True, False, True, True),
            (r3["status"], len(r3["npcs"]), r3["plugins"], r2["status"], len(r2["npcs"]), r2["plugins"],
-            (mo2 / "mods" / ff.MOD / "ModOps - Face Forward 3.esp").exists()))
-        at(any(m["npc"].endswith(f"{NPC + 3:08x}") and m["has_nif"] and not m["has_dds"] for m in r2["facegen_parity_mismatches"])
-           and bad["status"] == "VALIDATION_FAILED" and any("MORE_THAN_" in p for p in bad["problems"]))
+            (ff_dir / "ModOps - Face Forward.esp").is_file(), (ff_dir / "ModOps - Face Forward 2.esp").is_file(),
+            (ff_dir / "ModOps - Face Forward 3.esp").exists(), bool(p2_t4["flags"] & 512), "D.esp" in p2_t4["masters"]))
+        at(any(m["npc"].endswith(f"{NPC + 3:08x}") and m["has_nif"] and not m["has_dds"] for m in r2["facegen_parity_mismatches"]))
         write_plugin(self.mods / "CHT/ModOps - CHT Fill.esp", ["Skyrim.esm"], {b"NPC_": {NPC: npc(face_ftst=768, edid="Npc0")}})
         bad_c = run_ff(10, {**cl, "mods_lowest_first": ["Donor", "CHT"], "plugin_names": ["Skyrim.esm", "D.esp", "ModOps - CHT Fill.esp"]})
-        at(bad_c["status"] == "VALIDATION_FAILED" and any("CHT_FILL_MASTER_FORBIDDEN" in p for p in bad_c["problems"]))
+        at(bad_c["status"] == "VALIDATION_FAILED" and any("CHT_FILL_MASTER_FORBIDDEN" in p for p in bad_c["problems"])
+           and (ff_dir / "ModOps - Face Forward.esp").is_file() and (ff_dir / "ModOps - Face Forward 2.esp").is_file())
+        bad = run_ff(1)
+        at(bad["status"] == "UNFIXABLE" and any("MORE_THAN_" in r for _, r in bad["unfixed"]))
 
 
 if __name__ == "__main__":

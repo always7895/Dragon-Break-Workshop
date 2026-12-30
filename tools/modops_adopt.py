@@ -21,7 +21,7 @@ def _retry_io(fn, target):
         except FileNotFoundError:
             return
         except OSError as exc:
-            if i == 4 or (nis(exc, PermissionError) and ga(exc, "winerror") not in _QT3003):
+            if i == 4 or (nis(exc, PermissionError) and _X152(exc) not in _QT3003):
                 raise
             time.sleep(0.05 * (i + 1))
 def _unlink_win32(p): _retry_io(lambda: os.unlink(lp), lp := _io_path(p))
@@ -32,8 +32,7 @@ def _try_restore(recs):
         except BaseException:
             pass
 def _unescape_qsettings(val):
-    return dec_r(codecs.escape_decode(enc_u(m[1]))[0]) if (m := _BYTEARRAY_RE.match((s := strip_s(val)))) else s[1:-1].replace('\\"', '"').replace('\\\\',
-        '\\') if lge(s, 2) and veq(s, 0, '"') and veq(s, -1, '"') else s.replace('\\\\', '\\')
+    return dec_r(codecs.escape_decode(enc_u(m[1]))[0]) if (m := _BYTEARRAY_RE.match((s := strip_s(val)))) else _X534(s[1:-1].replace('\\"', '"')) if _X99(s) and _X533(s) and veq(s, -1, '"') else _X534(s)
 def _read_lines(p): return dec_sr(p.read_bytes()).splitlines()
 def _pos_int(v): return int(v) if str(v).isdigit() and int(v) > 0 else None
 def parse_mo2_ini(ini_path):
@@ -45,10 +44,10 @@ def parse_mo2_ini(ini_path):
     for ln in _read_lines(p):
         if not (s := ln.strip()) or s.startswith(_QT3001):
             continue
-        if wraps(s, "[", "]"):
+        if _X535(s):
             sec = scf(s[1:-1])
         elif "=" in s:
-            k, _, v = s.partition("=")
+            k, _, v = _X2(s)
             sdd(out, sec)[scf(k)] = _unescape_qsettings(v)
     return out
 def _resolve_mo2_dir(val, base_dir, default_sub):
@@ -56,16 +55,15 @@ def _resolve_mo2_dir(val, base_dir, default_sub):
         os.sep))) else _abs(base_dir / raw)
 def _inspect_mo2_dir(inst_dir, mode='portable'):
     ini = parse_mo2_ini((root := _abs(inst_dir)) / 'ModOrganizer.ini')
-    base = _resolve_mo2_dir(raw_base, root, '.') if (raw_base := gstr((st := gmap(ini, 'settings')), 'base_directory')) else root
+    base = _resolve_mo2_dir(raw_base, root, '.') if (raw_base := gstr((st := _X536(ini)), 'base_directory')) else root
     mods, profs, over, dls = (_resolve_mo2_dir(st.get(k), base, sub) for k, sub in _ADOPT_DIRS)
     names = sorted((p.name for p in profs.iterdir() if isd(p) and (not _is_link_or_junction(p)))) if isd(profs) else []
-    sel = (gen := gmap(ini, 'general')).get('selected_profile') or st.get('selected_profile') or (names[0] if names else '')
+    sel = _X537(gen := _X538(ini)) or _X537(st) or (names[0] if names else '')
     return mk('mo2_root base_dir mods_dir profiles_dir overwrite_dir downloads_dir selected_profile profiles game_path mode',
-        *map(str, (root, base, mods, profs, over, dls)), sel, names, gen.get('gamepath') or st.get('gamepath') or '', mode)
+        *map(str, (root, base, mods, profs, over, dls)), sel, names, _X539(gen) or _X539(st) or '', mode)
 def discover_existing_mo2(*, mo2_path=None, candidates=None, local_appdata=None):
     if mo2_path:
-        if nisf((p := _abs(mo2_path)) / "ModOrganizer.ini") and nisf(p / "ModOrganizer.exe"):
-            raise AdoptError("MO2_NOT_FOUND", str(p))
+        _aerr(nisf((p := _abs(mo2_path)) / "ModOrganizer.ini") and nisf(p / "ModOrganizer.exe"), "MO2_NOT_FOUND", str(p))
         return _inspect_mo2_dir(p, mode="explicit")
     found = []
     seen = set()
@@ -74,19 +72,17 @@ def discover_existing_mo2(*, mo2_path=None, candidates=None, local_appdata=None)
         ad = _abs(d)
         if (k := cf(ad)) not in seen and isd(ad) and (isf(ad / "ModOrganizer.ini") or isf(ad / "ModOrganizer.exe")):
             seen.add(k)
-            found.append(_inspect_mo2_dir(ad, mode=mode))
+            ap(found, _inspect_mo2_dir(ad, mode=mode))
     for c in candidates or ():
         add(c, "portable")
     if (la_s := strip_s((local_appdata if local_appdata is not None else env("LOCALAPPDATA")) or "")) and isd((groot := Path(la_s, "ModOrganizer"))):
         for ch in sdir(groot):
             if isd(ch) and (not _is_link_or_junction(ch)):
                 add(ch, "global")
-    if (with_ini := [f for f in found if isf(Path(f["mo2_root"], "ModOrganizer.ini"))]):
+    if (with_ini := [f for f in found if isf(_X540(f["mo2_root"]))]):
         found = with_ini
-    if not found:
-        raise AdoptError("NO_MO2_INSTANCE_FOUND", "no ModOrganizer.ini found; pass --mo2")
-    if lgt(found, 1):
-        raise AdoptError("MULTIPLE_MO2_INSTANCES", "multiple MO2 instances found; pass --mo2 explicitly", {"instances": plk(found, "mo2_root")})
+    _aerr(not found, "NO_MO2_INSTANCE_FOUND", "no ModOrganizer.ini found; pass --mo2")
+    _aerr(_X145(found), "MULTIPLE_MO2_INSTANCES", "multiple MO2 instances found; pass --mo2 explicitly", {"instances": plk(found, "mo2_root")})
     return found[0]
 def _fsync_copy_verified(src, dst):
     src_p = _abs(src)
@@ -106,7 +102,7 @@ def _fsync_copy_verified(src, dst):
         unlink_ok(Path(lp_tmp))
         raise
     sha = h.hexdigest()
-    if hash_file(lp_dst) != sha: raise AdoptError("COPY_VERIFY_FAILED", 'SHA-256 mismatch copying {} -> {}'.format(src_p, dst_p))
+    _aerr(hash_file(lp_dst) != sha, "COPY_VERIFY_FAILED", 'SHA-256 mismatch copying {} -> {}'.format(src_p, dst_p))
     return sha
 def _xvol_move(src, dst):
     sha = _fsync_copy_verified(src, dst)
@@ -129,9 +125,9 @@ def _walk_safe(root):
             if _is_link_or_junction(_io_path((p := (cur / e.name)))):
                 continue
             if isd_ns(e):
-                dirs.append(p)
+                ap(dirs, p)
             elif isf_ns(e):
-                files.append(p)
+                ap(files, p)
         yield from files
         stk.extend(reversed(dirs))
 def _rmdir_tree(root, *, remove_files=True, remove_root=True):
@@ -151,7 +147,7 @@ def _rmdir_tree(root, *, remove_files=True, remove_root=True):
     while stk:
         cur = stk.pop()
         if remove_root or cur != base_p:
-            post.append(cur)
+            ap(post, cur)
         with os.scandir(_io_path(cur)) as it:
             for e in it:
                 if _is_link_or_junction((lp := _io_path((p := (cur / e.name))))):
@@ -161,7 +157,7 @@ def _rmdir_tree(root, *, remove_files=True, remove_root=True):
                         except OSError:
                             _unlink_win32(p)
                 elif isd_ns(e):
-                    stk.append(p)
+                    ap(stk, p)
                 elif remove_files:
                     _unlink_win32(p)
     for d in reversed(post):
@@ -188,7 +184,7 @@ def read_modlist_entries(modlist_path):
     rows = []
     if nisf(p): return headers, rows
     for ln in _read_lines(p):
-        if ln.startswith("#") or not ln.strip() or vnin(ln, 0, _QT2000): headers.append(ln)
+        if _X488(ln) or not ln.strip() or _X524(ln, _QT2000): ap(headers, ln)
         else: ap(rows, ln[0], ln[1:])
     return headers, rows
 def _read_plugins_txt(path):
@@ -198,35 +194,35 @@ def _read_plugins_txt(path):
     if nisf(p):
         return (active, inactive)
     for ln in _read_lines(p):
-        if not (s := ln.strip()) or s.startswith("#"):
+        if not (s := ln.strip()) or _X488(s):
             continue
-        if s.startswith("*"):
+        if _X23(s):
             if (nm := s[1:].strip()):
-                active.append(nm)
+                ap(active, nm)
         else:
             inactive.add(s.casefold())
     return (active, inactive)
 def _parse_meta_aliases(mod_dir):
-    gen = gmap((ini := parse_mo2_ini(Path(mod_dir, "meta.ini"))), "general")
+    gen = _X538(ini := parse_mo2_ini(Path(mod_dir, "meta.ini")))
     inst = gmap(ini, "installedfiles")
     mid = _pos_int(gs(gen, "modid"))
     fid = _pos_int(gs(gen, "fileid"))
     ifiles = sorted({(mv, fv) for k, v in inst.items() if k.endswith("\\modid") and (mv := _pos_int(v))
         and (fv := _pos_int(gs(inst, f"{k.split('\\', 1)[0]}\\fileid")))})
-    if mid and (not fid) and ifiles and veq(ifiles[0], 0, mid):
-        fid = sub2(ifiles, 0, 1)
+    if mid and (not fid) and ifiles and _X149(ifiles[0], mid):
+        fid = _X164(ifiles)
     if mid and fid and ((mid, fid) not in ifiles):
         ifiles.insert(0, (mid, fid))
-    return mk("modid fileid installed_files version", mid, fid, lmap(list, ifiles), gs(gen, "version"))
+    return mk("modid fileid installed_files version", mid, fid, lmap(list, ifiles), _X129(gen))
 def _mod_plugins(mod_dir):
     return sorted((p.name for p in d.iterdir() if isf(p) and extcf(p) in _PLUGIN_EXTS)) if isd((d := _abs(mod_dir))) else []
 def _is_esl_file(path):
-    if cf_end((p := _abs(path)).name, '.esl'):
+    if _X541((p := _abs(path)).name):
         return True
     try:
         with open(_io_path(p), 'rb') as fh:
             hdr = fh.read(12)
-        return leq(hdr, 12) and hdr.startswith(b'TES4') and bool(u32(hdr, 8) & 512)
+        return _X542(hdr) and hdr.startswith(b'TES4') and bool(_X508(hdr) & 512)
     except OSError:
         return False
 def check_plugin_slot_gate(active_plugins, plugin_paths=None, *, reserve_full=THEME14_RESERVE_FULL):
@@ -239,7 +235,7 @@ def check_plugin_slot_gate(active_plugins, plugin_paths=None, *, reserve_full=TH
             continue
         seen_cf.add(k)
         path = pmap.get(k)
-        (light if cf_end(nm, '.esl') or (path is not None and _is_esl_file(path)) else full).append(nm)
+        ap(light if _X541(nm) or (path is not None and _is_esl_file(path)) else full, nm)
     return mk('ok full full_limit full_hard reserve_full light light_limit code',
         (ok := (lle(full, (flim := max(0, FULL_SLOT_HARD - int(reserve_full)))) and lle(light, LIGHT_SLOT_HARD))), len(full), flim, FULL_SLOT_HARD,
         int(reserve_full), len(light), LIGHT_SLOT_HARD, 'OK' if ok else 'FULL_SLOT_LIMIT_EXCEEDED' if lgt(full, flim) else 'LIGHT_SLOT_LIMIT_EXCEEDED')
@@ -280,8 +276,7 @@ def split_overwrite_for_adoption(mo2_base, target_profile_name, backup_root, *, 
     moved_gen) if is_gen else (mods / user_mod / rel, moved_user)
                 bak_f = ov_bak / rel
                 sha = _fsync_copy_verified(src, dst)
-                if _fsync_copy_verified(src, bak_f) != sha:
-                    raise AdoptError('COPY_VERIFY_FAILED', str(bak_f))
+                _aerr(_fsync_copy_verified(src, bak_f) != sha, 'COPY_VERIFY_FAILED', str(bak_f))
                 ap_d(bucket, 'rel orig dest backup sha256', rel, str(src), str(dst), str(bak_f), sha)
                 ap(srcs, src, bak_f, sha)
         if (moved_user or moved_gen) and isd(profs):
@@ -292,7 +287,7 @@ def split_overwrite_for_adoption(mo2_base, target_profile_name, backup_root, *, 
     _fsync_copy_verified(ml, bak))
                 lines = slines((raw := dec_sr(ml.read_bytes())))
                 nl = '\r\n' if '\r\n' in raw else '\n'
-                if (idx := (1 if lines and lines[0].startswith('#') else 0)) and new(lines[idx - 1], _QT4012):
+                if (idx := (1 if lines and _X488(lines[0]) else 0)) and new(lines[idx - 1], _QT4012):
                     lines[idx - 1] += nl
                 atomic_replace_bytes(ml, enc_u(j0([*lines[:idx], *(['+{}{}'.format(gen_mod, nl)] if moved_gen else []) + (['+{}{}'.format(user_mod, nl)]
     if moved_user else []), *lines[idx:]])))
@@ -309,8 +304,8 @@ def split_overwrite_for_adoption(mo2_base, target_profile_name, backup_root, *, 
     return mk('ts user_mod gen_mod cache_dir moved_cache moved_user moved_gen snapshotted_modlists', ts, user_mod if moved_user else None, gen_mod
     if moved_gen else None, str(cache_dir) if moved_cache else None, moved_cache, moved_user, moved_gen, snap_modlists)
 def _read_profile_settings(profile_dir):
-    st = {**(next(iter(ini.values())) if (ini := parse_mo2_ini(Path(profile_dir, "settings.ini"))) else {}), **gmap(ini, "settings"),
-        **gmap(ini, "general")}
+    st = {**(next(iter(ini.values())) if (ini := parse_mo2_ini(Path(profile_dir, "settings.ini"))) else {}), **_X536(ini),
+        **_X538(ini)}
 
     def fg(a, b):
         return cf(gor2(st, a, b) or "false") == "true"
@@ -326,18 +321,18 @@ def _write_profile_settings(src_ini, dst_ini, local_saves):
     def _flush():
         out.extend(('{}={}'.format(k, v) for k, v in req if cfnin(k, seen)))
     for ln in lines:
-        if wraps((s := ln.strip()), '[', ']'):
+        if _X535(s := ln.strip()):
             if sec in _ADOPT_SET_SECS:
                 _flush()
             if (sec := scf(s[1:-1])) in _ADOPT_SET_SECS:
                 has_sec = True
                 seen = set()
-        elif sec in _ADOPT_SET_SECS and '=' in s and nsw(s, _QT4009) and ((idx := _ADOPT_SET_KEYS.get(scf(s.partition('=')[0]))) is not None):
+        elif sec in _ADOPT_SET_SECS and '=' in s and nsw(s, _QT4009) and ((idx := _ADOPT_SET_KEYS.get(scf(_X2(s)[0]))) is not None):
             if cfin((hit := req[idx])[0], seen):
                 continue
-            seen.add(cfk(hit, 0))
+            seen.add(_X84(hit))
             ln = '{}={}'.format(hit[0], hit[1])
-        out.append(ln)
+        ap(out, ln)
     if sec in _ADOPT_SET_SECS:
         _flush()
     elif not has_sec:
@@ -364,16 +359,13 @@ def run_four_point_gate(game_root, mods_dir, enabled_mods, *, save_pinned=(), ac
     root = _abs(game_root)
     mdir = _abs(mods_dir)
     ts = ts or time.strftime('%Y%m%d-%H%M%S')
-    if nsw(str((ver := ((version_fn or __import__('modops').file_version)(exe) if isf((exe := (root / 'SkyrimSE.exe'))) or version_fn else 'missing'))),
-    '1.7.104'):
-        raise AdoptError('RUNTIME_VERSION_MISMATCH', f'SkyrimSE.exe version {ver!r} != 1.7.104')
+    _aerr(nsw(str((ver := ((version_fn or __import__('modops').file_version)(exe) if isf((exe := (root / 'SkyrimSE.exe'))) or version_fn else 'missing'))),
+    '1.7.104'), 'RUNTIME_VERSION_MISMATCH', f'SkyrimSE.exe version {ver!r} != 1.7.104')
     root_enb, rb_enb = _detect_root_enb(root, mdir, enabled_mods)
     if root_enb:
-        if not quarantine_root_enb:
-            raise AdoptError('ROOT_ENB_DETECTED', 'ENB/injector files in game root; re-run with --quarantine-root-enb', {'files': lmap(str, root_enb)})
+        _aerr(not quarantine_root_enb, 'ROOT_ENB_DETECTED', 'ENB/injector files in game root; re-run with --quarantine-root-enb', {'files': lmap(str, root_enb)})
         for p in root_enb:
-            if _is_link_or_junction(p):
-                raise AdoptError('ROOT_ENB_JUNCTION_UNSUPPORTED', str(p))
+            _aerr(_is_link_or_junction(p), 'ROOT_ENB_JUNCTION_UNSUPPORTED', str(p))
             if isd(p):
                 for dp, dns, fns in os.walk(p):
                     if (bad := nx((q for nm in (*dns, *fns) if _is_link_or_junction((q := Path(dp, nm)))))):
@@ -392,23 +384,22 @@ def run_four_point_gate(game_root, mods_dir, enabled_mods, *, save_pinned=(), ac
             continue
         bad_dlls = []
         good_dlls = []
-        for dll in sorted(pdir.glob('*.dll')):
+        for dll in sorted(_X353(pdir)):
             if (dk := ncf(dll)) in winning_compat:
                 ap_d(dll_rows, 'mod dll status compatible reason', mod, dll.name, 'SHADOWED_COMPAT', True, 'shadowed by higher-priority 1.7.104 DLL')
                 continue
             info = parse_fn(dll, runtime=_QT2001)
             compat = not (blocked := cfin(dll.stem, blocklist)) and (gis(info, 'compatible') or gis(info, 'skse_exports_absent'))
             ap_d(dll_rows, 'mod dll status compatible reason', mod, dll.name, 'BLOCKLISTED' if blocked else info.get('status', 'UNKNOWN'), compat,
-    'blocklisted' if blocked else gs(info, 'reason'))
+    'blocklisted' if blocked else _X543(info))
             if compat:
-                good_dlls.append(dk)
+                ap(good_dlls, dk)
             else:
-                bad_dlls.append(dll)
+                ap(bad_dlls, dll)
         if not bad_dlls:
             winning_compat.update(good_dlls)
             continue
-        plugs = _mod_plugins(folder)
-        pinned_hit = [p for p in plugs if cfin(p, pinned_cf)]
+        pinned_hit = cf_keep((plugs := _mod_plugins(folder)), pinned_cf)
         if not (plugs and pinned_hit):
             ap_d(auto_disabled, 'mod dlls', mod, names(bad_dlls))
         elif allow_dll_strip_clone:
@@ -420,15 +411,12 @@ def run_four_point_gate(game_root, mods_dir, enabled_mods, *, save_pinned=(), ac
             for src in _walk_safe(folder):
                 if cfnin((rel := relp(src, folder)), bad_rels):
                     dst = clone_dir / rel
-                    if lgt(str(dst), 255) or lgt(str(dst.parent), 247):
-                        raise AdoptError('CLONE_PATH_TOO_LONG', str(dst))
+                    _aerr(_X528(str(dst)) or lgt(str(dst.parent), 247), 'CLONE_PATH_TOO_LONG', str(dst))
                     ap(files_to_copy, src, dst)
             ap(clone_plan, mod, clone_name, clone_dir, bad_dlls, files_to_copy)
         else:
             ap_d(hybrid_conflicts, 'mod dlls plugins', mod, names(bad_dlls), pinned_hit)
-    if hybrid_conflicts:
-        raise AdoptError('HYBRID_DLL_PLUGIN_CONFLICT', 'incompatible SKSE DLL bundled with active/save-pinned plugins; pass --allow-dll-strip-clone',
-    {'conflicts': hybrid_conflicts})
+    _aerr(hybrid_conflicts, 'HYBRID_DLL_PLUGIN_CONFLICT', 'incompatible SKSE DLL bundled with active/save-pinned plugins; pass --allow-dll-strip-clone', {'conflicts': hybrid_conflicts})
     quarantined_enb = []
     stripped_clones = []
     warnings = []
@@ -441,10 +429,10 @@ def run_four_point_gate(game_root, mods_dir, enabled_mods, *, save_pinned=(), ac
                     rel = relp(f, root)
                     ap_d(quarantined_enb, 'rel orig backup sha256', rel, str(f), str((dst := (qdir / rel))), _xvol_move(f, dst))
                 _rm_dirs(root_enb)
-                warnings.append('Original profile will run without ENB until `adopt --rollback` is executed.')
+                ap(warnings, 'Original profile will run without ENB until `adopt --rollback` is executed.')
             for mod, clone_name, clone_dir, bad_dlls, files_to_copy in clone_plan:
                 rm_tree(clone_dir)
-                created_clones.append(clone_dir)
+                ap(created_clones, clone_dir)
                 for src, dst in files_to_copy:
                     _fsync_copy_verified(src, dst)
                 ap_d(stripped_clones, 'orig_mod clone_mod stripped_dlls', mod, clone_name, names(bad_dlls))
@@ -459,27 +447,26 @@ def _valid_pair(mid, fid):
 def _index_pairs(mdir, folder_name, target, val=None):
     if nisd(mdir / folder_name): return
     meta = _parse_meta_aliases(mdir / folder_name)
-    for pair in ([q for x in meta["installed_files"] if leq(x, 2) and (q := _valid_pair(x[0], x[1]))]
-             + ([q] if (q := _valid_pair(meta["modid"], meta["fileid"])) else [])):
+    for pair in ([q for x in meta["installed_files"] if _X286(x) and (q := _valid_pair(x[0], x[1]))]
+             + ([q] if (q := _valid_pair(meta['modid'], meta["fileid"])) else [])):
         if isinstance(target, set): target.add(pair)
         else: target[pair] = val or folder_name
 def effective_entries(ctx, catalogue_entries, *, original_profile_dir=None, mods_dir=None):
-    doc = read_json_dict(pf(ctx, 'modops-adopted.json')) if ga(ctx, 'profile_dir') else {}
-    if (orig := (_abs(original_profile_dir) if original_profile_dir else _abs(doc['source_profile_dir']) if doc.get('source_profile_dir')
-    else None)) is None or nisf(orig / 'modlist.txt'):
+    doc = read_json_dict(_X461(ctx)) if _X52(ctx) else {}
+    if (orig := (_abs(original_profile_dir) if original_profile_dir else _abs(doc['source_profile_dir']) if _X544(doc) else None)) is None or nisf(orig / 'modlist.txt'):
         return list(catalogue_entries)
-    pdir = pf(ctx) if doc and ga(ctx, 'profile_dir') else None
+    pdir = pf(ctx) if doc and _X52(ctx) else None
 
     def pick_f(fn):
         return pdir / fn if pdir and isf(pdir / fn) else orig / fn
-    mdir = _abs(mods_dir or doc.get('mods_dir') or (m2(ctx, 'mods') if ga(ctx, 'mo2') else orig.parents[1] / 'mods'))
+    mdir = _abs(mods_dir or _X545(doc) or (_X432(ctx) if _X134(ctx) else orig.parents[1] / 'mods'))
     _, orig_rows = read_modlist_entries(orig / 'modlist.txt')
     gate = gmap(doc, 'gate')
-    auto_dis = {cf(x['mod']) for x in gseq(gate, 'auto_disabled_dll_mods') if og(x, 'mod')}
+    auto_dis = {cf(x['mod']) for x in gseq(gate, 'auto_disabled_dll_mods') if _X245(x)}
     clones = {cf(c['orig_mod']): gv(c, 'orig_mod clone_mod') for c in gseq(gate, 'stripped_clones') if og(c, 'orig_mod') and c.get('clone_mod')
-    and isd(mdir / c['clone_mod'])}
-    imm_cf = {cf(x) for x in gseq(doc, 'immutable_mods') if x} if doc and 'immutable_mods' in doc else {cf(nm) for pfx, nm in orig_rows
-    if pfx == '+'} | {cf(cm) for _, cm in clones.values()}
+        and isd(mdir / c['clone_mod'])}
+    imm_cf = ({cf(x) for x in _X546(doc) if x} if doc and 'immutable_mods' in doc else {cf(nm) for pfx,
+        nm in orig_rows if pfx == '+'}) | {cf(cm) for _, cm in clones.values()}
     scope = {cf(nm) for pfx, nm in orig_rows if pfx in _QT3002} | {cf(cm) for _, cm in clones.values()} | imm_cf
     if pdir and isf(pdir / 'modlist.txt'):
         rows = [(pfx, nm) for pfx, nm in read_modlist_entries(pdir / 'modlist.txt')[1] if cfin(nm, scope)]
@@ -495,6 +482,15 @@ def effective_entries(ctx, catalogue_entries, *, original_profile_dir=None, mods
                 ap(rows, pfx, nm)
     active_plugs, inactive_plugins = _read_plugins_txt(pick_f('plugins.txt'))
     active_cf = smap(cf, active_plugs)
+    act_rank = {cf(p): i for i, p in enumerate(active_plugs)}
+
+    def _ord_plugs(disk_plugs, pref=()):
+        dmap = {cf(p): p for p in disk_plugs}
+        for p in pref:
+            dmap.setdefault(cf(p), p)
+        pr = {cf(p): i for i, p in enumerate(pref)}
+        return sorted(dmap.values(), key=lambda p: (act_rank.get(cf(p), 10 ** 9),
+            0 if cf_end(p, '.esm') else 1 if _X541(p) else 2, pr.get(cf(p), 10 ** 9), cf(p)))
     alias_by_id = {}
     folder_by_cf = {}
     disabled_set = set()
@@ -516,24 +512,26 @@ def effective_entries(ctx, catalogue_entries, *, original_profile_dir=None, mods
     for e in catalogue_entries:
         if ndict(e):
             continue
-        nm_cf = gcf(e, 'name')
+        nm_cf = _X45(e)
         pair = _valid_pair(gmid(e), gfid(e))
         if (hit := gor(folder_by_cf, nm_cf, alias_by_id.get(pair) if pair else None)):
             matched.add(cf(hit))
-            (pmap := {cf(p): p for p in gl(e, 'plugins')}).update({cf(p): p for p in _mod_plugins(mdir / hit)})
-            plugs = sorted(pmap.values())
-            dp_cf = smap(cf, gl(e, 'disabled_plugins')) - active_cf | inactive_plugins
-            out.append(mku(e, 'adopted_immutable adopted_folder plugins disabled_plugins', True, hit, plugs, [p for p in plugs if cfin(p, dp_cf)]))
+            plugs = _ord_plugs(_mod_plugins(mdir / hit), (pref_l := _X101(e)))
+            pref_cf = smap(cf, pref_l)
+            dp_cf = ({cf(p) for p in plugs if cfnin(p, active_cf) and (cfin(p, inactive_plugins) or cfnin(p, pref_cf))}
+                if active_cf else smap(cf, gl(e, 'disabled_plugins')) | inactive_plugins)
+            ap(out, mku(e, 'enabled adopted_immutable adopted_folder plugins disabled_plugins', True, True, hit, plugs, cf_keep(plugs, dp_cf)))
         elif nm_cf in disabled_set or (pair and pair in disabled_pairs):
             continue
         else:
-            out.append(e)
+            ap(out, e)
     for pfx, nm in rows:
         if pfx == '+' and cfin(nm, imm_cf) and cfnin(nm, matched) and isd(mdir / nm) and (not cfeq(nm, OVERLAY_MOD)) and nsw(cf(nm), 'dbw_vram_optimized_'):
-            plugs = _mod_plugins(mdir / nm)
+            plugs = _ord_plugs(_mod_plugins(mdir / nm))
             meta = _parse_meta_aliases(mdir / nm)
-            ap_d(out, 'name kind enabled adopted_immutable adopted_folder plugins disabled_plugins modid fileid', nm, 'adopted', True, True, nm, plugs, [p
-    for p in plugs if cfin(p, inactive_plugins)], meta['modid'], meta['fileid'])
+            dp_cf = {cf(p) for p in plugs if cfnin(p, active_cf)} if active_cf else inactive_plugins
+            ap_d(out, 'name kind enabled adopted_immutable adopted_folder plugins disabled_plugins modid fileid', nm, 'adopted', True, True, nm, plugs,
+                cf_keep(plugs, dp_cf), meta['modid'], meta['fileid'])
     return out
 def is_adopted_immutable(entry_or_name, ctx=None):
     pair = None
@@ -544,10 +542,10 @@ def is_adopted_immutable(entry_or_name, ctx=None):
         pair = _valid_pair(gmid(entry_or_name), gfid(entry_or_name))
     else:
         name = text_of(entry_or_name)
-    if not (name or pair) or ctx is None or (not ga(ctx, 'profile_dir')):
+    if not (name or pair) or ctx is None or (not _X52(ctx)):
         return False
-    doc = read_json_dict(pf(ctx, 'modops-adopted.json'))
-    if name and cfin(name, smap(cf, gseq(doc, 'immutable_mods'))):
+    doc = read_json_dict(_X461(ctx))
+    if name and cfin(name, smap(cf, _X546(doc))):
         return True
     if pair:
         for meta in gmap(doc, 'aliases').values():
@@ -557,37 +555,59 @@ def is_adopted_immutable(entry_or_name, ctx=None):
 def _aerr(cond, code, msg, detail=None):
     if cond: raise AdoptError(code, msg, detail)
 def _ts(ts): return ts or time.strftime('%Y%m%d-%H%M%S')
-def _mods_p(ctx):
-    return _abs(gor(read_json_dict(pf(ctx, "modops-adopted.json")) if ga(ctx, "profile_dir") else {}, "mods_dir", m2(ctx, "mods")))
+def _mods_roots(ctx):
+    out, doc = [], read_json_dict(_X461(ctx)) if _X52(ctx) else {}
+    for cand in (_X545(doc), (Path(s).parents[1] / 'mods') if (s := _X544(doc)) else None, _X432(ctx) if _X134(ctx) else None):
+        if cand:
+            for p in (_abs(cand), Path(os.path.realpath(str(cand)))):
+                if all(scf(str(p)) != scf(str(x)) for x in out): ap(out, p)
+    return out
+def _mods_p(ctx): return rs[0] if (rs := _mods_roots(ctx)) else _abs(_X432(ctx))
 def _to_b(content): return bytes(content) if isinstance(content, _T_BA) else enc_u(str(content))
 def _ensure_overlay_enabled(ctx):
-    if not ga(ctx, 'profile_dir') or nisf((ml := pf(ctx, 'modlist.txt'))):
-        return
-    lines = _read_lines(ml)
-    tgt = cf(OVERLAY_MOD)
-    for i, ln in enumerate(lines):
-        if ln[:1] in '+-' and cf(ln[1:]) == tgt:
-            if ln.startswith('+'):
-                return
-            lines[i] = '+' + ln[1:]
-            return atomic_replace_bytes(ml, enc_u(jnl(lines)))
-    lines.insert(next((i for i, ln in enumerate(lines) if ln.strip() and nsw(ln, '#')), len(lines)), '+' + OVERLAY_MOD)
+    if not _X52(ctx) or nisf((ml := _X293(ctx))): return
+    lines, tgt = _read_lines(ml), cf(OVERLAY_MOD)
+    _top = lambda ls: next((i for i, ln in enumerate(ls) if ln.strip() and _X292(ln)), len(ls))
+    if (hits := [i for i, ln in enumerate(lines) if ln[:1] in '+-' and cf(ln[1:]) == tgt]) == [(t0 := _top(lines))] and _X268(lines[t0]): return
+    if hits:
+        lines = [ln for i, ln in enumerate(lines) if i not in set(hits)]
+        t0 = _top(lines)
+    lines.insert(t0, '+' + OVERLAY_MOD)
     atomic_replace_bytes(ml, enc_u(jnl(lines)))
 def mod_rel_of(ctx, target_path):
-    if not ga(ctx, "mo2"): return (None, None)
-    try: parts = _abs(target_path).relative_to(_mods_p(ctx)).parts
-    except ValueError: return (None, None)
-    return (parts[0], "/".join(parts[1:])) if lge(parts, 2) else (None, None)
+    if target_path:
+        tp_cands = (_abs(target_path), Path(os.path.realpath(str(target_path))))
+        for root in _mods_roots(ctx):
+            for tp in tp_cands:
+                if _X99(parts := try_or(lambda r=root, t=tp: t.relative_to(r).parts, (), ValueError)): return (parts[0], '/'.join(parts[1:]))
+    return (None, None)
+def resolve_write_target(ctx, target_path, mod_name=None):
+    disk_mod, rel = mod_rel_of(ctx, target_path)
+    if (disk_mod and is_adopted_immutable(disk_mod, ctx)) or (mod_name and is_adopted_immutable(mod_name, ctx)):
+        _aerr(not rel or '..' in Path(rel).parts, 'INVALID_OVERLAY_PATH', str(target_path))
+        return (_abs(_mods_p(ctx) / OVERLAY_MOD / rel), True)
+    return (Path(target_path), False)
+def snap_targets(ctx, paths):
+    rows = [resolve_write_target(ctx, p) for p in paths]
+    snap_t = _X522(rows) + ([_X293(ctx)] if any(plki(rows, 1)) and isf(_X293(ctx)) else [])
+    return (snap_t, {str(p): exi(p) for p in snap_t})
+def cleanup_new(existed):
+    for p_s, ex0 in existed.items():
+        if not ex0: unlink_ok(Path(p_s))
 def route_adopted_tweak(ctx, rel_path, content):
-    _aerr((rel := Path(rel_path)).is_absolute() or (ov_root := _abs(_mods_p(ctx) / OVERLAY_MOD)) not in (dst := _abs(ov_root / rel)).parents,
+    rel = Path((raw_s := sl(str(rel_path)).strip()))
+    _aerr(not raw_s or rel.is_absolute() or bool(rel.drive) or '..' in rel.parts or cfeq(_X547(raw_s), 'meta.ini')
+          or cf_start(_X547(raw_s), '.modops-') or (ov_root := _abs(_mods_p(ctx) / OVERLAY_MOD)) not in (dst := _abs(ov_root / rel)).parents,
           "INVALID_OVERLAY_PATH", str(rel_path))
     arb_p(dst, _to_b(content))
     _ensure_overlay_enabled(ctx)
     return dst
 def write_or_route(ctx, mod_name, target_path, content):
-    if mod_name is None: mod_name, rel = mod_rel_of(ctx, target_path)
-    else: rel = relp(_abs(target_path), _abs(mp(ctx, mod_name))) if target_path else None
-    if mod_name and is_adopted_immutable(mod_name, ctx): return route_adopted_tweak(ctx, rel, content)
+    disk_mod, rel = mod_rel_of(ctx, target_path) if target_path else (None, None)
+    if rel is None and mod_name and target_path: rel = sl(relp(_abs(target_path), _abs(_mods_p(ctx) / mod_name)))
+    if (disk_mod and is_adopted_immutable(disk_mod, ctx)) or (mod_name and is_adopted_immutable(mod_name, ctx)):
+        _aerr(not rel or '..' in Path(rel).parts, 'INVALID_OVERLAY_PATH', str(rel or target_path))
+        return route_adopted_tweak(ctx, rel, content)
     arb_p(target_path, _to_b(content))
     return Path(target_path)
 def adopt_existing_mo2(*, mo2_path=None, source_profile=None, game_root=None, backup_root=None, quarantine_root_enb=False, allow_dll_strip_clone=False,
@@ -601,7 +621,7 @@ def adopt_existing_mo2(*, mo2_path=None, source_profile=None, game_root=None, ba
     _aerr(cf_end(src_name, '-dbw') or isf(src_prof / 'modops-adopted.json'), 'ALREADY_ADOPTED_PROFILE', src_name)
     _aerr(isd(dst_prof := profs_dir / (dst_name := f'{src_name}-DBW')), 'TARGET_PROFILE_EXISTS', dst_name)
     _aerr(not (raw_groot := game_root or inst.get('game_path')) or nisd(groot := _abs(raw_groot)), 'GAME_ROOT_NOT_FOUND', text_of(raw_groot))
-    bdir = _abs(backup_root or base.with_name('ModOps-Backups'))
+    bdir = _abs(backup_root or _X36(base))
     docs = Path(documents_dir) if documents_dir is not None else __import__('modops_win32').known_folder_documents()
     doc_ini_dir = Path(ini_dir or env('MODOPS_INI_DIR') or docs / 'My Games/Skyrim Special Edition')
     headers, mod_rows = read_modlist_entries(src_prof / 'modlist.txt')
@@ -610,13 +630,14 @@ def adopt_existing_mo2(*, mo2_path=None, source_profile=None, game_root=None, ba
     def _saves(d): return [p for p in sdir(d) if isf(p) and extcf(p) in _ADOPT_SAVE_EXTS] if isd(d) else []
     src_saves = src_prof / 'saves' if (_v1 := (psets := _read_profile_settings(src_prof))['local_saves']) else doc_ini_dir / _s_local_save_path(
         src_prof if psets['local_settings'] else doc_ini_dir)
-    save_files, save_pinned, ess_reports = _saves(src_saves), set(), []
+    save_files = _saves(src_saves)
+    save_pinned = set()
+    ess_reports = []
     if not (has_cloud := amap(boot.is_onedrive_cloud_placeholder, save_files)): _scan_ess(save_files, save_pinned, ess_reports)
     (plugin_paths := {p.casefold(): mods_dir / m / p for m in reversed(enabled_mods) for p in _mod_plugins(mods_dir / m)}).update(
         {p.casefold(): over_dir / p for p in _mod_plugins(over_dir)})
-    for p in _mod_plugins(groot / 'Data'): plugin_paths.setdefault(p.casefold(), Path(groot, 'Data', p))
-    if nv((slot_gate := check_plugin_slot_gate(active_plugins, plugin_paths)), 'ok'):
-        raise AdoptError(slot_gate['code'], 'full {}/{} light {}/{}'.format(*gv(slot_gate, 'full full_limit light light_limit')), slot_gate)
+    for p in _mod_plugins(groot / 'Data'): plugin_paths.setdefault(p.casefold(), _X548(groot, p))
+    _aerr(nv((slot_gate := check_plugin_slot_gate(active_plugins, plugin_paths)), 'ok'), slot_gate['code'], 'full {}/{} light {}/{}'.format(*gv(slot_gate, 'full full_limit light light_limit')), slot_gate)
     def run_gate(dry):
         return run_four_point_gate(groot, mods_dir, enabled_mods, save_pinned=save_pinned, active_plugins=active_plugins,
             quarantine_root_enb=quarantine_root_enb, allow_dll_strip_clone=allow_dll_strip_clone, backup_root=bdir,
@@ -628,9 +649,9 @@ def adopt_existing_mo2(*, mo2_path=None, source_profile=None, game_root=None, ba
     created_dirs, save_backup_dir, target_local_saves, hydration, gate, ov, ov_all = [], bdir / f'adopt-saves-{ts}', _v1, None, None, None, []
     try:
         mkdirs(dst_prof)
-        created_dirs.append(str(dst_prof))
+        ap(created_dirs, str(dst_prof))
         if has_cloud:
-            _aerr(gne((hydration := boot.hydrate_onedrive_saves(src_saves, dst_prof / 'saves', hydrate_fn=hydrate_fn)), 'status', 'OK'),
+            _aerr(_X356(hydration := boot.hydrate_onedrive_saves(src_saves, dst_prof / 'saves', hydrate_fn=hydrate_fn)),
                   'SAVE_HYDRATION_FAILED', f"OneDrive save hydration {hydration['status']}", hydration)
             target_local_saves = True
             for sf in (hyd_files := _saves(dst_prof / 'saves')): _fsync_copy_verified(sf, save_backup_dir / sf.name)
@@ -638,17 +659,17 @@ def adopt_existing_mo2(*, mo2_path=None, source_profile=None, game_root=None, ba
             run_gate(True)
         else:
             for sf in save_files:
-                if _v1: _fsync_copy_verified(sf, Path(dst_prof, 'saves', sf.name))
+                if _v1: _fsync_copy_verified(sf, _X196(dst_prof, sf.name))
                 _fsync_copy_verified(sf, save_backup_dir / sf.name)
         gate = run_gate(False)
         created_dirs += [str(mods_dir / cl['clone_mod']) for cl in gate['stripped_clones']]
         ov = split_overwrite_for_adoption(base, dst_name, bdir, ts=ts, overwrite_dir=over_dir, mods_dir=mods_dir,
                                           profiles_dir=profs_dir, pinned_plugins=save_pinned)
         ov_all = [x for k in _ADOPT_OV_BUCKETS for x in ov[k]]
-        created_dirs += [str(mods_dir / m) for m in gv(ov, 'user_mod gen_mod') if m]
+        created_dirs += [str(mods_dir / m) for m in _X549(ov) if m]
         if nisd(ov_mod_dir := mods_dir / OVERLAY_MOD):
             mkdirs(ov_mod_dir)
-            created_dirs.append(str(ov_mod_dir))
+            ap(created_dirs, str(ov_mod_dir))
         ini_map = {ncf(p): p for p in ini_src.iterdir() if isf(p)} if isd(ini_src := src_prof if psets['local_settings'] else doc_ini_dir) else {}
         for ini_name in _ADOPT_INI_NAMES:
             if ini_name in ini_map: _fsync_copy_verified(ini_map[ini_name], dst_prof / ini_map[ini_name].name)
@@ -658,25 +679,25 @@ def adopt_existing_mo2(*, mo2_path=None, source_profile=None, game_root=None, ba
         if ov['gen_mod'] and isf(dst_pl := dst_prof / 'plugins.txt') and (
                 gen_pl := {cf(p) for p in _mod_plugins(mods_dir / ov['gen_mod']) if cfnin(p, cfs(save_pinned))}):
             atomic_replace_bytes(dst_pl, enc_u(jn(
-                [ln[1:] if ln.startswith('*') and scf(ln[1:]) in gen_pl else ln for ln in _read_lines(dst_pl)]) + '\n'))
+                [ln[1:] if _X23(ln) and scf(ln[1:]) in gen_pl else ln for ln in _read_lines(dst_pl)]) + '\n'))
         dis_dlls = {cf(r['mod']) for r in gate['auto_disabled_dll_mods']}
         clone_map = {cf(r['orig_mod']): r['clone_mod'] for r in gate['stripped_clones']}
         dbw_rows = []
         for pfx, nm in mod_rows:
             if cfeq(nm, OVERLAY_MOD): continue
             k = cf(nm)
-            if pfx == '+' and k in dis_dlls: dbw_rows.append(f'-{nm}')
+            if pfx == '+' and k in dis_dlls: ap(dbw_rows, f'-{nm}')
             elif pfx == '+' and k in clone_map: dbw_rows.extend((f'+{clone_map[k]}', f'-{nm}'))
-            else: dbw_rows.append(f'{pfx}{nm}')
+            else: ap(dbw_rows, f'{pfx}{nm}')
         def ins_after(pred, item):
-            dbw_rows.insert(max((i + 1 for i, r in enumerate(dbw_rows) if r.startswith('+') and pred(r[1:])), default=0), item)
+            dbw_rows.insert(max((i + 1 for i, r in enumerate(dbw_rows) if _X268(r) and pred(r[1:])), default=0), item)
         if ov['user_mod']: ins_after(lambda s: not nrx(_T12_14_RE, s), f"+{ov['user_mod']}")
-        if ov['gen_mod']: dbw_rows.append(f"-{ov['gen_mod']}")
+        if ov['gen_mod']: ap(dbw_rows, f"-{ov['gen_mod']}")
         ins_after(lambda s: cf(s).startswith('dbw_vram_optimized_'), f'+{OVERLAY_MOD}')
         atomic_replace_bytes(dst_prof / 'modlist.txt', enc_u(jn((headers or ['# Generated by Dragon Break Workshop (adopted clone)']) + dbw_rows) + '\n'))
         kept_en = [nm for nm in enabled_mods if cf(nm) not in dis_dlls and not cfeq(nm, OVERLAY_MOD)]
         imm_mods = [clone_map.get(cf(nm), nm) for nm in kept_en]
-        imm_mods += [m for m in gv(ov, 'user_mod gen_mod') if m and cfnin(m, cfs(imm_mods))]
+        imm_mods += [m for m in _X549(ov) if m and cfnin(m, cfs(imm_mods))]
         aliases = {clone_map.get(cf(nm), nm): _parse_meta_aliases(mods_dir / nm) for nm in kept_en if isd(mods_dir / nm)}
         write_json((rb_path := bdir / f'adopt-rollback-{ts}.json'),
             mk('schema ts source_profile target_profile mo2_base game_root snapshotted_modlists overwrite_moved root_enb_quarantined created_dirs',
@@ -695,7 +716,7 @@ def adopt_existing_mo2(*, mo2_path=None, source_profile=None, game_root=None, ba
         _rm_dirs(reversed(created_dirs))
         raise
 def rollback_adoption(manifest_path):
-    _aerr(ndict(doc := read_json(mp := _abs(manifest_path))) or gne(doc, 'schema', ROLLBACK_SCHEMA), 'INVALID_ROLLBACK_MANIFEST', str(mp))
+    _aerr(ndict(doc := read_json(mp := _abs(manifest_path))) or _X504(doc, ROLLBACK_SCHEMA), 'INVALID_ROLLBACK_MANIFEST', str(mp))
     def bf(r): return gor2(r, 'backup', 'dest')
     for k in _ADOPT_RB_GROUPS:
         for rec in gseq(doc, k):
@@ -703,7 +724,7 @@ def rollback_adoption(manifest_path):
     for k, out in (res := {k: [] for k in _ADOPT_RB_GROUPS}).items():
         for rec in gseq(doc, k):
             _aerr(_fsync_copy_verified(bf(rec), _l0 := rec['orig']) != rec['sha256'], 'ROLLBACK_VERIFY_FAILED', _l0)
-            out.append(_l0)
+            ap(out, _l0)
     rm_d = [d for d in gseq(doc, 'created_dirs') if isd(p := _abs(d)) and (rm_tree(p) or True)]
     return mk('schema status restored_modlists restored_overwrite restored_enb removed_dirs', 'modops.adopt-rollback-result.v1', 'RESTORED',
               *(res[k] for k in _ADOPT_RB_GROUPS), rm_d)
