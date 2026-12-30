@@ -625,7 +625,7 @@ def evaluate_interior_luma(frame):
     img = gmap(as_dict(frame), 'image')
     lumas = sorted(float(x) for r in gseq(img, 'grid') for x in (r if is_seq(r) else (r,)) if _num(x))
     if not lumas and (p := og(frame, 'path')) and isinstance(p, (str, Path)) and isf(p) and (
-            rows := _try_or(lambda: __import__('modops_uiqa')._decode_png_luma(Path(p)), (0, 0, None), Exception)[2]):
+            rows := _try_or(lambda: __import__('modops_uiqa')._decode_png_luma(Path(p))[2], None, Exception)):
         lumas = sorted(float(v) for rw in rows[::2] for v in rw[::2])
     if not lumas and not _num(img.get('mean_luma')):
         return mk('status reason p50 p50_luma clipped_pct', 'N/A', 'NO_FRAME_DATA', 0.0, 0.0, 0.0)
@@ -647,15 +647,18 @@ class VramMonitor:
         sd = self.__dict__
         sd[k] = v if (c := sd[k]) is None else max(c, v)
 
-    def _pdh_detail(self):
+    def _cur_pid(self):
+        rp = self.pid if self.pid is not None else (_try_or(self.pid_fn, None, Exception) if callable(self.pid_fn) else None)
+        return rp if is_int(rp) and rp > 0 else None
+
+    def _pdh_detail(self, base=False):
         if not is_nt(): return
         w32 = __import__('modops_win32')
         dx = w32.dxgi_adapter_memory_detail() or {}
         luid, lb = dx.get('luid'), max(dx.get('local_budget_mib') or 0, int((dx.get('dedicated_mib') or 0) * 0.92)) or None
-        rp = self.pid if self.pid is not None else (_try_or(self.pid_fn, None, Exception) if callable(self.pid_fn) else None)
-        p = rp if is_int(rp) and rp > 0 else None
+        p = self._cur_pid()
         if p or callable(self.pid_fn):
-            pm = (w32.pdh_pid_vram_mib({p}, luid).get(p) or ((0, 0) if w32._LAST_PDH_OK else None)) if p else (0, 0)
+            pm = (w32.pdh_pid_vram_mib({p}, luid).get(p) or ((0, 0) if w32._LAST_PDH_OK else None)) if p else ((0, 0) if base else None)
         elif (rows := w32._pdh_collect(_PDH_AD_C)):
             tag = f"{lt}phys_" if (lt := w32._luid_tag(luid)) else ''
             pm = tuple(((sum(vs) if tag else max(vs)) >> 20 if (vs := [max(0, v) for nm, v in ps if not tag or tag in nm.lower()]) else None)
@@ -663,12 +666,12 @@ class VramMonitor:
         else: pm = None
         return mk('local_budget_mib local_usage_mib nonlocal_usage_mib', lb, *pm) if pm else ({'local_budget_mib': lb} if lb else None)
 
-    def _detail(self):
-        return _try_or(self.detail_query if callable(self.detail_query) else self._pdh_detail, None, Exception) if (
+    def _detail(self, base=False):
+        return _try_or(self.detail_query if callable(self.detail_query) else (lambda: self._pdh_detail(base)), None, Exception) if (
             callable(self.detail_query) or self.query is gpu_vram_used_mib) else None
 
     def _rec_detail(self, base=False):
-        if is_dict((d := self._detail())):
+        if is_dict((d := self._detail(base))):
             for sk, dk in _jl('[["nonlocal_peak_mib","nonlocal_usage_mib"],["local_peak_mib","local_usage_mib"]]'):
                 if _num((v := d.get(dk))):
                     if base:
@@ -676,6 +679,8 @@ class VramMonitor:
                     else: self._hi(sk, v)
             if _num((lb := d.get('local_budget_mib'))) and lb > 0:
                 self.local_budget_mib = lb
+        if base and not callable(self.detail_query) and callable(self.pid_fn) and self._cur_pid() is None and self.nonlocal_baseline_mib is None:
+            self.nonlocal_baseline_mib = 0
 
     def take_baseline(self):
         self.peak_mib = self.nonlocal_peak_mib = self.local_peak_mib = None

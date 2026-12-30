@@ -342,11 +342,13 @@ def _scan_prisma_views(sc, font_glyphs):
     tofu = []
     all_g = og(font_glyphs, "all") or og(font_glyphs, "ui")
     for rel, (mod, path) in sitems(views):
-        if rel.endswith(".json") and ((bn := rel.rsplit("/", 1)[-1]) in _PRISMA_M["skip"] or ((ld := (
-                rel.split("/locales/", 1)[0] + "/locales/" if any_in(_PRISMA_M["ld"], rel)
-                else rel.rsplit("/", 1)[0] + "/" if bn in _PRISMA_M["en"] else ""))
-                and any(o.endswith(".json") and o.startswith(ld) and _PRISMA_RX[8].search(o[len(ld):]) for o in views))):
-            continue
+        if rel.endswith(".json"):
+            bn = rel.rsplit("/", 1)[-1]
+            d = next((x for x in _PRISMA_M["ld"] if x in rel), "")
+            ld = rel.split(d, 1)[0] + d if d else (rel.rsplit("/", 1)[0] + "/" if bn in _PRISMA_M["en"] else "")
+            if bn in _PRISMA_M["skip"] or (ld and not _PRISMA_RX[8].search(rel[len(ld):])
+                    and any(o.endswith(".json") and o.startswith(ld) and _PRISMA_RX[8].search(o[len(ld):]) for o in views)):
+                continue
         try: raw = rtext_s(path)
         except OSError: continue
         txts = ([*_PRISMA_RX[1].findall((clean := _PRISMA_RX[0].sub(" ", (no_c := _PRISMA_RX[4].sub(" ", raw))))),

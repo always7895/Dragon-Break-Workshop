@@ -284,13 +284,19 @@ class TrackBCoordTests(FakeMO2, unittest.TestCase):
         put(self.mp("ModP/.modops-install.json"), json.dumps({"auto_defaulted_groups": [{"step": "S", "group": "G", "picked": "P"}]}))
         put(self.mp("ModP/PrismaUI/views/hud.html"), "<!-- Hidden Comment --><div>Inventory Options</div><span>龍破工坊\ue001🔍</span><script>const t = {label: \"Don't Quit\"};</script>")
         put(self.mp("ModP/PrismaUI/views/locales/en.json"), json.dumps({"ok": "Cancel Settings"}))
-        put(self.mp("ModP/PrismaUI/views/locales/zh-TW.json"), json.dumps({"ok": "取消設定"}))
+        put(self.mp("ModP/PrismaUI/views/locales/zh-TW.json"), json.dumps({"ok": "取消設定", "leak": "Apply Changes", "miss": "龍破工坊"}))
+        put(self.mp("ModP/PrismaUI/views/i18n/en.json"), json.dumps({"ok": "Hidden English"}))
+        put(self.mp("ModP/PrismaUI/views/i18n/zh-tw.json"), json.dumps({"ok": "開啟選單", "leak2": "Reset Defaults"}))
         sc = SimpleNamespace(ctx=self.ctx, enabled=["ModP"], winners={}, parsed=[], gaps=[], fill_record_winners={}, providers={}, runtime={})
-        rep = fscan.verify_final_winners(self.ctx, scan=sc, glyphs=set("龍破取消設定"))
+        rep = fscan.verify_final_winners(self.ctx, scan=sc, glyphs=set("龍破取消設定開啟選單"))
         ae((False, 1, "ModP", {"工", "坊"}), (rep["ok"], len(rep["fomod_auto_defaulted"]), rep["fomod_auto_defaulted"][0]["mod"],
             set("".join(x["missing"] for x in rep["prisma_views"]["tofu_glyphs"]))))
-        at(any("Don't Quit" in x["text"] for x in rep["prisma_views"]["english_leaks"])
-           and not any("Cancel Settings" in x["text"] for x in rep["prisma_views"]["english_leaks"]))
+        leaks = rep["prisma_views"]["english_leaks"]
+        at(any("Don't Quit" in x["text"] for x in leaks)
+           and any(x["file"].endswith("locales/zh-tw.json") and "Apply Changes" in x["text"] for x in leaks)
+           and any(x["file"].endswith("i18n/zh-tw.json") and "Reset Defaults" in x["text"] for x in leaks)
+           and not any(x["text"] in ("Cancel Settings", "Hidden English") for x in leaks))
+        at(any(x["file"].endswith("locales/zh-tw.json") for x in rep["prisma_views"]["tofu_glyphs"]))
 
     def test_g17b_unified_single_pid_q06_luma_and_native_commands(self):
         self.ctx._go_report = {}
@@ -464,6 +470,13 @@ class TrackBCoordTests(FakeMO2, unittest.TestCase):
         vm.sample()
         sp = cqa.evaluate_perf(frames, vm)
         ae(("FAIL", "PERF_VRAM_SHARED_SPILL", "gpu", 1900), (sp["status"], sp["reason"], sp["bottleneck"], sp["vram"]["nonlocal_delta_mib"]))
+        vm_np = cqa.VramMonitor(interval_s=0.01, pid_fn=lambda: None)
+        with po(cqa, "dxgi_used_mib", 4000), po(cqa, "nvidia_smi_used_mib", 4000):
+            vm_np.take_baseline()
+            vm_np.start()
+            vm_np.sample()
+            vm_np.stop()
+        ae((0, None, None), (vm_np.nonlocal_baseline_mib, vm_np.local_peak_mib, vm_np.nonlocal_peak_mib))
         cpu_r = cqa.evaluate_perf({**frames, "p1_low_fps": 20.0, "max_frame_ms": 140.0}, SimpleNamespace(baseline_mib=2000, peak_mib=4000, samples=5))
         ae("cpu", cpu_r["bottleneck"])
         cat = {"scale": {"size": 1000, "size_unit": 500, "size_base": 1000, "size_max": 10000}, "entries": []}
