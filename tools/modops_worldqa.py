@@ -804,7 +804,7 @@ def _native_poll_guard(guard):
 class NativeQAControl:
     COMMANDS = _NATIVE_COMMANDS | frozenset(('tpose_check', 'door_walk', 'check_quests'))
     TOUR = _QT66
-    IDENT = re.compile('^[A-Za-z0-9_.-]+$')
+    IDENT = re.compile('^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$')
 
     def __init__(self, ctx, pid, *, clock=None, sleep=None, launched_at=None):
         _init(self, '{"started":false,"receipts":[],"latencies_s":[],"stage_timings":[],"reply_timeouts":0}',
@@ -5816,12 +5816,14 @@ def run_unified_qa_session(ctx, *, boot, world_stage=None, c1_stage=None, tour_s
     def check_pid(cand):
         nonlocal pid_err
         try:
+            _must(not is_bool(cand) and is_int(cand) and cand > 0, f'PID changed from {pid} to {cand} without fallback', RuntimeError)
             sess.assert_same_pid(cand)
         except RuntimeError as exc:
-            au('FAIL', 'SINGLE_PID_VIOLATION')
-            if cand is not None and cand not in sess.observed_pids:
+            if _SEV.get(agg.get('status'), 0) <= _SEV['FAIL']:
+                upd_k(agg, 'status reason', 'FAIL', 'SINGLE_PID_VIOLATION')
+            if cand is not None and not is_bool(cand) and cand not in sess.observed_pids:
                 sess.observed_pids.append(cand)
-            if cand and cand != pid and close:
+            if cand and not is_bool(cand) and is_int(cand) and cand != pid and close:
                 _tc(close, cand)
             pid_err = exc
         return pid_err is None
@@ -5856,7 +5858,7 @@ def run_unified_qa_session(ctx, *, boot, world_stage=None, c1_stage=None, tour_s
                     if _ns(mm):
                         note_cr(mk_, mm) if is_cr(mm) else (au('UNVERIFIED', 'MENU_RETURN_' + why(mm)), tr('FAILED', gs_s(mm, 'reason')))
                         ok_g = False
-                    elif not check_pid(mm.get('pid', pid)):
+                    elif 'pid' in mm and mm['pid'] is not None and not check_pid(mm['pid']):
                         ok_g = False
                     else:
                         tr('MAIN_MENU', 'in_process_return')
@@ -5866,7 +5868,7 @@ def run_unified_qa_session(ctx, *, boot, world_stage=None, c1_stage=None, tour_s
                         stgs[nm] = row = cr_call(fn, pid)
                         if not is_dict(row):
                             au('UNVERIFIED', f'{nm.upper()}_NON_DICT_RESULT')
-                        elif gok(row, 'pid') and not check_pid(row['pid']):
+                        elif 'pid' in row and row['pid'] is not None and not check_pid(row['pid']):
                             ok_g = False
                             break
                         elif is_cr(row):
@@ -5912,8 +5914,11 @@ def run_unified_qa_session(ctx, *, boot, world_stage=None, c1_stage=None, tour_s
                     elif k not in merged or (not cur and v) or (is_dict(cur) and is_dict(v) and (
                         _SEV.get(v.get('status'), 0) > _SEV.get(cur.get('status'), 0) or (not any(cur.values()) and any(v.values())))):
                         merged[k] = v
-        _apply_il(merged, next((r['interior_frames'] for r in (gmap(stgs, 'world'), *stgs.values())
-            if is_dict(r) and 'interior_frames' in r), None), agg)
+        il_fr = None
+        for r in stgs.values():
+            if is_dict(r) and is_dict((fr := r.get('interior_frames'))):
+                il_fr = {**(il_fr or {}), **fr}
+        _apply_il(merged, il_fr, agg)
         trec = _tour_receipt_for_diag(ctx, stgs.get('tour'))
         if diagnose:
             merged['diagnosis'] = diagnose(merged)
@@ -5945,25 +5950,36 @@ def check_facegen_parity(model):
 
 def run_go_game_unified(ctx, args=None, entries=None, *, callbacks=None, boot=None, world=None, c1=None, tour=None, new_game=None,
     return_to_menu=None, close=None, allow_fallback_relaunch=False, order='world_first', **kw):
+    chk(order in _QT3, 'order must be world_first or new_game_first')
     g = (cb := as_dict(callbacks)).get
     opt = mk('boot world c1 tour new_game return_to_menu close', boot, world, c1, tour, new_game, return_to_menu, close)
-    if any(map(callable, (*opt.values(), *cb.values()))) or (args is None and callbacks is None):
-        fn = lambda k: next((x for x in (opt[k], g(k + '_stage'), g(k)) if callable(x)), None)
+    st_ks = 'world c1 tour new_game'.split()
+    kw_st = {k: kw.get(k + '_stage') for k in st_ks}
+    has_cb = any(map(callable, (*opt.values(), *cb.values(), *kw_st.values())))
+    has_cfg = args is not None or entries is not None or callbacks is not None or any(opt[k] is not None for k in st_ks)
+    if has_cb or not has_cfg:
+        fn = lambda k: next((x for x in (opt[k], kw_st.get(k), g(k + '_stage'), g(k)) if callable(x)), None)
         chk(callable((b_fn := fn('boot'))), 'UNIFIED_QA_BOOT_CALLBACK_REQUIRED')
-        res = run_unified_qa_session(ctx, boot=b_fn, **{k + '_stage': fn(k) for k in 'world c1 tour new_game'.split()},
+        res = run_unified_qa_session(ctx, boot=b_fn, **{k + '_stage': fn(k) for k in st_ks},
             **{k: opt.get(k) or kw.get(k) or g(k) for k in 'return_to_menu close diagnose repair'.split()},
             order=order, allow_fallback_relaunch=bool(allow_fallback_relaunch), clock=kw.get('clock', time.monotonic), raise_on_pid_violation=False)
         sl = gmap(res, 'single_launch')
-        if not allow_fallback_relaunch and (g0(sl, 'launch_count') != 1 or lne(gseq(sl, 'observed_pids'), 1)):
-            _sev_up(res, 'FAIL', 'SINGLE_PID_VIOLATION')
+        multi = g0(sl, 'launch_count') > 1 or lgt(gseq(sl, 'observed_pids'), 1)
+        if not allow_fallback_relaunch and multi and _SEV.get(res.get('status'), 0) <= _SEV['FAIL']:
+            upd_k(res, 'status reason', 'FAIL', 'SINGLE_PID_VIOLATION')
+        upd_k(res, 'single_launch_verified unified_session_done', bool(sl.get('single_launch_verified')), True)
     else:
-        raw = world_qa(ctx, review=bool(g('world')), save_check=bool(gaf(args, 'save_check') or gaf(args, '_smoke')), visual_checks=True,
-            unified=True, tour=bool(g('tour', True)), auto_repair=True, new_game=g('new_game'), **({'c1': True} if g('c1') else {}))
+        pick = lambda k, d=None: opt[k] if opt[k] is not None else (cb[k] if k in cb else d)
+        raw = world_qa(ctx, review=bool(pick('world', False)), save_check=bool(gaf(args, 'save_check') or gaf(args, '_smoke')), visual_checks=True,
+            unified=True, tour=bool(pick('tour', True)), auto_repair=True, new_game=pick('new_game'), **({'c1': True} if pick('c1') else {}))
         res = dict(raw) if is_dict(raw) else st_r('UNVERIFIED', 'WORLD_QA_NON_DICT_RESULT')
         _apply_il(res, res.get('interior_frames'))
         bgt = ga(ctx, '_go_launch_budget')
-        slv = (ga(bgt, 'launch_attempts', 1) == 1 and leq(ga(bgt, 'game_pids', ()), 1)) if bgt else not res.get('retried')
-        upd_k(res, 'single_launch_verified unified_session_done', res.get('single_launch_verified', slv), True)
+        multi = (og(bgt, 'launch_attempts', 1) > 1 or lgt(gseq(bgt, 'game_pids'), 1)) if bgt else bool(res.get('retried'))
+        slv = not multi
+        if not allow_fallback_relaunch and multi and _SEV.get(res.get('status'), 0) <= _SEV['FAIL']:
+            upd_k(res, 'status reason', 'FAIL', 'SINGLE_PID_VIOLATION')
+        upd_k(res, 'single_launch_verified unified_session_done', bool(slv and res.get('single_launch_verified', True)), True)
     res['interior_luma_stops'] = list(INTERIOR_LUMA_STOPS)
     if is_dict(ga(ctx, '_go_report')):
         ctx._go_report['unified_session_done'] = True

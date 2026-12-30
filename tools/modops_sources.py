@@ -1287,10 +1287,13 @@ def all_direct_mirrors(direct_path=None, global_path=None):
 def _pid(v): return v if is_int(v) and v > 0 else 0
 
 def match_mirror_entry(entry, mirrors, *, shared_modid=False):
-    if not (mid := _pid(gmid(entry))):
-        return None if shared_modid else nx((m for m in mirrors if is_dict(m) and (n := gstr(m, 'name'))
-            and _rfull(_resc(n) + '(?:\\s+v?\\d+(?:\\.\\d+)*\\+?)*', gs_o(entry, 'name').strip(), _RI)))
-    same = [m for m in mirrors if is_dict(m) and _pid(gmid(m)) == mid]
+    if (mid := _pid(gmid(entry))):
+        same = [m for m in mirrors if is_dict(m) and _pid(gmid(m)) == mid]
+    elif shared_modid or not (en := gs_o(entry, 'name').strip()):
+        return None
+    else:
+        same = [m for m in mirrors if is_dict(m) and (n := gstr(m, 'name'))
+            and _rfull(_resc(n) + '(?:\\s+v?\\d+(?:\\.\\d+)*\\+?)*', en, _RI)]
     if not shared_modid and llt(same, 2) and not any(_pid(gfid(m)) or gstr(m, 'archive_pattern') for m in same):
         return nx(iter(same))
     fid = _pid(gfid(entry))
@@ -1313,10 +1316,11 @@ def lint_mirror_pins(global_doc=None, direct_doc=None):
             bad, lbl = ['non_dict_entry'], str(row)[:60]
         else:
             url, sha = gs_o(row, 'url'), gs_o(row, 'sha256').lower()
-            if not (url or sha or gis(row, 'preferred')) and geq(row, 'kind', 'github') and _valid_gh_repo(row.get('repo')):
+            pat_bad = ['invalid_archive_pattern'] if (pat := gstr(row, 'archive_pattern')) and not _rx(pat) else []
+            if not pat_bad and not (url or sha or gis(row, 'preferred')) and geq(row, 'kind', 'github') and _valid_gh_repo(row.get('repo')):
                 unpinned += 1
                 continue
-            bad = [*(['invalid_or_disallowed_url'] if not url or not _auto(url) else ()), *(['invalid_sha256'] if nfm(_SHA, sha) else ())]
+            bad = [*(['invalid_or_disallowed_url'] if not url or not _auto(url) else ()), *(['invalid_sha256'] if nfm(_SHA, sha) else ()), *pat_bad]
             lbl = gnm(row) or str(gmid(row) or gs_o(row, 'repo') or '?')
         if bad: ap_d(errors, 'source name issues', src, lbl, bad)
         else: pinned += 1

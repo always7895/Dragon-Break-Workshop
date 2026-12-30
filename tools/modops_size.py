@@ -1385,17 +1385,17 @@ def _texconv_pins(ctx):
     return frozenset(h for v in raw if (h := _norm_sha64(v)))
 
 def _sync_vram_modlist(ctx, active_mod):
-    if not (ga(ctx, 'profile_dir') and isf((ml := pf(ctx, 'modlist.txt')))): return
+    if not (ga(ctx, 'profile_dir') and ga(ctx, 'mo2') and isf((ml := pf(ctx, 'modlist.txt')))): return
     mdir = _ap(m2(ctx, 'mods'))
     ak = cf(active_mod) if active_mod else ''
     orig = rtext_s(ml).splitlines()
     out = []
     for ln in orig:
         if ln[:1] in '+-' and (nm := ln[1:].strip()).casefold().startswith('dbw_vram_optimized_'):
-            if ak and cf(nm) == ak: out.append('+' + ln[1:])
-            elif isd(mdir / nm): out.append('-' + ln[1:])
+            if ak and cf(nm) == ak: continue
+            if isd(mdir / nm): out.append('-' + ln[1:])
         else: out.append(ln)
-    if active_mod and nany((l[:1] == '+' and scf(l[1:]) == ak for l in out)):
+    if active_mod:
         out.insert(next((i for i, l in enumerate(out) if nsw(l.lstrip(), '#')), len(out)), '+' + active_mod)
     if out != orig: arb_p(ml, enc_u(jn(out) + '\n'))
 
@@ -1406,9 +1406,10 @@ def build_vram_texture_overlay(ctx, *, tier, texconv_exe=None, run=None, active_
     out_abs = _ap(out_root)
     old_entries = gmap(read_json_dict((man_path := pf(ctx, 'modops-vram-overlay-%s.json' % tier_u.lower()))), 'entries')
     winners = resolve_vfs_loose_texture_winners(mdir, list(active_mods_low_to_high) if active_mods_low_to_high is not None else ordered_mods(ctx.profile_dir))
-    pins = (frozenset(h for v in ([pinned_sha256] if is_text(pinned_sha256) else pinned_sha256) if (h := _norm_sha64(v)))
-            if pinned_sha256 else frozenset())
-    ban(pinned_sha256 and not pins, 'TEXCONV_PIN_MISMATCH')
+    raw_p = (() if pinned_sha256 is None else [pinned_sha256] if is_text(pinned_sha256)
+            else pinned_sha256 if isinstance(pinned_sha256, (set, frozenset, list, tuple)) else ())
+    pins = frozenset(h for v in raw_p if (h := _norm_sha64(v)))
+    ban(pinned_sha256 is not None and not pins, 'TEXCONV_PIN_MISMATCH')
     checked_exe = False
     run_fn = run or run_hidden
     new_entries = {}

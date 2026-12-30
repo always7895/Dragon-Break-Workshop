@@ -3676,7 +3676,7 @@ def audit_voice_fuz_headers(mods_dir, mods_low_to_high, bsa_files=()):
 
     def add(c, m, f, r, k='reason'):
         out.append({'code': c, 'mod': m, 'file': f, k: r})
-    loose_win = _win_mod_files(mods_dir, mods_low_to_high, ('sound',), _AUD_EXTS)
+    loose_win = _win_mod_files(mods_dir, mods_low_to_high, ('sound', 'music'), _AUD_EXTS)
     for rel, (mod, fp) in sitems(loose_win):
         try:
             if (sz := fsz(fp)) <= 0:
@@ -3687,7 +3687,8 @@ def audit_voice_fuz_headers(mods_dir, mods_low_to_high, bsa_files=()):
                 if llt(hdr, 12) or hdr[:4] != b'FUZE':
                     add('FUZ_BAD_HEADER', mod, rel, 'INVALID_FUZE_MAGIC')
                 else:
-                    if (lip := u32(hdr, 8)) == 0 and rel.startswith('sound/voice/') and not any_in(_CREATURE_VOICE, rel):
+                    if (lip := u32(hdr, 8)) == 0 and rel.startswith('sound/voice/') and not (
+                            lgt((ps := rel.split('/')), 4) and any_in(_CREATURE_VOICE, ps[3])):
                         add('FUZ_ZERO_LIP', mod, rel, 0, 'lip_size')
                     if 12 + lip >= sz:
                         add('AUDIO_EMPTY_FILE', mod, rel, 'FUZ_NO_AUDIO_PAYLOAD')
@@ -3698,27 +3699,57 @@ def audit_voice_fuz_headers(mods_dir, mods_low_to_high, bsa_files=()):
     return out + [mk('code mod file reason', 'AUDIO_EMPTY_FILE', bmod, rel, 'ZERO_BYTE_BSA_AUDIO')
         for rel, (bmod, blen) in sitems(bsa_win) if blen == 0 and rel not in loose_win]
 
+def _collect_vfs_exts(ctx, ord_mods, bsas, exts):
+    out = set()
+    roots = ([gm(ctx, 'Data')] if ga(ctx, 'game') else []) + [Path(mp(ctx), m) for m in ord_mods] + ([_ow(ctx)] if ga(ctx, 'mo2') else [])
+    for rt in roots:
+        if isd(rt):
+            for dp, _, fns in os.walk(rt):
+                for fn in fns:
+                    if cf_end(fn, exts): out.add(slcf(relp(Path(dp, fn), rt)))
+    for b in bsas:
+        for e in _try((), bsa_inventory, b, err=(*READ_ERRORS, ArchiveUnverified)):
+            if cf_end(e['name'], exts): out.add(slcf(e['name']).lstrip('/'))
+    return out
+
 def run_v1113_static_gates(ctx, eff_order, visible, have_nifs=None, have_dds=None, *, dr_report=None, deleted_refs=None):
     mods_dir = mp(ctx)
     ord_mods = ordered_mods(ctx.profile_dir) if ga(ctx, 'profile_dir') and isf(pf(ctx, 'modlist.txt')) else []
-    bos = _missing_bos_meshes(mods_dir, ord_mods, have_nifs) if have_nifs else []
-    pbr = _audit_pbr_jsons(mods_dir, ord_mods, have_dds) if have_dds else []
+    p_rank = {stcf(n): k for k, n in enumerate(eff_order)}
+    win_b = {ncf(p): (i, p) for i, m in enumerate(ord_mods) for p in _ls(Path(mods_dir, m), '*.bsa')}
+    bsa_rows = []
+    for bn, (i, p) in win_b.items():
+        if not p_rank: bsa_rows.append((0, False, i, bn, p))
+        elif (ms := [s for s in p_rank if _bsa_hit((bs := stemcf(p)), s)]):
+            ow = max(ms, key=len)
+            bsa_rows.append((p_rank[ow], bs != ow, i, bn, p))
+    bsas = [r[-1] for r in sorted(bsa_rows)]
+    if have_nifs is None or have_dds is None:
+        exts = (*(('.nif',) if have_nifs is None else ()), *(('.dds',) if have_dds is None else ()))
+        got = _collect_vfs_exts(ctx, ord_mods, bsas, exts)
+        if have_nifs is None: have_nifs = {r for r in got if r.endswith('.nif')}
+        if have_dds is None: have_dds = {r for r in got if r.endswith('.dds')}
+    bos = _missing_bos_meshes(mods_dir, ord_mods, have_nifs)
+    pbr = _audit_pbr_jsons(mods_dir, ord_mods, have_dds)
     xt, sm, dr = gv(_audit_xtel_and_vhgt(eff_order, visible, deleted_refs=deleted_refs), 'xtel seams deleted_refs')
     al = _audit_qust_alfr(eff_order, visible, deleted_refs=dr, _precomputed_refs=True)
-    p_st = smap(stcf, eff_order)
-    bsas = [p for _, p in sorted({ncf(p): (i, p) for i, m in enumerate(ord_mods) for p in _ls(Path(mods_dir, m), '*.bsa')}.values())
-        if not p_st or any((_bsa_hit(stemcf(p), s) for s in p_st))]
     fuz = audit_voice_fuz_headers(mods_dir, ord_mods, bsas)
     hw_d = {**as_dict(ga(ctx, '_hw_policy')),
         **gmap(as_dict(ga(ctx, 'profile_dir') and read_json_or(pf(ctx, 'modops-hardware-report.json'), {})), 'display')}
-    ui_vp = _try(None, lambda: __import__('modops_uiqa').lint_ui_viewport_bounds(mods_dir, ord_mods,
-        gi0(hw_d, 'width') or 1920, gi0(hw_d, 'height') or 1080), err=Exception)
-    mpins = _try(None, lambda: __import__('modops_sources').lint_mirror_pins(), err=Exception)
+    try:
+        ui_vp = __import__('modops_uiqa').lint_ui_viewport_bounds(
+            mods_dir, ord_mods, gi0(hw_d, 'width') or 1920, gi0(hw_d, 'height') or 1080)
+    except Exception as exc:
+        ui_vp = {'ok': False, 'violations': [{'code': 'UI_VIEWPORT_ERROR', 'reason': _err(exc)}]}
+    try:
+        mpins = __import__('modops_sources').lint_mirror_pins()
+    except Exception as exc:
+        mpins = {'ok': False, 'errors': [{'code': 'MIRROR_PINS_ERROR', 'reason': _err(exc)}]}
     findings = [*bos, *pbr, *xt, *sm, *fuz, *al, *gseq(as_dict(ui_vp), 'violations'), *gseq(as_dict(mpins), 'errors')]
     return mk('schema ok udr seq bos_missing pbr_issues xtel_issues land_seams fuz_issues quest_alias_issues ui_viewport mirror_pins findings',
         'modops.v1113-static-gates.v1', not findings,
         build_udr_undelete_patch(ctx, dr_report, eff_order, visible) if dr_report is not None else None,
-        build_seq_overrides(ctx, eff_order, visible, have_assets=(set(have_nifs or ()) | set(have_dds or ())) or None),
+        build_seq_overrides(ctx, eff_order, visible),
         bos, pbr, xt, sm, fuz, al, ui_vp, mpins, findings)
 
 def watched(ctx, entries):

@@ -144,6 +144,14 @@ class TrackBCoordTests(FakeMO2, unittest.TestCase):
         ae("G", src.match_mirror_entry({"modid": 100, "file_name": "Display Name", "archive": "Gamma-2.zip"}, mirrors, shared_modid=True)["name"])
         ae(None, src.match_mirror_entry({"modid": 100, "file_name": "Patch_Alpha-1.zip"}, mirrors, shared_modid=True))
         ae("Solo", src.match_mirror_entry({"modid": 200}, mirrors, shared_modid=False)["name"])
+        nm_m = jl('[{"name":"SKSE64","archive_pattern":"skse64_2_02_06\\\\.7z","url":"u1"},{"name":"SKSE64","archive_pattern":"skse64_2_02_07\\\\.7z","url":"u2"},'
+                  '{"modid":17230,"fileid":510000,"name":"SSE Engine Fixes","url":"u3"}]')
+        ae((None, "u2", None), (
+            src.match_mirror_entry({"name": "SKSE64 2.2.8", "archive": "skse64_2_02_08.7z"}, nm_m),
+            src.match_mirror_entry({"name": "SKSE64 2.2.7", "archive": "skse64_2_02_07.7z"}, nm_m)["url"],
+            src.match_mirror_entry({"name": "SSE Engine Fixes", "archive": "part2.zip"}, nm_m)))
+        b_rx = src.lint_mirror_pins({"curated_entries": [{"name": "R", "url": "https://github.com/o/r/releases/download/v1/a.zip", "sha256": "a" * 64, "archive_pattern": "[bad"}]}, {"mirrors": []})
+        at(not b_rx["ok"] and any("invalid_archive_pattern" in e["issues"] for e in b_rx["errors"]))
         at(src.lint_mirror_pins()["ok"])
         ok_h = "a" * 64
         b_host = src.lint_mirror_pins({"curated_entries": [{"name": "H", "preferred": True, "url": "https://evil.example/a.zip", "sha256": ok_h}]}, {"mirrors": []})
@@ -163,7 +171,7 @@ class TrackBCoordTests(FakeMO2, unittest.TestCase):
            and 59247 not in rules["combat-moveset"]["modids"] and 55464 not in rules["lighting"]["modids"])
         slots = rjson(ROOT / "config/renewal-slots.json")
         at({108069, 143617, 178468, 92919, 103083} <= set(slots["engine_fixes_toml_blocklist"]))
-        live_bad = (52768, 110071, 17975, 101747, 69659, 66117, 69941, 74184, 129618, 10176, 54177, 108460, 48033, 17403)
+        live_bad = (52768, 110071, 17975, 101747, 69659, 66117, 69941, 74184, 129618, 10176, 54177, 108460, 48033, 17403, 787, 133758)
         at({str(i) for i in live_bad} <= set(slots["blocked_modids"]))
         for bid in live_bad:
             ae("BLOCKED_MOD", src.screen_candidate_quality({"name": f"Bad {bid}", "modid": bid}, []))
@@ -216,6 +224,7 @@ class TrackBCoordTests(FakeMO2, unittest.TestCase):
         put(self.mp("M1/sound/voice/m1.esp/male/zero_lip.fuz"), b"FUZE" + struct.pack("<II", 1, 0) + b"audio")
         put(self.mp("M1/sound/voice/m1.esp/male/good.fuz"), b"FUZE" + struct.pack("<II", 1, 4) + b"LIPSaudio")
         put(self.mp("M1/sound/voice/m1.esp/dragon/roar.fuz"), b"FUZE" + struct.pack("<II", 1, 0) + b"audio")
+        put(self.mp("M1/sound/voice/dragonborn.esm/maleeventoned/human_zero.fuz"), b"FUZE" + struct.pack("<II", 1, 0) + b"audio")
         put(self.mp("M1/sound/fx/empty.wav"), b"")
         del_r = _rec(b"REFR", 0x20, 0x00000801, _sub(b"NAME", struct.pack("<I", 0x10)))
         door_r = _rec(b"REFR", 0, 0x00000802, _sub(b"XTEL", struct.pack("<I3f", 0x00000801, 0.0, 0.0, -25000.0)))
@@ -231,9 +240,13 @@ class TrackBCoordTests(FakeMO2, unittest.TestCase):
         ae((1, {"PBR_INVALID_JSON", "PBR_MISSING_DDS"}, {"XTEL_DELETED_TARGET", "XTEL_INVALID_DEST"}, 1, 1),
            (len(gate["bos_missing"]), {r["code"] for r in gate["pbr_issues"]}, {r["code"] for r in gate["xtel_issues"]},
             len(gate["land_seams"]), len(gate["quest_alias_issues"])))
-        ae((3, {("sound/voice/m1.esp/male/bad_magic.fuz", "FUZ_BAD_HEADER"),
-                ("sound/voice/m1.esp/male/zero_lip.fuz", "FUZ_ZERO_LIP"), ("sound/fx/empty.wav", "AUDIO_EMPTY_FILE")}),
+        ae((4, {("sound/voice/m1.esp/male/bad_magic.fuz", "FUZ_BAD_HEADER"),
+                ("sound/voice/m1.esp/male/zero_lip.fuz", "FUZ_ZERO_LIP"),
+                ("sound/voice/dragonborn.esm/maleeventoned/human_zero.fuz", "FUZ_ZERO_LIP"),
+                ("sound/fx/empty.wav", "AUDIO_EMPTY_FILE")}),
            (len(gate["fuz_issues"]), {(r["file"], r["code"]) for r in gate["fuz_issues"]}))
+        gate_empty = vfs.run_v1113_static_gates(self.ctx, [], {}, set(), set())
+        at(not gate_empty["ok"] and bool(gate_empty["bos_missing"]) and bool(gate_empty["pbr_issues"]))
         ain("M1.seq", gate["seq"]["seq_files"])
         rep_pbr = vfs.repair_pbr_jsons(gate["pbr_issues"], ctx=self.ctx)
         ae(2, len(rep_pbr["hidden"]))
@@ -254,10 +267,15 @@ class TrackBCoordTests(FakeMO2, unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0)
         with self.assertRaisesRegex(ValueError, "TEXCONV_PIN_MISMATCH"):
             size.maybe_build_vram_overlay(self.ctx, {"vram_gb": 8, "texture_tier": "2K"}, run=fake_tc)
+        for bad_p in (frozenset(), "", []):
+            with self.assertRaisesRegex(ValueError, "TEXCONV_PIN_MISMATCH"):
+                size.build_vram_texture_overlay(self.ctx, tier="2K", texconv_exe=tc, run=fake_tc, pinned_sha256=bad_p)
+        put(self.pf("modlist.txt"), "# header\n+BigTex\n-DBW_VRAM_Optimized_2K\n+DBW_VRAM_Optimized_2K\n")
         res = size.maybe_build_vram_overlay(self.ctx, {"vram_gb": 8, "texture_tier": "2K"}, run=fake_tc, texconv_exe=tc)
         ml_lines = rtxt(self.pf("modlist.txt")).splitlines()
-        ae(("BUILT", 1, True), (res["status"], len(res["converted"]), self.mp("DBW_VRAM_Optimized_2K/textures/a.dds").is_file()))
-        at("+DBW_VRAM_Optimized_2K" in ml_lines and ml_lines.index("+DBW_VRAM_Optimized_2K") < ml_lines.index("+BigTex"))
+        ae(("BUILT", 1, True, 1), (res["status"], len(res["converted"]), self.mp("DBW_VRAM_Optimized_2K/textures/a.dds").is_file(),
+            ml_lines.count("+DBW_VRAM_Optimized_2K")))
+        at(ml_lines.index("+DBW_VRAM_Optimized_2K") < ml_lines.index("+BigTex"))
         size.maybe_build_vram_overlay(self.ctx, {"vram_gb": 24, "texture_tier": "4K"})
         ain("-DBW_VRAM_Optimized_2K", rtxt(self.pf("modlist.txt")).splitlines())
         # G14b + Q07 PrismaUI (public verify_final_winners + inline <script> + PUA/emoji + locale skip)
@@ -301,6 +319,13 @@ class TrackBCoordTests(FakeMO2, unittest.TestCase):
         })
         ae(("FAIL", "SINGLE_PID_VIOLATION", False, {4242, 9999}),
            (drift["status"], drift["reason"], drift["single_launch"]["single_launch_verified"], set(c_pid)))
+        # Boolean PID rejected without close(True), and *_stage kwargs + split interior_frames merge across stages
+        c_bool = []
+        b_res = wq.run_go_game_unified(self.ctx, boot=lambda: {"status": "PASS", "pid": 4242},
+            world_stage=lambda p: {"status": "PASS", "pid": p, "interior_frames": {"RiverwoodSleepingGiantInn": {"image": {"grid": [80.0] * 144}}}},
+            tour_stage=lambda p: {"status": "PASS", "pid": True, "interior_frames": {"BleakFallsBarrow01": {"image": {"grid": [70.0] * 144}}}},
+            close=lambda p: c_bool.append(p) or {"status": "PASS"})
+        ae(("FAIL", "SINGLE_PID_VIOLATION", [4242], "PASS"), (b_res["status"], b_res["reason"], c_bool, b_res["interior_luma"]["status"]))
         # Crushed interior luma inside world_stage rolls up to top-level FAIL + triggers close
         c_lum = []
         bad_l = wq.run_go_game_unified(self.ctx, SimpleNamespace(), [], callbacks={
@@ -337,6 +362,9 @@ class TrackBCoordTests(FakeMO2, unittest.TestCase):
             ae(True, ctl.request(cmd, timeout=2.0)["ok"])
         with self.assertRaises(wq.NativeQAError):
             ctl.request(None, timeout=0.5)
+        for bad_id in (".", ".foo", "req1.", "a..b"):
+            with self.assertRaises(wq.NativeQAError):
+                ctl.reply_for(bad_id)
         dr = wq.dispatch_auto_repairs(self.ctx, {"status": "PASS", "frame_lumas": [20.0, 220.0, 20.0, 220.0, 20.0, 220.0]}, apply=False)
         ain("render_flicker", {f["failure_class"] for f in dr["diagnosis"]["findings"]})
 
@@ -384,11 +412,14 @@ class TrackBCoordTests(FakeMO2, unittest.TestCase):
         tdr_hit = lg.probe_display_tdr_events(1700000000.0, runner=_tdr)
         tdr_old = lg.probe_display_tdr_events(1900000000.0, runner=_tdr)
         tdr_err = lg.probe_display_tdr_events(1700000000.0, runner=lambda _c: SimpleNamespace(returncode=1, stdout=""))
-        ae(("FAIL", "DXGI_TDR_4101", "PASS", "N/A", True),
-           (tdr_hit["status"], tdr_hit["reason"], tdr_old["status"], tdr_err["status"], "/f:xml" in seen_cmds[0]))
+        tdr_bytes = lg.probe_display_tdr_events(1700000000.0, runner=lambda _c: SimpleNamespace(returncode=0, stdout=xml_ev.encode()))
+        tdr_dict = lg.probe_display_tdr_events(1700000000.0, runner=lambda _c: {"returncode": 1, "stdout": ""})
+        ae(("FAIL", "DXGI_TDR_4101", "PASS", "N/A", "FAIL", "N/A", True),
+           (tdr_hit["status"], tdr_hit["reason"], tdr_old["status"], tdr_err["status"], tdr_bytes["status"], tdr_dict["status"], "/f:xml" in seen_cmds[0]))
         hdr = "[2026-12-30 01:00:00] [info] Creating replacement animations for Skyrim.esm\n"
         oar_ok, oar_warn, oar_blk, oar_35k = hdr + "Loaded 12000 animations\n", hdr + "Loaded 50000 animations\n", hdr + "Total loaded animations: 61000\n", hdr + "Loaded 35000 animations\n"
-        ae("PASS", lg.gate_oar(oar_ok, engine_fixes={"bAnimationLoadSignedCrash": True})["status"])
+        ae(("PASS", "PASS"), (lg.gate_oar(oar_ok, engine_fixes={"bAnimationLoadSignedCrash": True})["status"],
+            lg.gate_oar(oar_35k, engine_fixes={"Patches": {"AnimationLoadSignedCrash": True}})["status"]))
         ae(("WARN", False), (lg.gate_oar(oar_warn, engine_fixes={"bAnimationLoadSignedCrash": True})["status"],
             lg.gate_oar(oar_warn, engine_fixes={"bAnimationLoadSignedCrash": True})["blocking"]))
         for txt, ef in ((oar_warn, None), (oar_warn, {"bAnimationLoadSignedCrash": False}), (oar_35k, None), (oar_35k, {"bAnimationLoadSignedCrash": False})):
@@ -410,12 +441,14 @@ class TrackBCoordTests(FakeMO2, unittest.TestCase):
         ae(("UNVERIFIED", True, "FAIL", "FAIL", "FAIL"),
            (merged["status"], {"SKSE_DLL_LOAD_SKIP", "SRD_OR_FUZRODOH_ERROR", "DXGI_TDR_4101"} <= set(merged["blockers"]),
             e4["skse_load_failures"]["status"], e4["audio_seq"]["status"], e4["tdr"]["status"]))
+        os.utime(self.ini / "SKSE/SoundRecordDistributor.log", (1600000000.0, 1600000000.0))
+        ae("PASS", lg.gate_audio_seq(self.ctx, launched_at=1700000000.0)["status"])
 
     def test_q05_ui_viewport_and_q10_dxgi_nonlocal_bottleneck(self):
         put(self.mp("HudBase/SKSE/Plugins/TrueHUD.ini"), "[Bar]\n; fPosX = -50\nfPosX = 4200\nfPosY = 120\n")
         put(self.mp("HudBase/PrismaUI/views/p.css"), "/* left: -999px; */ .box { left: 120vw; right: 1400px; top: 50px; }\n")
         bad_vp = uiqa.lint_ui_viewport_bounds(self.mo2 / "mods", ["HudBase"], 1920, 1080)
-        ae((False, 2), (bad_vp["ok"], len(bad_vp["violations"])))
+        ae((False, 2, False), (bad_vp["ok"], len(bad_vp["violations"]), uiqa.lint_ui_viewport_bounds(self.mo2 / "mods")["ok"]))
         put(self.mp("HudPatch/SKSE/Plugins/TrueHUD.ini"), "[Bar]\nfPosX = 100\nfPosY = 120\n")
         put(self.mp("HudPatch/PrismaUI/views/p.css"), ".box { left: 10vw; right: 1400px; top: 50px; }\n")
         at(uiqa.lint_ui_viewport_bounds(self.mo2 / "mods", ["HudBase", "HudPatch"], 1920, 1080)["ok"])

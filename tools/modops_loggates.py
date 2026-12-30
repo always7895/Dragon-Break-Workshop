@@ -52,9 +52,11 @@ def gate_oar(text, *, engine_fixes=None):
     blocks = sum(1 for l in lines if _OAR_BLOCK.search(l))
     anim_n = max((int(m[1] or m[2] or m[3]) for m in _LGX[0].finditer(text)), default=0)
     bad = bool(errors) or blocks < 1
+    ef_ok = is_dict(engine_fixes) and any(cf(str(d.get(k, '')).strip()) == 'true'
+        for d in (engine_fixes, gmap(engine_fixes, 'Patches')) if is_dict(d)
+        for k in ('AnimationLoadSignedCrash', 'bAnimationLoadSignedCrash'))
     st, rsn, blk = (('FAIL', 'OAR_ANIM_LIMIT_NEAR_65K', True) if anim_n >= 60000
-        else ('FAIL', 'OAR_SIGNED_CRASH_UNPROTECTED', True) if anim_n >= 32768 and not (
-            is_dict(engine_fixes) and cf(str(engine_fixes.get('bAnimationLoadSignedCrash', '')).strip()) == 'true')
+        else ('FAIL', 'OAR_SIGNED_CRASH_UNPROTECTED', True) if anim_n >= 32768 and not ef_ok
         else ('UNVERIFIED', 'OAR_LOG_GATE', True) if bad
         else ('WARN', 'OAR_ANIM_LIMIT_WARN', False) if anim_n >= 48000
         else ('PASS', 'OAR_LOG_CLEAN', False))
@@ -338,27 +340,32 @@ def gate_skse_load_failures(text):
         dlls=uniq([m[1] for l in raw if (m := _LGX[5].search(l))])) if raw else _g('PASS', 'SKSE_DLLS_LOADED', dlls=[])
 
 def probe_display_tdr_events(since_ts, *, runner=None):
-    if runner is None and not is_nt(): return _g('N/A', 'NON_WINDOWS_TDR_SKIP', blk=False, events=[])
+    if runner is None and (not is_nt() or 'PYTEST_CURRENT_TEST' in _env):
+        return _g('N/A', 'NON_WINDOWS_TDR_SKIP', blk=False, events=[])
     q = "*[System[Provider[@Name='Display'] and EventID=4101]]"
     cmd = ['wevtutil', 'qe', 'System', '/q:' + q, '/f:xml', '/rd:true', '/c:10']
-    if (sv := _try(lambda: float(since_ts), 0.0, _E_TV)) <= 0 or not math.isfinite(sv) or (raw := _try(
-            lambda: runner(cmd) if runner else jn(__import__('modops_autogen')._wevt_xml(q, 10)), None, Exception)) is None or (
-            ntext(raw) and ga(raw, 'returncode')):
+    if (sv := _try(lambda: float(since_ts), 0.0, _E_TV)) <= 0 or not math.isfinite(sv) or (runner is None and sv < 1577836800):
         return _g('N/A', 'TDR_PROBE_UNAVAILABLE', blk=False, events=[])
-    txt = raw if is_text(raw) else ga(raw, 'stdout') or ''
+    raw = _try(lambda: runner(cmd) if runner else jn(__import__('modops_autogen')._wevt_xml(q, 10)), None, Exception)
+    rc = raw.get('returncode', 0) if is_dict(raw) else (0 if is_text(raw) or is_by(raw) else (ga(raw, 'returncode') or 0))
+    if raw is None or rc:
+        return _g('N/A', 'TDR_PROBE_UNAVAILABLE', blk=False, events=[])
+    val = raw.get('stdout', '') if is_dict(raw) else raw if is_text(raw) or is_by(raw) else ga(raw, 'stdout') or ''
+    txt = dec_sr(val) if is_by(val) else val if is_text(val) else ''
     blks, irx, trx = (_LGX[7].findall(txt) or [txt], _LGX[8], _LGX[9]) if _LGX[12].search(txt) else (_LGX[13].split(txt), _LGX[10], _LGX[6])
     ev = [m[1] for b in blks if irx.search(b) for m in trx.finditer(b) if (ts := _try(lambda s=m[1]: _dt_cls.fromisoformat(
         _LGX[11].sub(r'\1', s).upper().replace('Z', '+00:00')).timestamp(), None, ValueError)) is not None and ts >= sv]
     return _g('FAIL', 'DXGI_TDR_4101', ev[:MAX_LISTED], events=ev) if ev else _g('PASS', 'NO_DISPLAY_TDR', events=[])
 
-def gate_audio_seq(ctx, log_text='', *, required_stems=(), have_seq=None, srd_log=None, fuz_log=None):
-    sh = cfs(have_seq) if have_seq is not None else {ncf(p) for d in ([gm(ctx, 'Data/Seq')] if ga(ctx, 'game') else []) + ([*(mp(ctx, m,
-            'Seq') for m in (enabled_mods(ctx.profile_dir) if ga(ctx, 'profile_dir') else ())), m2(ctx,
-            'overwrite/Seq')] if ga(ctx, 'mo2') else []) if isd(d) for p in pglob(d, '*.seq')}
-    miss = [f'{s}.seq' for s in required_stems if cf(f'{s}.seq') not in sh]
+def gate_audio_seq(ctx, log_text='', *, required_stems=(), have_seq=None, srd_log=None, fuz_log=None, launched_at=None):
+    sh = ({ncf(Path(str(x))) for x in have_seq} if have_seq is not None else {ncf(p) for d in ([gm(ctx, 'Data/Seq')] if ga(ctx, 'game') else [])
+        + ([*(mp(ctx, m, 'Seq') for m in (enabled_mods(ctx.profile_dir) if ga(ctx, 'profile_dir') else ())), m2(ctx,
+        'overwrite/Seq')] if ga(ctx, 'mo2') else []) if isd(d) for p in pglob(d, '*.seq')}) if required_stems else frozenset()
+    miss = [f'{st}.seq' for s in required_stems if cf(f'{(st := Path(str(s)).stem)}.seq') not in sh]
     xa = ['XAUDIO2_ERROR'] if any('xaudio2' in (cl := cf(ln)) and _LGX[2].search(cl) and nrx(_LGX[3], cl) for ln in (log_text or '').splitlines()) else []
-    aux_t = jn(val if val is not None else jn(_try(lambda p=p: dec_sr(rbytes(p)), '', OSError)
-        for n in names if ga(ctx, 'ini') and isf((p := ini_p(ctx, 'SKSE', n))))
+    def _rd(p): return (read_run_log(p, launched_at)[0] or '') if launched_at is not None else _try(lambda: dec_sr(rbytes(p)), '', OSError)
+    scan_disk = launched_at is not None or not required_stems
+    aux_t = jn(val if val is not None else (jn(_rd(p) for n in names if ga(ctx, 'ini') and isf((p := ini_p(ctx, 'SKSE', n)))) if scan_disk else '')
         for val, names in ((srd_log, ('SoundRecordDistributor.log',)), (fuz_log, ("Fuz Ro D'oh.log", 'FuzRoDoh.log'))))
     return _g_ev(miss + xa + [ln.strip()[:240] for ln in aux_t.splitlines() if _LGX[2].search(ln) and nrx(_LGX[3], ln)],
             'SEQ_MISSING' if miss else 'XAUDIO2_ERROR' if xa else 'SRD_OR_FUZRODOH_ERROR', 'AUDIO_SEQ_CLEAN')
@@ -391,17 +398,20 @@ def evaluate_e4(ctx, launched_at, *, allow=None, tdr_runner=None):
     if isf((hdt_p := ini_skse / 'hdtSMP64.log')):
         ap(specs, 'hdt_smp', hdt_p, 'HDT', gate_hdt_smp)
     ap(specs, 'skse_load_failures', ini_skse / 'skse64.log', 'SKSE_LOAD', gate_skse_load_failures)
+    run_logs = []
     for name, path, prefix, fn in specs:
         try:
             text, prob = read_run_log(path, launched_at)
+            if text is not None and name in ('papyrus', 'skse_cosave'): run_logs.append(text)
             row = fn(text) if text is not None else _e4_unverified('{}_{}'.format(prefix, prob))
         except Exception as exc:
             row = _e4_unverified(f'{prefix}_ERROR', error=_err(exc))
         out[name] = {**({'runtime_evidence': 'UNVERIFIED'} if name == 'grass_cache' else {}), **row, 'path': str(path)}
-    out['audio_seq'] = {**_try(lambda: gate_audio_seq(ctx), _e4_unverified('AUDIO_SEQ_ERROR'), Exception), 'path': str(ini_skse)}
-    out['tdr'] = {**(probe_display_tdr_events(launched_at, runner=tdr_runner) if tdr_runner is not None
-        or _try(lambda: float(launched_at) > 0, False, _E_TV)
-        else _g('N/A', 'TDR_PROBE_SKIPPED', blk=False, events=[])), 'path': 'eventlog://System/Display:4101'}
+    out['audio_seq'] = {**_try(lambda: gate_audio_seq(ctx, log_text=jn(run_logs), launched_at=launched_at),
+        _e4_unverified('AUDIO_SEQ_ERROR'), Exception), 'path': str(ini_skse)}
+    out['tdr'] = {**_try(lambda: probe_display_tdr_events(launched_at, runner=tdr_runner) if tdr_runner is not None
+        or _try(lambda: float(launched_at) > 0, False, _E_TV) else _g('N/A', 'TDR_PROBE_SKIPPED', blk=False, events=[]),
+        _e4_unverified('TDR_ERROR'), Exception), 'path': 'eventlog://System/Display:4101'}
     return {**out, 'skse_inactive': _try(lambda: gate_skse_inactive(ini_skse, launched_at), _e4_unverified('SKSE_INACTIVE_ERROR'), Exception)}
 
 def merge_e4(gates, e4):

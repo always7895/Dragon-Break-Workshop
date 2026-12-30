@@ -4555,7 +4555,9 @@
     "54177": "Rags to Ravens - deleted NAVM / persistent UDR offender",
     "108460": "Action Ragdolls - raw XPMSSE skeleton.nif overwrite (breaks XPMSSE E5 gate)",
     "48033": "Digitigrade Beast Races with XP32 Physics support - raw XPMSSE skeleton.nif overwrite",
-    "17403": "Lower 1st Person Weapons - raw XPMSSE skeleton.nif overwrite"
+    "17403": "Lower 1st Person Weapons - raw XPMSSE skeleton.nif overwrite",
+    "787": "More Useful Ingots - malformed HEDR 2.00",
+    "133758": "DX - Enhanced urn - clamped duplicate FormID"
   },
   "blocked_names": {
     "Map Marker Framework": "2.2.2 hook CTD",

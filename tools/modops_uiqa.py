@@ -154,8 +154,10 @@ def tm_diff_widget_clip(hud_on, hud_off):
     rsn = None
     if on and (w, h) == (w2, h2):
         top, bot = _bar_bands(on, w, h)
-        if (mh := (h - bot - top)) >= 24:
-            tot = sum(map(sum, (mask := [[abs(a - b) >= 12 for a, b in zip(on[y], off[y])] for y in range(top, h - bot)])))
+        mb = max(16, h // 30)
+        et, eb = (top if top >= mb else 0), (bot if bot >= mb else 0)
+        if (mh := (h - eb - et)) >= 24:
+            tot = sum(map(sum, (mask := [[abs(a - b) >= 12 for a, b in zip(on[y], off[y])] for y in range(et, h - eb)])))
 
             def _hit(g, idx, st):
                 run = 0
@@ -163,11 +165,10 @@ def tm_diff_widget_clip(hud_on, hud_off):
                     if (run := (run + 1 if sub2(g, idx, j) and sum((sub2(g, idx + d * st, j) for d in range(min(8, len(g))))) >= 6 else 0)) >= 8:
                         return True
                 return False
-            mb = max(16, h // 30)
             tm = list(zip(*mask))
-            if any((c and _hit(mask, ix, s) for c, ix, s in ((top >= mb, 0, 1), (bot >= mb, mh - 1, -1)))):
+            if any((c and _hit(mask, ix, s) for c, ix, s in ((et > 0, 0, 1), (eb > 0, mh - 1, -1)))):
                 rsn = 'WIDGET_CLIPPED_BY_LETTERBOX'
-            elif any((c and _hit(g, ix, s) for c, g, ix, s in ((top < mb, mask, 0, 1), (bot < mb, mask, mh - 1, -1), (1, tm, 0, 1), (1, tm, w - 1, -1)))):
+            elif any((c and _hit(g, ix, s) for c, g, ix, s in ((et == 0, mask, 0, 1), (eb == 0, mask, mh - 1, -1), (1, tm, 0, 1), (1, tm, w - 1, -1)))):
                 rsn = 'WIDGET_CLIPPED_AT_EDGE'
     return mk('clipped reason bar_top bar_bot hud_pixels', bool(rsn), rsn, top, bot, tot)
 
@@ -379,6 +380,8 @@ def lint_ui_viewport_bounds(mods_dir, ordered_mods=None, width=None, height=None
             __import__('modops_conflicts').ordered_mods(pd) if pd and isf(Path(pd, 'modlist.txt')) else (),
             width or gnum(disp, 'width') or 1920, height or gnum(disp, 'height') or 1080,
             overwrite_dir=overwrite_dir or (mo2 and Path(mo2, 'overwrite')))
+    if ordered_mods is None and mods_dir and isinstance(mods_dir, (str, Path)) and isd(mods_dir):
+        ordered_mods = [p.name for p in sorted(Path(mods_dir).iterdir()) if isd(p)]
     ow = overwrite_dir or (Path(mods_dir).parent / 'overwrite' if mods_dir and cfeq(Path(mods_dir).name, 'mods') else None)
     w, h, viol = float(width or 1920), float(height or 1080), []
     roots = [*((m, Path(mods_dir, m)) for m in (ordered_mods or ()) if mods_dir), *(('(overwrite)', Path(ow)) for _ in (1,) if ow and isd(ow))]
