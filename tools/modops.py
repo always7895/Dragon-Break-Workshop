@@ -8012,9 +8012,9 @@ def go_texture_tier(ctx, entries):
                 list(unavailable), ukinds, stale, optional)
         if not _dry(ctx) and is_int((vb := _X409(hardware))) and (vb > 0):
             import modops_hardware as _hw
-            if 0 < gor((pol := (pfn(ctx) if callable((pfn := _X415(_hw))) else _hw.hardware_policy({'gpu': {'description': gs_o(hardware,
-                'gpu_name'), 'vram_bytes': vb}, 'display': {'width': gor(hardware, 'display_width', 0), 'height': gor(hardware, 'display_height', 0),
-                    'refresh_hz': gor(hardware, 'refresh_hz', 0)}}))), 'vram_gb', 99) <= 12:
+            hw_d = {'gpu': {'description': gs_o(hardware, 'gpu_name'), 'vram_bytes': vb}, 'display': {'width': gor(hardware, 'display_width', 0),
+                'height': gor(hardware, 'display_height', 0), 'refresh_hz': gor(hardware, 'refresh_hz', 0)}}
+            if 0 < gor((pol := (pfn(ctx, hardware=hw_d) if callable((pfn := _X415(_hw))) else _hw.hardware_policy(hw_d))), 'vram_gb', 99) <= 12:
                 if callable((ov_fn := ga(modops_size, 'maybe_build_vram_overlay'))):
                     ov_r = ov_fn(ctx, pol)
                     if _rep(ctx) is not None:

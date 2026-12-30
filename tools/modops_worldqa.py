@@ -5971,8 +5971,10 @@ def run_go_game_unified(ctx, args=None, entries=None, *, callbacks=None, boot=No
             bool(sl.get('single_launch_verified')) and not multi and res.get('reason') != 'SINGLE_PID_VIOLATION', True)
     else:
         pick = lambda k, d=None: opt[k] if opt[k] is not None else (cb[k] if k in cb else d)
-        raw = world_qa(ctx, review=bool(pick('world', False)), save_check=bool(gaf(args, 'save_check') or gaf(args, '_smoke')), visual_checks=True,
-            unified=True, tour=bool(pick('tour', True)), auto_repair=True, new_game=pick('new_game'), **({'c1': True} if pick('c1') else {}))
+        raw = world_qa(ctx, review=bool(cb['review']) if 'review' in cb else bool(pick('world', False)),
+            save_check=bool(cb['save_check']) if 'save_check' in cb else bool(gaf(args, 'save_check') or gaf(args, '_smoke')),
+            visual_checks=bool(cb.get('visual_checks', True)), unified=True, tour=bool(pick('tour', True)),
+            auto_repair=bool(cb.get('auto_repair', True)), new_game=pick('new_game'), **({'c1': True} if pick('c1') else {}))
         res = dict(raw) if is_dict(raw) else st_r('UNVERIFIED', 'WORLD_QA_NON_DICT_RESULT')
         _apply_il(res, res.get('interior_frames'))
         bgt = ga(ctx, '_go_launch_budget')

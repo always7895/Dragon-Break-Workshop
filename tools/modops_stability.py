@@ -755,7 +755,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     width, height = gg(hardware, 'width height')
     hw_rep = {'gpu': {'description': gpu, 'vendor': vendor, 'vram_bytes': vram_b, **pick_in(hardware, _QT5104)},
         'display': {**hdr_disp, 'width': width or 0, 'height': height or 0, 'refresh_hz': refresh or 0, 'vrr': vrr_value}}
-    vgb = (pol := (pfn(ctx) if callable((pfn := _X415(_hw))) and (not explicit_hw) else _hw.hardware_policy(hw_rep)))['vram_gb']
+    vgb = (pol := (pfn(ctx, hardware=hw_rep) if callable((pfn := _X415(_hw))) and (not explicit_hw) else _hw.hardware_policy(hw_rep)))['vram_gb']
     nvidia = veq(pol, 'vendor', 'nvidia')
     up_m = hardware.get('upscale_method')
     nvidia_dlssg = (nvidia_rtx := (nvidia and (up_m == 3 if up_m is not None else veq(pol, 'upscale_method', 3) if 'upscale_method' in pol else rx_b(_RTX_RE,
