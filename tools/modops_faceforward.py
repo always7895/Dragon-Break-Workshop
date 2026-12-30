@@ -28,7 +28,7 @@ def _raw_npcs(path, keys):
     return found
 def _strings(model, win):
     return (None if not (_tes4(path := vp(model.plugins, win))["flags"] & 0x80)
-            else cp.StringTables(root / path.name).resolve if (root := nx((d for d in (*model.roots,
+            else cp.StringTables(root / path.name).resolve if (root := nx((d for d in (*(ga(model, 'roots') or ()),
             path.parent) if cp.string_files(d / path.name)))) else False)
 def _raw_by_plugin(model, pairs):
     wanted = {}
@@ -136,12 +136,12 @@ def build_partitioned(model, flagged, *, max_masters=None, single_plugin=False):
         cm, _ = compact_masters(used_s, order_r)
         return all((cm[:_X567(p)] == p[7] and (not (_X568(p[8]) and lgt(cm, _X567(p)))) for p in items if p[8]))
     buckets = []
-    for pl in plans:
+    for pl in sk(plans, lambda p: bool(p[8])):
         if (hit := nx((b for b in buckets if lle((u := (b[0] | pl[9])), limit) and (not (pl[8] or any((p[8] for p in b[1]))) or _op_ok(u, [*b[1], pl]))))):
             vupd(hit, 0, pl[9])
             vapp(hit, 1, pl)
         elif single_plugin and buckets:
-            ap(skipped, pl[0], 'MORE_THAN_%s_MASTERS' % _con_MAX_MASTERS)
+            ap(skipped, pl[0], 'MORE_THAN_%s_MASTERS' % limit if lgt(sub2(buckets, 0, 0) | pl[9], limit) else (pl[8] or 'MORE_THAN_%s_MASTERS' % limit))
         else:
             ap(buckets, set(pl[9]), [pl])
     parts = []
@@ -189,11 +189,14 @@ def validate(path, model, kept, flagged_rows):
         for tag, payload in row["face"]:
             if tag == b"PNAM" and not model.tables.exists(dec_u(payload)): _a0("DANGLING_PNAM " + _fmt(key))
         (_, orig, o_names), (_, donor, d_names), (_, mine, m_names) = sub2(winners, win, key), sub2(donors, source, key), built[key]
-        if sk(_decode(model, d_names, _split_face(donor, True)), ig(0)) != sk(_decode(model, m_names, _split_face(mine, True)), ig(0)):
-            _a0("FACE_CHANGED " + _fmt(key))
-        try: same = _decode(model, o_names, _split_face(orig, False), strings[win]) == _decode(model, m_names, _split_face(mine, False))
-        except _con_Skip:
-            same = _split_face(orig, False) == _split_face(mine, False) and cfl(m_names[:len(o_names)]) == cfl(o_names)
+        try: f_ok = sk(_decode(model, d_names, _split_face(donor, True)), ig(0)) == sk(_decode(model, m_names, _split_face(mine, True)), ig(0))
+        except _con_Skip: f_ok = False
+        if not f_ok: _a0("FACE_CHANGED " + _fmt(key))
+        if strings[win] is False: same = False
+        else:
+            try: same = _decode(model, o_names, _split_face(orig, False), strings[win]) == _decode(model, m_names, _split_face(mine, False))
+            except _con_Skip as exc:
+                same = (not strings[win]) and _split_face(orig, False) == _split_face(mine, False) and cfl(m_names[:len(o_names)]) == cfl(o_names) and not (_X568(exc.reason) and len(m_names) - 1 > len(o_names))
         if not same: _a0("NON_FACE_CHANGED " + _fmt(key))
     return problems
 def fingerprint(ctx_like, mo2, profile_dir):
@@ -264,11 +267,6 @@ def run(ctx_like, mo2, state_path, *, enabled=True, max_masters=None, partition=
             for tp_, pn, _ in temps:
                 os.replace(tp_, folder / pn)
                 ap(swapped, pn)
-            p_cf = cfs(pnames)
-            for old_p in list(folder.iterdir()):
-                if isf(old_p) and (_X571(old_p.name) and _X523(old_p) and cfnin(old_p.name, p_cf)
-                    or _X572(cf(old_p.name)) or wraps(old_p.name, RECEIPT + '.', '.modops-tmp')):
-                    unlink_ok(old_p)
             write_json(folder / RECEIPT, mk('schema mod plugins fingerprint cfg npcs files facegen_parity_mismatches', SCHEMA, MOD, pnames, digest, cfg_k,
                 (names := lmap(_fmt, _X522(kept))), {pn: sha256_bytes(b) for _, pn, b in temps}, par), indent=1)
         except BaseException:
@@ -276,6 +274,11 @@ def run(ctx_like, mo2, state_path, *, enabled=True, max_masters=None, partition=
                 try_or(lambda p=folder / pn, d=prev_b[pn]: arb_d(p, d), None, OSError) if pn in prev_b else unlink_ok(folder / pn)
             _clean_new()
             raise
+        p_cf = cfs(pnames)
+        for old_p in list(folder.iterdir()):
+            if isf(old_p) and (_X571(old_p.name) and _X523(old_p) and cfnin(old_p.name, p_cf)
+                or _X572(cf(old_p.name)) or wraps(old_p.name, RECEIPT + '.', '.modops-tmp')):
+                try_or(lambda q=old_p: unlink_ok(q), None, OSError)
         result = mk('status changed npcs unfixed plugins facegen_parity_mismatches', 'GENERATED', True, names, unfixed, pnames, par)
     write_json(_c0, mk('schema fingerprint cfg npcs status unfixed plugins facegen_parity_mismatches', SCHEMA, digest, cfg_k, result['npcs'],
         result['status'], unfixed, result['plugins'], par), indent=1)

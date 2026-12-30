@@ -128,6 +128,32 @@ class V1113aReliefAdoptBootFFTests(FakeMO2, unittest.TestCase):
         for bad_rel in ("../evil.ini", "\\evil.ini", "C:evil.ini", "SKSE/../../evil.ini", "meta.ini"):
             with self.assertRaises(adopt.AdoptError) as cm: adopt.route_adopted_tweak(ctx, bad_rel, b"x")
             ae("INVALID_OVERLAY_PATH", cm.exception.code)
+        # R2 a2-carbon regressions: phantom plugins + catalogue disabled_plugins + alias double-claim + realpath immutable preference + write_or_route fail-closed
+        rm = mp("RealMod")
+        md(mp("EmptyStub"))
+        _puts(((rm / "meta.ini", "[General]\nmodid=700\nfileid=800\n"), (rm / "Real.esp", _rec("MISC", 0x01000801)),
+               (rm / "CatOff.esp", _rec("MISC", 0x01000802)), (op / "modlist.txt", "+OrigMod\n+RealMod\n+EmptyStub\n"),
+               (pf("modlist.txt"), "+OrigMod\n+RealMod\n+EmptyStub\n")))
+        wjson(pf("modops-adopted.json"), dict(schema=adopt.ADOPT_SCHEMA, source_profile_dir=str(op),
+                                              mods_dir=str(self.mo2 / "mods"), immutable_mods=["OrigMod", "RealMod", "EmptyStub"]))
+        self._pl(("Orig.esp", "Real.esp"), op)
+        self._pl(("Orig.esp", "Real.esp"))
+        cat_a2 = jl('[{"name":"Alias1","modid":700,"fileid":800,"plugins":["Real.esp"]},'
+                    '{"name":"RealMod","modid":700,"fileid":800,"plugins":["Real.esp","Phantom.esp"],"disabled_plugins":["CatOff.esp"]},'
+                    '{"name":"Alias2","modid":700,"fileid":800,"plugins":["Real.esp"]},'
+                    '{"name":"EmptyStub","plugins":["Stub.esp"]}]')
+        eff_a2 = {e["name"]: e for e in adopt.effective_entries(ctx, cat_a2)}
+        at("Phantom.esp" not in eff_a2["RealMod"]["plugins"] and "CatOff.esp" in eff_a2["RealMod"]["disabled_plugins"]
+           and eff_a2["EmptyStub"]["plugins"] == ["Stub.esp"]
+           and not eff_a2["Alias1"].get("adopted_immutable") and not eff_a2["Alias2"].get("adopted_immutable"))
+        mut_p = mp("MutMod/SKSE/Plugins/link.ini")
+        with _po(adopt.os.path, "realpath", side_effect=lambda s: str(om / "SKSE/Plugins/link.ini") if str(s) == str(mut_p) else str(s)):
+            ae(("OrigMod", "SKSE/Plugins/link.ini"), adopt.mod_rel_of(ctx, mut_p))
+            routed_j = adopt.write_or_route(ctx, "MutMod", mut_p, "j=1\n")
+        at(adopt.OVERLAY_MOD in routed_j.parts and not (om / "SKSE/Plugins/link.ini").exists())
+        for bad_t in (om, self.mo2.parent / "outside.ini"):
+            with self.assertRaises(adopt.AdoptError) as cm: adopt.write_or_route(ctx, "OrigMod", bad_t, b"x")
+            ae("INVALID_OVERLAY_PATH", cm.exception.code)
 
     def test_g03_g04_g05_l3_land_vfs_ini_and_loot_order_rollback(self):
         ctx = self.ctx
@@ -272,6 +298,40 @@ class V1113aReliefAdoptBootFFTests(FakeMO2, unittest.TestCase):
         with _po(relief, "_move_stash", side_effect=fail2), self.assertRaises(OSError): pk_f()
         ae((nif_b, nif_b + b"2", False, []), (rbytes(ma / "meshes/foo/a.nif"), rbytes(ma / "meshes/foo/b.nif"),
             (pdir / "ModOps - Asset Pack 1.esp").exists(), [q for q in (self.mo2 / "modops/relief-stash").rglob("*") if q.is_file()]))
+        # R2 a3a/a3b regressions: _move_stash RO dst, overwrite L1 round-trip, _rb_flips backup preservation, L1 vs L3/L4 guard, NTFS mtime skew
+        ro_src, ro_dst = self.mo2.parent / "ro_s.bin", self.mo2.parent / "ro_d.bin"
+        _puts(((ro_src, b"new"), (ro_dst, b"old")))
+        relief.os.chmod(ro_dst, 0o444)
+        relief._move_stash(ro_src, ro_dst)
+        ae((b"new", False), (rbytes(ro_dst), ro_src.exists()))
+        ov_p = self.mo2 / "overwrite/Ov.esp"
+        ov_b = _rec("MISC", 0x01000801)
+        put(ov_p, ov_b)
+        put(pf("modlist.txt"), "+ModA\n")
+        self._pl(("Ov.esp",))
+        flg_o, skp_o, t_ov = relief.apply_layer1(ctx, [{"plugin": "Ov.esp", "mod": "overwrite"}], engine_fixes={"bESLCellLoadBug": True})
+        ae((["Ov.esp"], []), (flg_o, skp_o))
+        ae(("DRY_RUN", ["Ov.esp"]), (relief.restore_relief(ctx, tx_id=t_ov, dry_run=True)["status"], relief.restore_relief(ctx, tx_id=t_ov, dry_run=True)["restored_plugins"]))
+        t_l3c = relief.record_tx(ctx, 3, "l3_merge", [], created_plugins=["ModA/Ov.esp"])
+        with self.assertRaisesRegex(ValueError, "RELIEF_HIGHER_LAYER_ACTIVE"): relief.mark_plugin_restored(ctx, "Ov.esp", layer=1)
+        at((self.mo2 / "overwrite/.modops-relief/Ov.esp.L1.orig").is_file())
+        relief.restore_relief(ctx, tx_id=t_l3c)
+        ae(("RESTORED", ov_b, False, "RESTORED"), (relief.restore_relief(ctx, tx_id=t_ov)["status"], rbytes(ov_p),
+            (self.mo2 / "overwrite/.modops-relief/Ov.esp.L1.orig").exists(), rjson(self.mo2 / "overwrite/.modops-relief/Ov.esp.L1.json")["status"]))
+        bp_keep = self.mo2.parent / "keep.L1.orig"
+        put(bp_keep, b"bak")
+        with _po(relief, "_arb", side_effect=OSError("ENOSPC")): relief._rb_flips([(ov_p, ov_b, bp_keep)])
+        at(bp_keep.is_file())
+        cp_rec = self.mp("ModOps - Conflict Patch/.modops-generate.json")
+        put(cp_rec, "{}")
+        relief.os.utime(cp_rec, (100.0, 100.0))
+        t_inv = relief.record_tx(ctx, 2, "l2_compact", [], invalidated=("ModOps - Conflict Patch.esp",))
+        ae(["ModOps - Conflict Patch.esp"], relief.pending_invalidations(ctx))
+        at(bool(relief.invalidate_step6_receipts(ctx)) and not cp_rec.exists())
+        put(cp_rec, '{"ok":true}')
+        relief.os.utime(cp_rec, (100.0, 100.0))
+        ae(([], [], True), (relief.pending_invalidations(ctx), relief.invalidate_step6_receipts(ctx), cp_rec.is_file()))
+        relief.restore_relief(ctx, tx_id=t_inv)
 
     def test_g11a_to_g17a_and_live_purple_gate_wiring(self):
         ctx = self.ctx
@@ -409,6 +469,22 @@ class V1113aFaceForwardPartitionTests(_FFBase):
            and (ff_dir / "ModOps - Face Forward.esp").is_file() and (ff_dir / "ModOps - Face Forward 2.esp").is_file())
         bad = run_ff(1)
         at(bad["status"] == "UNFIXABLE" and any("MORE_THAN_" in r for _, r in bad["unfixed"]))
+        # R2 a5-carbon regressions: _strings without .roots, single_plugin limit reason + non-opaque priority, validate Skip/localized fail-closed, stale partition kept on RECEIPT write failure
+        loc_p = self.mods / "Loc/Loc.esp"
+        put(loc_p, _esp([], ("Skyrim.esm",), fl=0x80))
+        ae(False, ff._strings(_NS(plugins={"Loc.esp": loc_p}), "Loc.esp"))
+        r2_re = run_ff(4)
+        ae(2, len(r2_re["plugins"]))
+        with _po(ff, "write_json", side_effect=OSError("receipt write fail")), self.assertRaises(OSError):
+            run_ff(10, keep_st=True)
+        at((ff_dir / "ModOps - Face Forward 2.esp").is_file() and (ff_dir / ff.RECEIPT).is_file())
+        m_load = ff._load_order(cl)
+        fl_m = ff.detect(m_load)
+        _, _, sk_lim = ff.build(m_load, fl_m, max_masters=3)
+        at(any(r == "MORE_THAN_3_MASTERS" for _, r in sk_lim))
+        with _po(ff, "_decode", side_effect=ff._con_Skip("BAD_FACE")), _po(ff, "_strings", return_value=False):
+            vp = ff.validate(ff_dir / "ModOps - Face Forward.esp", m_load, [(fl_m[0][0], fl_m[0][1], fl_m[0][2])], fl_m)
+        at(any(p.startswith("FACE_CHANGED ") for p in vp) and any(p.startswith("NON_FACE_CHANGED ") for p in vp))
 
 
 if __name__ == "__main__":

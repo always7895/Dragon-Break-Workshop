@@ -27,12 +27,14 @@ def _z1252(s): return _X475(s) + b"\0"
 def _z1252_s(s):
     try: return _X503(s) + b"\0"
     except UnicodeEncodeError as exc: raise ValueError("BSA_NON_CP1252_PATH: %s" % s) from exc
+def _mdir(ctx, m): return _X132(ctx) if cfeq(m, 'overwrite') else mp(ctx, m)
 def _abs_p(ctx, x):
-    return p if (p := Path(x)).is_absolute() else (m2(ctx, x) if sl(x).lower().startswith("modops/") else mp(ctx, x))
+    return p if (p := Path(x)).is_absolute() else (m2(ctx, x) if sl(x).lower().startswith(("modops/", "overwrite/")) else mp(ctx, x))
 def _is_imm(ctx, mod):
     return bool(mod and _X52(ctx) and isf(_X461(ctx)) and __import__("modops_adopt").is_adopted_immutable(mod, ctx))
 def _move_stash(src, dst):
     mkdirp((dst := Path(dst)))
+    _clear_ro(dst)
     try: os.replace(src, dst)
     except OSError as exc:
         if _X173(exc) != errno.EXDEV and _X152(exc) != 17: raise
@@ -80,11 +82,15 @@ def record_receipt(mdir, plug, rec):
     mkdirs(Path(mdir, ".modops-relief"))
     for rp in (ps := _rpaths(mdir, plug, g0(rec, "layer"))): _wj(rp, rec)
     return vs(ps, 1)
-def _bump_inv(doc, inv):
+def _step6_p(ctx, g):
+    gc = cf(g)
+    return nx((mp(ctx, mod, rfn) for k, mod, rfn in _STEP6_MAP if gc.startswith(k)))
+def _bump_inv(ctx, doc, inv):
     if not inv: return
     imap = sdd(doc, "invalidated_at")
-    ts = time.time()
-    for g in inv: imap[g] = ts
+    for g in inv:
+        p = _step6_p(ctx, g)
+        imap[g] = float(fmtime(p) or 0.0) if p and isf(p) else 0.0
 def record_tx(ctx, layer, action, recs, *, invalidated=(), created_plugins=(), profile_snap=None, stashed_files=()):
     doc = load_tx_log(ctx)
     tid = '{}-L{}-{}'.format(_utc().strftime("%Y%m%dT%H%M%SZ"), layer, uuid.uuid4().hex[:6])
@@ -92,7 +98,7 @@ def record_tx(ctx, layer, action, recs, *, invalidated=(), created_plugins=(), p
     row = mk(_TX_KEYS, tid, int(layer), action, "ACTIVE", list(recs), list(created_plugins), sorted(uniq(invalidated)), profile_snap or {}, _now())
     if stashed_files: row["stashed_files"] = list(stashed_files)
     vapp(doc, "transactions", row)
-    _bump_inv(doc, invalidated)
+    _bump_inv(ctx, doc, invalidated)
     _save_tx(ctx, doc)
     return tid
 def _commit(ctx, layer, action, items, *, inv=(), cr=(), psnap=None, stashed=()):
@@ -116,7 +122,7 @@ def _flip(path, bit, layer):
     return (bak, _SHA(data), _SHA(nb))
 def sync_l2_receipt(ctx, mod, plug, ob, nb, fmap, *, hedr_upgraded=False, invalidated=()):
     ban(_is_imm(ctx, mod), "RELIEF_IMMUTABLE_MOD: %s" % mod)
-    arb_d((mdir := mp(ctx, mod)) / (bak := _bak_rel(mdir, plug, 2)), ob)
+    arb_d((mdir := _mdir(ctx, mod)) / (bak := _bak_rel(mdir, plug, 2)), ob)
     return _commit(ctx, 2, 'l2_compact', [(mdir, plug, _rec(2, 'l2_compact', plug, mod, _SHA(nb), bak=bak, osha=_SHA(ob), hedr=hedr_upgraded,
         fmap={'0x%08X' % k: '0x%08X' % v for k, v in fmap.items()}, inv=invalidated))], inv=invalidated)
 def _sync_rpaths(doc, md, plug, lay):
@@ -132,7 +138,7 @@ def _sync_rpaths(doc, md, plug, lay):
     return bool(same)
 def _prune_baks(ctx, doc, baks, stashes=()):
     act = _act_txs(ctx) if doc is None else _X502(doc["transactions"])
-    abaks = {cf(str(mp(ctx, _X505(r), _X513(r)))) for t in act for r in _X510(t) if r.get("backup_rel") and _X511(r)}
+    abaks = {cf(str(_mdir(ctx, _X505(r)) / _X513(r))) for t in act for r in _X510(t) if r.get("backup_rel") and _X511(r)}
     for bp in baks:
         if cfnin(str(bp), abaks):
             _clear_ro(bp)
@@ -145,9 +151,10 @@ def _prune_baks(ctx, doc, baks, stashes=()):
                 unlink_ok(sp)
 def mark_plugin_restored(ctx, plug, *, layer=2):
     doc, key, inv, baks, mods_hit, changed = load_tx_log(ctx), cf(plug), set(), [], [], False
-    ban(layer >= 2 and any(_X509(tx) and _X515(tx) > layer and (
+    ban(any(_X509(tx) and _X515(tx) > max(layer, 2) and (
         any(_X223(r) == key and _X511(r) for r in _X510(tx))
         or any(cf(Path(_X516(s)).name) == key for s in _X514(tx))
+        or any(cf(Path(a).name) == key for a in _X517(tx) if a)
     ) for tx in doc["transactions"]), "RELIEF_HIGHER_LAYER_ACTIVE: %s" % plug)
     for tx in reversed(doc["transactions"]):
         if gne(tx, "status", "ACTIVE") or vne(tx, "layer", layer): continue
@@ -156,14 +163,14 @@ def mark_plugin_restored(ctx, plug, *, layer=2):
             if _X223(r) == key and _X511(r):
                 r["restored_at"], hit, changed = _now(), True, True
                 if (rm := _X505(r)):
-                    ap(mods_hit, mp(ctx, rm), r['plugin'])
-                    if _X513(r): ap(baks, mp(ctx, rm, r["backup_rel"]))
+                    ap(mods_hit, (md := _mdir(ctx, rm)), r['plugin'])
+                    if _X513(r): ap(baks, md / r["backup_rel"])
         if hit:
             inv.update(_X377(tx))
             if all(r.get("restored_at") for r in recs) and not (tx.get("created_plugins") or tx.get("stashed_files") or tx.get("profile_backup")):
                 upd_k(tx, "status restored_at", "RESTORED", _now())
     if changed:
-        _bump_inv(doc, inv)
+        _bump_inv(ctx, doc, inv)
         for md, pn in mods_hit: _sync_rpaths(doc, md, pn, layer)
         _save_tx(ctx, doc)
         _prune_baks(ctx, doc, baks)
@@ -187,20 +194,25 @@ def active_reverse_formid_map(ctx):
                         rev[pk, nid] = orig
     return rev
 def _inv_fresh(ctx, g, ts):
-    for k, mod, rfn in _STEP6_MAP:
-        if cf(g).startswith(k):
-            return isf((p := mp(ctx, mod, rfn))) and (fmtime(p) or 0) > ts
-    return False
+    return bool((p := _step6_p(ctx, g)) and isf(p) and (fmtime(p) or 0.0) > ts)
 def pending_invalidations(ctx):
     return sorted((g for g, ts in imap.items() if not _inv_fresh(ctx, g, float(ts or 0)))) if (imap := gmap((doc := load_tx_log(ctx)),
         'invalidated_at')) else sorted({g for tx in _X502(doc['transactions']) for g in _X377(tx)})
 def invalidate_step6_receipts(ctx, generators=None):
-    removed = []
+    removed, cleared = [], set()
     targets = cfs(pending_invalidations(ctx) if generators is None else generators)
     for k, mod, rfn in _STEP6_MAP:
         if any_sw(targets, k) and isf((p := mp(ctx, mod, rfn))):
             unlink_ok(p)
-            ap(removed, str(p))
+            if nisf(p):
+                ap(removed, str(p))
+                cleared.add(k)
+    if cleared and isf(pf(ctx, TX_FILE)):
+        doc = load_tx_log(ctx)
+        if (imap := gmap(doc, 'invalidated_at')) and any(cf(g).startswith(tuple(cleared)) and imap[g] for g in imap):
+            for g in list(imap):
+                if cf(g).startswith(tuple(cleared)): imap[g] = 0.0
+            _save_tx(ctx, doc)
     return removed
 def _tx_artifacts(ctx, tx):
     out = []
@@ -231,7 +243,7 @@ def restore_relief(ctx, *, layer=None, plugin=None, tx_id=None, dry_run=False):
                 ps.add((k := _X223(r)))
                 ks.add(k)
                 if _X505(r):
-                    ks.add(_cfp(mp(ctx, r['mod'], r['plugin'])))
+                    ks.add(_cfp(_mdir(ctx, r['mod']) / r['plugin']))
         for rel in (*(a for a in _X517(t) if a), *(o for s in _X514(t) if (o := _X516(s)))):
             ps.add((nk := ncf((p := _abs_p(ctx, rel)))))
             ks.update((_cfp(p), nk))
@@ -266,12 +278,12 @@ def restore_relief(ctx, *, layer=None, plugin=None, tx_id=None, dry_run=False):
         cr_cf = {_cfp(_abs_p(ctx, a)) for a in _X517(tx) if a}
         for r in reversed(_X510(tx)):
             if _X511(r) and gstr(r, 'plugin'):
-                if (rm := _X505(r)) and _cfp(mp(ctx, rm, r['plugin'])) in cr_cf:
-                    cr_d[id(r)] = (mp(ctx, rm), r['plugin'])
+                if (rm := _X505(r)) and _cfp((md := _mdir(ctx, rm)) / r['plugin']) in cr_cf:
+                    cr_d[id(r)] = (md, r['plugin'])
                 else:
                     ban(not (rm and _X513(r)), 'RELIEF_BACKUP_MISSING: %s' % _X362(r))
-                    _need_bak((bp := ((md := mp(ctx, rm)) / r['backup_rel'])), r.get('orig_sha256'), r['plugin'], False)
-                    vp_d[id(r)] = (md, r['plugin'], bp)
+                    _need_bak((bp := (_mdir(ctx, rm) / r['backup_rel'])), r.get('orig_sha256'), r['plugin'], False)
+                    vp_d[id(r)] = (_mdir(ctx, rm), r['plugin'], bp)
         for sf in _X514(tx):
             ban(not (gstr(sf, 'stash') and _X516(sf)), 'RELIEF_BACKUP_MISSING: %s' % sf)
             _need_bak((sp := _abs_p(ctx, sf['stash'])), _X20(sf), sf.get('orig'), False)
@@ -314,7 +326,7 @@ def restore_relief(ctx, *, layer=None, plugin=None, tx_id=None, dry_run=False):
         inv.update((ig_ := _X377(tx)))
         upd_k(tx, 'status restored_at', 'RESTORED', _now())
         ap(uw, tx['tx_id'])
-        _bump_inv(doc, ig_)
+        _bump_inv(ctx, doc, ig_)
         _save_tx(ctx, doc)
         _prune_baks(ctx, doc, baks, stashes)
     if inv:
@@ -333,7 +345,10 @@ def _has_interior_cell(data):
     return False
 def _rb_flips(flipped):
     for p_, orig, bp in reversed(flipped):
-        try_or(lambda q=p_, d=orig: _arb(q, d), None, OSError)
+        try:
+            _arb(p_, orig)
+        except OSError:
+            continue
         _clear_ro(bp)
         unlink_ok(bp)
 def apply_layer1(ctx, candidates, *, reference_index=None, engine_fixes=None, allow_save_loss=False, dry_run=False):
@@ -352,7 +367,7 @@ def apply_layer1(ctx, candidates, *, reference_index=None, engine_fixes=None, al
         mod = _X361(c)
         if (pk := cf(plug)) in seen:
             continue
-        path = (_X290(ctx, plug) if cfeq(mod, 'overwrite') else mp(ctx, mod, plug)) if mod else None
+        path = (_mdir(ctx, mod) / plug) if mod else None
         if (why := ('NOT_REGULAR_ESP' if Path(plug).name != plug else 'NOT_VFS_WINNER' if (v_win := cg(vis, plug)) is not None and path
             and (scf(_op_abspath(str(v_win['path']))) != scf(_op_abspath(str(path)))) else None)):
             ap_d(skp, 'plugin mod status reason', plug, mod, 'SKIPPED', why)

@@ -484,10 +484,10 @@ def effective_entries(ctx, catalogue_entries, *, original_profile_dir=None, mods
     active_cf = smap(cf, active_plugs)
     act_rank = {cf(p): i for i, p in enumerate(active_plugs)}
 
-    def _ord_plugs(disk_plugs, pref=()):
+    def _ord_plugs(disk_plugs, pref=(), mod_dir=None):
         dmap = {cf(p): p for p in disk_plugs}
-        for p in pref:
-            dmap.setdefault(cf(p), p)
+        if not disk_plugs and mod_dir is not None and not any(mod_dir.iterdir()):
+            for p in pref: dmap.setdefault(cf(p), p)
         pr = {cf(p): i for i, p in enumerate(pref)}
         return sorted(dmap.values(), key=lambda p: (act_rank.get(cf(p), 10 ** 9),
             0 if cf_end(p, '.esm') else 1 if _X541(p) else 2, pr.get(cf(p), 10 ** 9), cf(p)))
@@ -509,17 +509,19 @@ def effective_entries(ctx, catalogue_entries, *, original_profile_dir=None, mods
             _index_pairs(mdir, orig_nm, alias_by_id, cl_nm)
     out = []
     matched = set()
+    direct_cf = {_X45(e) for e in catalogue_entries if is_dict(e) and _X45(e) in folder_by_cf}
     for e in catalogue_entries:
         if ndict(e):
             continue
         nm_cf = _X45(e)
         pair = _valid_pair(gmid(e), gfid(e))
-        if (hit := gor(folder_by_cf, nm_cf, alias_by_id.get(pair) if pair else None)):
+        alias_hit = alias_by_id.get(pair) if pair else None
+        if (hit := folder_by_cf.get(nm_cf) or (alias_hit if alias_hit and cfnin(alias_hit, matched | direct_cf) else None)):
             matched.add(cf(hit))
-            plugs = _ord_plugs(_mod_plugins(mdir / hit), (pref_l := _X101(e)))
-            pref_cf = smap(cf, pref_l)
-            dp_cf = ({cf(p) for p in plugs if cfnin(p, active_cf) and (cfin(p, inactive_plugins) or cfnin(p, pref_cf))}
-                if active_cf else smap(cf, gl(e, 'disabled_plugins')) | inactive_plugins)
+            plugs = _ord_plugs(_mod_plugins(mdir / hit), (pref_l := _X101(e)), mdir / hit)
+            pref_cf, cat_dp_cf = smap(cf, pref_l), smap(cf, gl(e, 'disabled_plugins'))
+            dp_cf = ({cf(p) for p in plugs if cfnin(p, active_cf) and (cfin(p, inactive_plugins) or cfin(p, cat_dp_cf) or cfnin(p, pref_cf))}
+                if active_cf else cat_dp_cf | inactive_plugins)
             ap(out, mku(e, 'enabled adopted_immutable adopted_folder plugins disabled_plugins', True, True, hit, plugs, cf_keep(plugs, dp_cf)))
         elif nm_cf in disabled_set or (pair and pair in disabled_pairs):
             continue
@@ -575,18 +577,26 @@ def _ensure_overlay_enabled(ctx):
     lines.insert(t0, '+' + OVERLAY_MOD)
     atomic_replace_bytes(ml, enc_u(jnl(lines)))
 def mod_rel_of(ctx, target_path):
-    if target_path:
-        tp_cands = (_abs(target_path), Path(os.path.realpath(str(target_path))))
-        for root in _mods_roots(ctx):
-            for tp in tp_cands:
-                if _X99(parts := try_or(lambda r=root, t=tp: t.relative_to(r).parts, (), ValueError)): return (parts[0], '/'.join(parts[1:]))
-    return (None, None)
+    if not target_path: return (None, None)
+    tp_cands, fb = (Path(os.path.realpath(str(target_path))), _abs(target_path)), None
+    for root in _mods_roots(ctx):
+        for tp in tp_cands:
+            if _X99(parts := try_or(lambda r=root, t=tp: t.relative_to(r).parts, (), ValueError)):
+                hit = (parts[0], '/'.join(parts[1:]))
+                if is_adopted_immutable(parts[0], ctx): return hit
+                if fb is None: fb = hit
+    return fb or (None, None)
+def _imm_rel(ctx, target_path, mod_name=None):
+    disk_mod, rel = mod_rel_of(ctx, target_path) if target_path else (None, None)
+    if not ((disk_mod and is_adopted_immutable(disk_mod, ctx)) or (mod_name and is_adopted_immutable(mod_name, ctx))):
+        return None
+    if rel is None and mod_name and target_path:
+        parts = try_or(lambda: _abs(target_path).relative_to(_abs(_mods_p(ctx) / mod_name)).parts, (), ValueError)
+        rel = '/'.join(parts) if parts else None
+    _aerr(not rel or rel in ('', '.') or '..' in Path(rel).parts, 'INVALID_OVERLAY_PATH', str(rel or target_path))
+    return rel
 def resolve_write_target(ctx, target_path, mod_name=None):
-    disk_mod, rel = mod_rel_of(ctx, target_path)
-    if (disk_mod and is_adopted_immutable(disk_mod, ctx)) or (mod_name and is_adopted_immutable(mod_name, ctx)):
-        _aerr(not rel or '..' in Path(rel).parts, 'INVALID_OVERLAY_PATH', str(target_path))
-        return (_abs(_mods_p(ctx) / OVERLAY_MOD / rel), True)
-    return (Path(target_path), False)
+    return (_abs(_mods_p(ctx) / OVERLAY_MOD / rel), True) if (rel := _imm_rel(ctx, target_path, mod_name)) is not None else (Path(target_path), False)
 def snap_targets(ctx, paths):
     rows = [resolve_write_target(ctx, p) for p in paths]
     snap_t = _X522(rows) + ([_X293(ctx)] if any(plki(rows, 1)) and isf(_X293(ctx)) else [])
@@ -603,10 +613,7 @@ def route_adopted_tweak(ctx, rel_path, content):
     _ensure_overlay_enabled(ctx)
     return dst
 def write_or_route(ctx, mod_name, target_path, content):
-    disk_mod, rel = mod_rel_of(ctx, target_path) if target_path else (None, None)
-    if rel is None and mod_name and target_path: rel = sl(relp(_abs(target_path), _abs(_mods_p(ctx) / mod_name)))
-    if (disk_mod and is_adopted_immutable(disk_mod, ctx)) or (mod_name and is_adopted_immutable(mod_name, ctx)):
-        _aerr(not rel or '..' in Path(rel).parts, 'INVALID_OVERLAY_PATH', str(rel or target_path))
+    if (rel := _imm_rel(ctx, target_path, mod_name)) is not None:
         return route_adopted_tweak(ctx, rel, content)
     arb_p(target_path, _to_b(content))
     return Path(target_path)
