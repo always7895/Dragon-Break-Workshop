@@ -222,21 +222,20 @@ def judge(row, stop, look, lang="zh"):
     if not (asked := [look(p, question, choices, "clean") for p in row["frames"]]): return {**row, 'status': 'UNREACHED', 'why': 'NO_FRAME'}
     if any(gs_s(a, "reason").startswith("VISION_NO_VERIFIED_BACKEND") for a in asked): return dict(row,
             status="SEEN" if (n := g0(row, "unjudged") + 1) < 3 else "DOUBT", why="NO_JUDGE", unjudged=n)
-    facts = row["facts"]
     votes = Counter(g2(a, "answer", "choice") for a in asked if geq(a, "status", "FAIL"))
     crushed = (geq(stop, "kind", "place") and ng(stop, "out")
                and amap(__import__("modops_uiqa").interior_shadow_crush, row["frames"]))
     hints = {
-        "missing_or_purple": vgt(facts, "purple", LIMITS["purple_share"]) or row.get("untextured"),
+        "missing_or_purple": vgt((facts := row["facts"]), "purple", LIMITS["purple_share"]) or row.get("untextured"),
         "floating_or_buried": facts["floating"],
         "bad_light": (vok(facts, "luma") and vlt(facts, "luma", visits.PITCH_BLACK_LUMA)) or crushed,
     }
-    sure = uniq([c for c, n in votes.items() if n >= 2 or hints.get(c)]
-        + [c for c, hit in (("missing_file", row.get("missing")), ("slow", facts["fps"] and vlt(facts, "fps", LIMITS["min_fps"])), ("bad_light",
-                crushed)) if hit])
     text = uniq((t for a in asked for t in gseq(gmap(a, "answer"), "english_text")))
     unsure = sorted({*(["flicker"] * ((facts["flicker"] or 0) > LIMITS["flicker_luma"])),
-                     *(g2(a, "answer", "choice") or "?" for a in asked if gne(a, "status", "PASS"))} - set(sure))
+                     *(g2(a, "answer", "choice") or "?" for a in asked if gne(a, "status", "PASS"))} - set(
+            (sure := uniq([c for c, n in votes.items() if n >= 2 or hints.get(c)]
+        + [c for c, hit in (("missing_file", row.get("missing")), ("slow", facts["fps"] and vlt(facts, "fps", LIMITS["min_fps"])), ("bad_light",
+                crushed)) if hit]))))
     return mku(row, 'status why defects doubts text', "DEFECT" if sure else "DOUBT" if unsure else "CLEAN", "", sure, unsure, text)
 def attribute(row, defect, install, stop=None):
     if "{}" not in sub2(DEFECTS, defect, "fix"): return []  # what stands nearby says nothing about words, layout or movement
@@ -262,9 +261,8 @@ def stale(ctx, tool):
 def repairs_pending(ctx): return [t for t in gt(load(ctx), "redo") if any(ng(data, field) for _, data, field in _homes(ctx, t))]
 def _prep_row(row, install):
     if "objects" not in row: return row
-    models = {_model(o[3]): o[2] for o in row.pop("objects") if o[3]}
-    skins = {t: main for m in models for t, main in install.textures(m)}
-    upd_k(row, 'files missing untextured', sorted({*models, *skins}),
+    upd_k(row, 'files missing untextured', sorted({*
+            (models := {_model(o[3]): o[2] for o in row.pop("objects") if o[3]}), *(skins := {t: main for m in models for t, main in install.textures(m)})}),
           [[m, r[2]] for why, r in row["suspects"] if why == "unloaded" and r[3] and install.owner(r[2]) and not install.file(m := _model(r[3]))],
           [t for t, main in skins.items() if main and not install.file(t)][:8])
     return row
@@ -296,9 +294,9 @@ def settings(ctx, got):
 def _lang(ctx): return "en" if getattr(ctx, "lang", "zh") == "en" else "zh"
 def _where(sid, row, lang): return row.get(lang) or row.get("zh", sid)
 def report(receipt, lang="zh"):
-    rows = receipt["stops"]
     unseen = (count := Counter(plki(vvals(receipt, "stops"), "status")))["UNREACHED"] + count["AGAIN"]
-    out = [vfmt((say := sub2(CFG, "words", lang)), "head", len(rows) - unseen, count["CLEAN"], count["DEFECT"] + count["REPAIRING"] + count["CRASH"],
+    out = [vfmt((say := sub2(CFG, "words", lang)), "head", len(
+            (rows := receipt["stops"])) - unseen, count["CLEAN"], count["DEFECT"] + count["REPAIRING"] + count["CRASH"],
             count["DOUBT"], unseen, g0(receipt, "left"))]
     if n := unjudged(receipt): out.append(vfmt(say, "not_viewed", n))
     out += [vfmt(say, "setting", name, want, got) for name, want, got in gseq(receipt, "settings") if want not in (None, got)]
@@ -349,9 +347,8 @@ def run(ctx, *, probe=None, look=None, install=None):
             for s in stops:
                 if geq(r := gmap(receipt["stops"], s["id"]), "status", "SEEN") and r.get("frames"): bg_futs[s["id"]] = bg_pool.submit(judge,
                     dict(_prep_row(r, install)), s, look, _lang(ctx))
-        tour = mk('stops save rows session_s done start_judge', stops, save, receipt["stops"], LIMITS["session_seconds"], 0, start_judge)
         modops.game_save_backup(ctx)
-        _c0 = tour.get
+        _c0 = (tour := mk('stops save rows session_s done start_judge', stops, save, receipt["stops"], LIMITS["session_seconds"], 0, start_judge)).get
         try:
             _c1 = (world := (probe or wq.live_world_probe)(ctx, tour=tour)).get
             receipt["last"] = mk('status reason why seconds evidence_dir', _c1("status"), _c1("reason"), _c0("why"), _c0("seconds"), _c1("evidence_dir"))

@@ -168,10 +168,9 @@ def _load_order(ctx_like):
     return model
 def owned(folder): return is_dict(r := read_json_or(Path(folder, RECEIPT))) and geq(r, "schema", SCHEMA) and geq(r, "mod", MOD)
 def run(ctx_like, mo2, state_path, *, enabled=True):
-    folder = Path(mo2, "mods", MOD)
     state = read_json_or((_c0 := Path(state_path)), {})
-    def ours(n): return n == PLUGIN + ".tmp" or wraps(n, RECEIPT + ".", ".modops-tmp")
-    if folder.exists() and not owned(folder) and nall((ours(p.name) for p in folder.iterdir())):
+    if ((folder := Path(mo2, "mods", MOD)).exists() and not owned(folder)
+            and nall(p.name == PLUGIN + ".tmp" or wraps(p.name, RECEIPT + ".", ".modops-tmp") for p in folder.iterdir())):
         return {"status": "FOREIGN_FOLDER", "changed": False}
     if not enabled:
         if removed := folder.is_dir(): shutil.rmtree(folder)
@@ -198,8 +197,8 @@ def run(ctx_like, mo2, state_path, *, enabled=True):
             temp.unlink()
             if not owned(folder): rm_tree(folder)
             return {"status": "VALIDATION_FAILED", "changed": False, "problems": problems[:10]}
-        names = [_fmt(k) for k, _, _ in kept]
-        write_json(folder / RECEIPT, mk('schema mod plugins fingerprint npcs files', SCHEMA, MOD, [PLUGIN], digest, names, {PLUGIN: sha256_bytes(data)}),
+        write_json(folder / RECEIPT, mk('schema mod plugins fingerprint npcs files', SCHEMA, MOD, [PLUGIN], digest, 
+                (names := [_fmt(k) for k, _, _ in kept]), {PLUGIN: sha256_bytes(data)}),
                 indent=1)
         os.replace(temp, folder / PLUGIN)
         result = mk('status changed npcs unfixed', "GENERATED", True, names, unfixed)

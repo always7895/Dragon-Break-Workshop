@@ -56,8 +56,7 @@ def analyse(order, visible, *, exclude=(OUTPUT_NAME,), reader=read_lists, split_
     todo = []
     seen = set()
     for pos, name in enumerate(order):
-        key = cf(name)
-        if key in skip or key in seen or key.startswith("modops - ") or (item := visible.get(key)) is None: continue
+        if (key := cf(name)) in skip or key in seen or key.startswith("modops - ") or (item := visible.get(key)) is None: continue
         seen.add(key)
         ap(todo, pos, name, key, item)
     def _read_one(row):
@@ -103,18 +102,16 @@ def row_origins(row):
     return {o for o in (sub2(row, "key", 0), lv and lv[0], *(sub2(e, 0, 0) for e in row["entries"]), *(sub2(e[3], 0, 0) for e in row["entries"] if e[3])) if o}
 def split_over_255(row, alloc_fid):
     if lle(entries := row["entries"], MAX_ENTRIES): return row, []
-    rec = row["record"]
     k = -(-len((ranked := sorted(enumerate(entries), key=lambda p: (sub2(p, 1, 1), sub2(p[1], 0, 0) or "", sub2(p[1], 0, 1), p[0])))) // MAX_ENTRIES)
-    lvlf = bytes([sub2(so, b'LVLF', 0) & 0x0F]) if (so := dict(rec["subs"])).get(b"LVLF") else b"\0"
+    lvlf = bytes([sub2(so, b'LVLF', 0) & 0x0F]) if (so := dict((rec := row["record"])["subs"])).get(b"LVLF") else b"\0"
     obnd = [(b"OBND", so[b"OBND"])] if b"OBND" in so else []
     stem = dec_l(so.get(b"EDID", b"ModOpsSplit").rstrip(b"\0"))
     rt = rec["type"]
     ch_out = []
     p_ent = []
     for ci in range(k):
-        ch = [e for _, e in ranked[ci::k]]
         ck = (None, cf_ := alloc_fid())
-        ch_out.append({**row, 'key': ck, 'added': 0, 'added_by': {}, 'entries': ch,
+        ch_out.append({**row, 'key': ck, 'added': 0, 'added_by': {}, 'entries': (ch := [e for _, e in ranked[ci::k]]),
                 'record': mk('type flags header formid subs entries lvlg problems', rt, 0, rt + _pk('<IIIIHH', 0, 0, cf_, 0, 44, 0), cf_,
                 [(b'EDID', '{}_S{}\x00'.format(stem, ci).encode('latin-1', 'replace')), *obnd, (b'LVLD', b'\x00'), (b'LVLF', lvlf)], ch, None, []),
                 'synthetic': True})

@@ -2,7 +2,8 @@ import bisect, datetime as dt, mmap
 from modops_shared import use_shared
 use_shared(globals(), 'autodebug_rx')
 from modops_tool_engine import NO_WINDOW
-SYSTEM_DLLS = {"skyrimse.exe", "enginefixes.dll", "gameoverlayrenderer64.dll", "gameoverlayrenderer.dll", "steamclient64.dll", "steamclient.dll", "ucrtbase.dll", "kernel32.dll", "kernelbase.dll", "ntdll.dll", "user32.dll", "win32u.dll", "msvcp140.dll", "vcruntime140.dll"}
+SYSTEM_DLLS = set("skyrimse.exe enginefixes.dll gameoverlayrenderer64.dll gameoverlayrenderer.dll steamclient64.dll steamclient.dll ucrtbase.dll "
+                  "kernel32.dll kernelbase.dll ntdll.dll user32.dll win32u.dll msvcp140.dll vcruntime140.dll".split())
 MAX_DUMP_BYTES = 1 << 33
 PROTECTED_PREFIXES = _QT3
 class DumpError(ValueError): pass
@@ -323,7 +324,7 @@ def attribute_crash_offline(ctx, dx, *, papyrus_log=None, skse_dir=None):
 def recover_bisect_journal(ctx):
     if nisf(jp := pf(ctx, BISECT_JOURNAL)): return False
     for fn, raw in (jb.items() if is_dict(jb := read_json_or(jp, {})) else ()):
-        if fn in ("modlist.txt", "plugins.txt") and is_text(raw): arb_p(pf(ctx, fn), enc_u(raw))
+        if fn in {"modlist.txt", "plugins.txt"} and is_text(raw): arb_p(pf(ctx, fn), enc_u(raw))
     unlink_ok(jp)
     return True
 def reverse_mast_bisect(ctx, delta_mods, *, probe_fn, max_launches=3):

@@ -223,9 +223,8 @@ def _summary_zh(rows, overall, shown):
     pf = shown["pagefile"] or {}
     _b0 = (lines := ['Dragon Break 完成報告：{}（{}/{} 項完成）'.format('全部完成' if overall == DONE else '尚未完成', _ndone(rows), len(rows))]
 ).append
-    _k0 = shown.get
     def cut(xs, n, sep='、'): return sep.join(map(str, xs[:n])) + '…' * lgt(xs, n)
-    if v := _k0("stopped_at"): _b0(('這次停在「%s」；已完成的部分都保留，下次會接著做。' % v))
+    if v := (_k0 := shown.get)("stopped_at"): _b0(('這次停在「%s」；已完成的部分都保留，下次會接著做。' % v))
     if mine := _k0("owner_off"): _b0('你在 MO2 關閉的 {} 個模組維持關閉：{}（在 MO2 重新勾選就會恢復）'.format(len(mine), cut(mine, 5)))
     if odd := _k0("static_checks"): _b0('警告（不阻擋）：靜態檢查有 {} 項要看：{}'.format(len(odd), cut(odd, 4, "；")))
     if off := [m for x in gseq(shown, "crash_relaunches") for m in x["switched_off"]]: _b0('警告（不阻擋）：測試時遊戲當機，已自動關閉「%s」後重測' % '、'.join(off))
@@ -304,9 +303,10 @@ def done_report(ctx, go_report=None, *, go_started=None, pipeline_started=None, 
         else:
             dlls = [x for x in scan if is_dict(x) and x.get("effective")]
             works = {x.get("mod") for x in dlls if gin(x, "status", SKSE_OK)}
-            idle = ['{} 的 {} 不是 SKSE 外掛'.format(x.get('mod'), x.get('dll')) for x in dlls if _no_plugin(x) and gnin(x, "mod", works)] + [
+            ar(_row("skse_inactive", crit, NOT_DONE if 
+                    (idle := ['{} 的 {} 不是 SKSE 外掛'.format(x.get('mod'), x.get('dll')) for x in dlls if _no_plugin(x) and gnin(x, "mod", works)] + [
                 f"{vp(x, 'log').stem} 自己停用：{x['line']}" for x in gseq(sub2(wlg, "e4", "skse_inactive"), "inactive")]
-            ar(_row("skse_inactive", crit, NOT_DONE if idle else irow["status"], irow["evidence"], "；".join(idle[:5]) or irow["reason"],
+         ) else irow["status"], irow["evidence"], "；".join(idle[:5]) or irow["reason"],
                     "規則檔的每一條規則都失效：" + "；".join(dead) if (dead := g2(wlg, "rule_triage", "dead_inis")) else ""))
         rows.extend(_check_log_gate(run, rid, c, g, bool(ex)) for rid, c, g, ex in _DONE_CFG['log_gates'])
         e4, bad, tr_r = _e4_read(run, "log_trp", "TheosRenderPipeline.log gate PASS (or N/A when disabled)")
@@ -376,8 +376,8 @@ def done_report(ctx, go_report=None, *, go_started=None, pipeline_started=None, 
         if is_text(cs_r := _cs_dry_run(ctx)): ar(_row("cs", cc, NOT_DONE, cev, f"無法比對設定：{cs_r}"))
         elif ndict(cs_r) or nlist(cs_r.get("changes")): ar(_row("cs", cc, MISSING, cev, "無法比對設定"))
         else:
-            ab = [str(n) for n in glist(cs_r, "notes") if any_in(_QT0, str(n))]
-            ar(_gate("cs", cc, cev, ((bool(ab), NOT_DONE, f"缺少 Community Shaders 設定：{ab[0]}" if ab else ""),
+            ar(_gate("cs", cc, cev, ((bool(
+                    (ab := [str(n) for n in glist(cs_r, "notes") if any_in(_QT0, str(n))])), NOT_DONE, f"缺少 Community Shaders 設定：{ab[0]}" if ab else ""),
                      (bool((csc := [c for c in cs_r["changes"] if is_dict(c) and sl(str(gs(c, "file"))).endswith("SettingsUser.json")])), NOT_DONE,
                              f"{len(csc)} 個 Community Shaders 設定不同")), "設定與調校值相同"))
         ar(_check_subblocks(run, 'newgame_e3', 'new game through Alternate Perspective, save, reload, co-save gates (E3)', 'modops-newgame-e3.json',

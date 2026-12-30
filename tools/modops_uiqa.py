@@ -317,12 +317,12 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
     call_start = clock()
     hud_wait = wait_hud_quiet(capture, sender.guard, clock=clock, sleep=sleep) if phase in _QT2 else None
     start = clock()
-    budget = UI_BUDGET_S if deadline_s is None else max(0.0, min(UI_BUDGET_S, deadline_s - (start - call_start)))
     row_ro = () if language_gating else ("language",)
     _b0 = (checks := []).append
     _b1 = (navigation := []).append
     pending = []
-    result = _unverified("NOT_STARTED", checks=checks, navigation=navigation, budget_s=budget, elapsed_s=0.0, phase=phase)
+    result = _unverified("NOT_STARTED", checks=checks, navigation=navigation, budget_s=
+            (budget := UI_BUDGET_S if deadline_s is None else max(0.0, min(UI_BUDGET_S, deadline_s - (start - call_start)))), elapsed_s=0.0, phase=phase)
     if hud_wait is not None: result["hud_wait"] = hud_wait
     def budget_left(): return budget - (clock() - start)
     def state(*, blocked=None, timeout=None):
@@ -368,9 +368,8 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
     def check_menu(name, frame=None, next_page=None, extra=None):
         frame = shot(name) if frame is None else frame
         if extra is None: extra = _try_or(lambda: shot(name + "-recheck"), None, Exception)
-        row = mk('name status verdict screenshot', name, "UNVERIFIED", None, _fpath(frame))
+        _b0(row := mk('name status verdict screenshot', name, "UNVERIFIED", None, _fpath(frame)))
         if _fpath(extra): row["extra_screenshot"] = extra["path"]
-        _b0(row)
         if next_page and (path := _fpath(next_page(frame))): row["next_page_screenshot"] = path
         if deferred_checks is not None: return ap(deferred_checks, row, frame, extra, name, row_ro)
         ap(pending, row, pool.submit(_recheck_verdict, frame, extra, lambda f: ui_verdict(f, name, judge=judge, profile_dir=profile_dir,
@@ -381,17 +380,13 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
     def close_menu(name, key="Escape", record=True):
         for attempt in range(1, 5):
             tap(key, enforce_budget=False, wait_s=0.12)
-            cur = state(timeout=CLOSE_READ_TIMEOUT_S)
-            for _ in range(CLOSE_POLLS):
-                if closed(cur): break
-                sleep(0.15)
-                cur = state(timeout=CLOSE_READ_TIMEOUT_S)
-            if closed(cur):
-                if record:
-                    _b0(mk('name status proof attempt native_flags',
-                        name + "_closed", "PASS", "NATIVE_MENU_CLOSED", attempt, _pick(cur, *close_flags),
-                    ))
-                return True
+            for i in range(CLOSE_POLLS + 1):
+                if i: sleep(0.15)
+                if closed(cur := state(timeout=CLOSE_READ_TIMEOUT_S)):
+                    if record:
+                        _b0(mk('name status proof attempt native_flags', name + "_closed", "PASS", "NATIVE_MENU_CLOSED",
+                               attempt, _pick(cur, *close_flags)))
+                    return True
         _b0(_unverified("NATIVE_MENU_CLOSE_NOT_CONFIRMED", name=name + "_closed"))
         return False
     def must_close(name, key='Escape', record=True): return _must(close_menu(name, key, record=record), "UI_CLOSE_UNVERIFIED:" + name, RuntimeError)
@@ -433,7 +428,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         if phase == "mcm": nreq("spot")
         open_optional("crafting", lambda: gis(nreq("craft"), "ok"), settle=5.5)
         for _ in range(20):
-            if state().get("sitting") is not True: break
+            if gnis(state(), "sitting"): break
             sleep(0.3)
         nreq("spot")
     def settled_mcm_page(step, label="mcm_page", **extra):
@@ -442,8 +437,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
         if (signal := poll_flag("journal_menu_open", 18)): sleep(MCM_PAGE_FIRST_SETTLE_S)
         for _ in range(4 if signal else 0):
             sleep(0.12)
-            frame = shot(label)
-            path = _fpath(frame)
+            path = _fpath((frame := shot(label)))
             if (settled := (digest := _try_or(lambda: sha256_bytes(rbytes(path)) if path else None)) is not None
                     and digest == previous) or digest is None: break
             previous = digest
@@ -509,16 +503,14 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
                         check_close("favorites")
                 elif m == "book":
                     state(blocked=False)
-                    if (prep := nreq("book")).get("ok") is not True or prep.get("book_available") is not True:
+                    if not (gis(prep := nreq("book"), "ok") and gis(prep, "book_available")):
                         missing("book", "NATIVE_BOOK_PREPARATION_UNVERIFIED")
                         continue
                     ok_bk = False
                     for polls in _QT5:
-                        if nreq("open_book").get("ok") is not True:
-                            if is_open("book_menu_open"):
-                                ok_bk = True
-                                break
-                            missing("book", "NATIVE_BOOK_OPEN_REFUSED")
+                        if gnis(nreq("open_book"), "ok"):
+                            if is_open("book_menu_open"): ok_bk = True
+                            else: missing("book", "NATIVE_BOOK_OPEN_REFUSED")
                             break
                         if poll_flag("book_menu_open", polls):
                             ok_bk = True

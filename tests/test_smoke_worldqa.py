@@ -29,12 +29,11 @@ class WorldQaSmoke(FakeMO2, unittest.TestCase):
   super().setUp()
   md(self.ctx.profile_dir)
  def make_mods(self):
-  spec = _jl(
+  for mod, files in _jl(
       '{"ModA":["SKSE/Plugins/Cool.dll"],"ModB":["SKSE/Plugins/cool.dll","Patch.esp"],"ModC":["SKSE/Plugins'
       '/Other.dll"],"ModD":["Light.esl"],"ModF":["optional/Third.dll"],"ModE":["SKSE/Plugins/Third.dll","Qu'
       'est Mod.esp","Tool.exe"]}'
-  )
-  for mod, files in spec.items():
+  ).items():
    for rel in files:
     put((self.mp(mod) / rel), b"x")
   modops.write_text(self.pf("modlist.txt"), "# header\n+ModA\n-ModC\n+ModB\n+ModD\n+ModF\n+ModE\n")
@@ -47,8 +46,7 @@ class ProfileIniSmoke(WorldQaSmoke):
   ae((False, []), (ini.exists(), sidecars()))
   put(ini, (original := b"[General]\r\nsLanguage=ENGLISH\r\n\r\n[Papyrus]\r\nbEnableLogging=0\r\n"))
   with self.assertRaises(RuntimeError), wq.ProfileIni(ini, wq.ini_overrides()["Skyrim.ini"]):
-   text = ini.read_text("utf-8")
-   at("sStartingConsoleCommand" not in text and "bEnableLogging = 1" in text and "sLanguage=ENGLISH" in text)
+   at("sStartingConsoleCommand" not in (text := ini.read_text("utf-8")) and "bEnableLogging = 1" in text and "sLanguage=ENGLISH" in text)
    raise RuntimeError("probe crashed")
   ae((original, []), (rbytes(ini), sidecars()))
   put(ini, (raw := b"[Papyrus]\nbEnableLogging=0\n"))
@@ -79,9 +77,8 @@ class ProfileIniSmoke(WorldQaSmoke):
 class ScenarioSmoke(unittest.TestCase):
  def test_qa_ini_overrides(self):
   ae({("Papyrus", "bEnableLogging"): "1", ("Interface", "bShowTutorials"): "0"}, (overrides := wq.ini_overrides())["Skyrim.ini"])
-  prefs = overrides["SkyrimPrefs.ini"]
   at(
-      (("0", "0")) == ((prefs[("MAIN", "bSaveOnTravel")], prefs[("MAIN", "bSaveOnRest")]))
+      (("0", "0")) == (((prefs := overrides["SkyrimPrefs.ini"])[("MAIN", "bSaveOnTravel")], prefs[("MAIN", "bSaveOnRest")]))
       and (float(prefs[("SaveGame", "fAutosaveEveryXMins")]) > 1000 and not any(k[1].casefold() == "slocalsavepath" for s in overrides.values() for k in s))
   )
 class QaModSmoke(WorldQaSmoke):
@@ -173,8 +170,7 @@ class QaModSmoke(WorldQaSmoke):
   for label, text, exp in (("loaded", init + "checking plugin C:\\Data\\SKSE\\Plugins\\ModOpsQACoc.dll\n" + loaded + "\n", True), ("absent", init + other, False), ("rejected", init + rejected + "\n", False), ("prev_only", init + loaded + "\n" + init + other, False)):
    with self.subTest(label):
     put(log, text)
-    res = wq.coc_plugin_evidence(_cx, since)
-    ae((exp, loaded if exp else None), (res["loaded"], res["line"]))
+    ae((exp, loaded if exp else None), ((res := wq.coc_plugin_evidence(_cx, since))["loaded"], res["line"]))
   put(log, init + rejected + "\n")
   ae([rejected], wq.coc_plugin_evidence(_cx, since)["rejected_lines"])
   put(log, init + loaded + "\n")
@@ -215,8 +211,8 @@ class GuardSmoke(unittest.TestCase):
       and not ([e for e in ev_pop if e[0] == "key" and e[2] is False and e[3]])
   )
   s_many, _ = self.popup_sender([555] * (wq.WALK_MAX_INTERRUPTIONS + 1))
-  res = wq.walk_phase(s_many, max(20.0, wq.WALK_SECONDS), lambda: False)
-  ae(("NOT_FOREGROUND", wq.WALK_MAX_INTERRUPTIONS), (res["status"], len(res["interruptions"])))
+  ae(("NOT_FOREGROUND", wq.WALK_MAX_INTERRUPTIONS), (
+          (res := wq.walk_phase(s_many, max(20.0, wq.WALK_SECONDS), lambda: False))["status"], len(res["interruptions"])))
   s_fail, _ = self.popup_sender([555])
   res = wq.walk_phase(s_fail, wq.WALK_SECONDS, lambda: "PROCESS_EXIT" if s_fail.refused else False)
   ae(("FAILED", "PROCESS_EXIT", []), (res["status"], res["failure"], res["interruptions"]))
@@ -253,14 +249,12 @@ class CrashMappingSmoke(WorldQaSmoke):
       and ({'formid': '0A001234', 'plugin': 'Patch.esp'} in wq.parse_crash_log(crash_log(HYBRID, plugins=''))['formids'])
   )
   for log, src in ((crash_log(TIB_FALLBACK), "P"), (crash_log(SCAN_ONLY), "S")):
-   p = wq.parse_crash_log(log)
-   ae((["SkyrimSE.exe", "Cool.dll"], src), (p["stack_modules"], p["stack_sources"]["Cool.dll"]))
+   ae((["SkyrimSE.exe", "Cool.dll"], src), ((p := wq.parse_crash_log(log))["stack_modules"], p["stack_sources"]["Cool.dll"]))
   self.make_mods()
   m = wq.map_crash_to_mods(self.ctx, CRASH_LOG)
   ae(("ModE", "dll:Third.dll", "P", "ModA", None, None, "ModB", "ModD"), (m["probable_mod"], m["via"], m["stack_source"], m["modules"]["Cool.dll"],
       m["modules"]["SkyrimSE.exe"], m["modules"]["Other.dll"], m["plugins"]["Patch.esp"], m["plugins"]["Light.esl"]))
-  ms = wq.map_crash_to_mods(self.ctx, crash_log(SCAN_ONLY))
-  ae(("ModA", "S"), (ms["probable_mod"], ms["stack_source"]))
+  ae(("ModA", "S"), ((ms := wq.map_crash_to_mods(self.ctx, crash_log(SCAN_ONLY)))["probable_mod"], ms["stack_source"]))
   idx = wq.ModIndex(self.ctx)
   ae(["ModE"] * 3, [idx.winner(n) for n in ("Third.dll", "Tool.exe", "quest mod.ESP")])
   mf = wq.map_crash_to_mods(self.ctx, CRASH_LOG.replace("Cool.dll", "ntdll.dll").replace("Third.dll", "ucrtbase.dll").replace("Other.dll", "msvcp140.dll"))
@@ -281,12 +275,10 @@ class WorldSignalSmoke(WorldQaSmoke):
   _cx = self.ctx
   for lines in _jl('[[],["event=QA_MENU_OPEN_EVENT"],["menu_blocked=true"],["event=QA_MESSAGE_BOX_OPEN_EVENT_OTHER"]]'):
    with self.subTest(lines=lines), po(wq, "_coc_log_lines", lines): self.assertIsNone(wq.message_box_menu_evidence(_cx, 1))
-  op = "event=QA_MESSAGE_BOX_OPEN_EVENT tid=4"
-  cl = "event=QA_MESSAGE_BOX_CLOSE_EVENT tid=4"
-  for lines, exp in (([op], True), ([op, cl], False), ([cl, op], True)):
+  for lines, exp in (([
+          (op := "event=QA_MESSAGE_BOX_OPEN_EVENT tid=4")], True), ([op, (cl := "event=QA_MESSAGE_BOX_CLOSE_EVENT tid=4")], False), ([cl, op], True)):
    with self.subTest(lines=lines), po(wq, "_coc_log_lines", lines):
-    val = wq.message_box_menu_evidence(_cx, 1)
-    ae((exp, op if exp else None), (bool(val), val["line"] if val else None))
+    ae((exp, op if exp else None), (bool((val := wq.message_box_menu_evidence(_cx, 1))), val["line"] if val else None))
   log = self.ini / 'Logs/Script/Papyrus.0.log'
   new_watch = lambda: (log.unlink(missing_ok=True), wq.SignalWatch(_cx, 0))[1]
   watch = wq.SignalWatch(_cx, 0)
@@ -323,8 +315,7 @@ class WorldSignalSmoke(WorldQaSmoke):
   launched = dt.datetime(2026, 11, 9, 13, 0, 0).timestamp() - 5
   put(log, "[11/09/2026 - 01:00:00PM] VM is freezing...\n[11/09/2026 - 01:00:42PM] VM is thawing...\nVM is freezing...\n")
   os.utime(log, (launched + 100, launched + 100))
-  watch = wq.SignalWatch(_cx, launched)
-  ae((True, [5.0, 47.0, None]), (watch.poll(), [e["line_t"] for e in watch.events]))
+  ae((True, [5.0, 47.0, None]), ((watch := wq.SignalWatch(_cx, launched)).poll(), [e["line_t"] for e in watch.events]))
 def dist(options, choice, p):
  rest = (1 - p) / (len(options) - 1)
  return {o: (p if o == choice else rest) for o in options}
@@ -359,17 +350,16 @@ class LiveAdvisorSmoke(unittest.TestCase):
   at(adv.submit(path, {"stage": "walk", "seconds_since_launch": 1.0, "controller_signal": "menu_settled", "walk_action": None, **state}))
   wait_for(lambda: adv.completed >= n)
  def test_recording_schema_dropping_scratch_and_cap(self):
-  client = FakeSystemOne(script=[{"screen": "loading_screen", "render_defect": 0.25}, {}])
-  adv = self.advisor(client, clock=iter([0.0, 0.5, 1.0, 3.0]).__next__)
+  adv = self.advisor((client := FakeSystemOne(script=[{"screen": "loading_screen", "render_defect": 0.25}, {}])), clock=iter([0.0, 0.5, 1.0, 3.0]).__next__)
   self.judge(adv, 1, "one.png", stage="main_menu_wait", seconds_since_launch=7.5)
   self.judge(adv, 2, "two.png")
   adv.stop()
   adv.join(5)
   first = (ev := adv.evidence())["calls"][0]
-  summary = ev["summary"]
   ae((7.5, "main_menu_wait", "menu_settled", "one.png", 0.5, "loading_screen", 0.25, "none", None, 2, 0, 1.25, 2.0, 0, ["one.png"]), (first["t"],
       first["stage"], first["controller_signal"], first["screenshot"], first["latency_s"], first["answers"]["screen"]["choice"],
-      first["answers"]["render_defect"], first["answers"]["action"]["choice"], first["action_taken"], summary["calls"], summary["unverified"],
+      first["answers"]["render_defect"], first["answers"]["action"]["choice"], first["action_taken"], 
+          (summary := ev["summary"])["calls"], summary["unverified"],
       summary["median_latency_s"], summary["max_latency_s"], summary["actions_taken"], (asked := client.calls[0])["images"]))
   self.assertAlmostEqual(0.9, first["answers"]["screen"]["probabilities"]["loading_screen"], 4)
   ae((_jl('{"screen":"choice","render_defect":"noul","error_text":"noul","action":"choice"}'), {"main_menu", "loading_screen", "in_world", "message_box",
@@ -419,30 +409,26 @@ class LiveAdvisorSmoke(unittest.TestCase):
     if state == "ready": ae(("SystemOneClient", 0), (type(client).__name__, fallback.call_count))
     else: ae("fallback", client), fallback.assert_called_once_with(require_vision=True, auto_start=True)
  def test_unavailable_unverified_and_flagged_summaries(self):
-  idle_ev = wq.LiveAdvisor(FakeSystemOne()).evidence()["summary"]
-  ae((False, 0), (idle_ev["available"], idle_ev["calls"]))
+  ae((False, 0), ((idle_ev := wq.LiveAdvisor(FakeSystemOne()).evidence()["summary"])["available"], idle_ev["calls"]))
   for status in ("down", "busy"):
    with self.subTest(status=status):
-    client = FakeSystemOne(status=status)
-    adv = self.advisor(client)
+    adv = self.advisor((client := FakeSystemOne(status=status)))
     adv.join(5)
     af(adv.submit("a.png", {"stage": "walk"}) or adv.running)
-    ev = adv.evidence()
-    ae(([{"label": "SYSTEMONE_UNVERIFIED", "reason": f"System One is {status}"}], False, 0, 0, [], []), (ev["calls"], ev["summary"]["available"],
+    ae(([{"label": "SYSTEMONE_UNVERIFIED", "reason": f"System One is {status}"}], False, 0, 0, [], []), (
+            (ev := adv.evidence())["calls"], ev["summary"]["available"],
         ev["summary"]["calls"], ev["summary"]["unverified"], ev["summary"]["flagged"], client.calls))
   with po(wq, "_studio_client", se=ImportError("no studio")):
-   adv = self.advisor(None)
-   adv.join(5)
+   (adv := self.advisor(None)).join(5)
   ae("ImportError: no studio", adv.evidence()["calls"][0]["reason"])
   for outcome in ("none", "raise", "malformed"):
    with self.subTest(outcome=outcome):
     client = FakeSystemOne(outcome="answers" if outcome == "malformed" else outcome)
     if outcome == "malformed": client.evaluate = lambda *a, **k: {"screen": {"choice": "in_world"}}
-    adv = self.advisor(client)
-    self.judge(adv)
+    self.judge((adv := self.advisor(client)))
     self.assertIsNone(adv.claim_enter())
-    ev = adv.evidence()
-    ae(("SYSTEMONE_UNVERIFIED", None, 1, 1), (ev["calls"][0]["label"], ev["calls"][0]["answers"], ev["summary"]["calls"], ev["summary"]["unverified"]))
+    ae(("SYSTEMONE_UNVERIFIED", None, 1, 1), (
+            (ev := adv.evidence())["calls"][0]["label"], ev["calls"][0]["answers"], ev["summary"]["calls"], ev["summary"]["unverified"]))
   adv = self.advisor(FakeSystemOne(script=_jl(
       '[{"render_defect":0.6},{"error_text":0.59},{"screen":"message_box"},{"screen":"black_or_frozen"},{"s'
       'creen":"other_window"},{"screen":"console_open"},{"error_text":0.7}]'
@@ -452,9 +438,8 @@ class LiveAdvisorSmoke(unittest.TestCase):
   ), 1): self.judge(adv, n, f"{n}.png", controller_signal=sig)
   adv.frame_failed("SCREENSHOT_TOO_LARGE")
   adv.frame_failed("SCREENSHOT_TOO_LARGE")
-  ev = adv.evidence()["summary"]
   ae(({"SCREENSHOT_TOO_LARGE": 2}, {0: ["render_defect"], 3: ["screen:black_or_frozen"], 4: ["screen:other_window"], 6: ["error_text"]}),
-      (ev["frame_failures"], {f["index"]: f["reasons"] for f in ev["flagged"]}))
+      ((ev := adv.evidence()["summary"])["frame_failures"], {f["index"]: f["reasons"] for f in ev["flagged"]}))
  def test_enter_offers_caps_staleness_and_stop(self):
   enter = {"screen": "message_box", "screen_p": 0.9, "action": wq.ENTER_ACTION, "action_p": 0.9}
   for label, change, offered in _jl(
@@ -463,56 +448,46 @@ class LiveAdvisorSmoke(unittest.TestCase):
       'alse],["in_world",{"screen":"in_world"},false],["console",{"screen":"console_open"},false]]'
   ):
    with self.subTest(label):
-    adv = self.advisor(FakeSystemOne(**{**enter, **change}))
-    self.judge(adv)
+    self.judge((adv := self.advisor(FakeSystemOne(**{**enter, **change}))))
     ae(offered, adv.claim_enter() is not None)
   for confirm in ("ENTER_SENT", "ENTER_INTERRUPTED"):
    with self.subTest(confirm=confirm):
     adv = self.advisor(FakeSystemOne(**enter))
     for n in range(1, 6):
      self.judge(adv, n)
-     rec = adv.claim_enter()
-     ae(n <= 3, rec is not None)
+     ae(n <= 3, (rec := adv.claim_enter()) is not None)
      if rec: adv.confirm_action(rec, confirm)
     ae(3, adv.evidence()["summary"]["actions_taken"])
-  adv = self.advisor(FakeSystemOne(**enter))
-  self.judge(adv)
+  self.judge((adv := self.advisor(FakeSystemOne(**enter))))
   rec = adv.claim_enter()
   self.assertIsNone(adv.claim_enter())
   adv.confirm_action(rec, "REFUSED_NOT_FOREGROUND")
   ae((0, "REFUSED_NOT_FOREGROUND"), (adv.evidence()["summary"]["actions_taken"], adv.evidence()["calls"][0]["action_taken"]))
-  adv = self.advisor(FakeSystemOne(script=[enter, {}]))
-  self.judge(adv, 1)
+  self.judge((adv := self.advisor(FakeSystemOne(script=[enter, {}]))), 1)
   self.judge(adv, 2)
   self.assertIsNone(adv.claim_enter())
-  adv = self.advisor(FakeSystemOne(**enter))
-  self.judge(adv, stage="world_wait")
+  self.judge((adv := self.advisor(FakeSystemOne(**enter))), stage="world_wait")
   ae((None, "message_box"), (adv.claim_enter(), adv.evidence()["calls"][0]["answers"]["screen"]["choice"]))
-  adv = self.advisor(FakeSystemOne(**enter))
-  self.judge(adv)
+  self.judge((adv := self.advisor(FakeSystemOne(**enter))))
   with pn(wq, "ADVISOR_ACT_MAX_AGE", -1): self.assertIsNone(adv.claim_enter())
   ae("STALE_NOT_SENT", adv.evidence()["calls"][0]["action_taken"])
-  gate = threading.Event()
-  c_slow = FakeSystemOne(gate=gate, **enter)
+  c_slow = FakeSystemOne(gate=(gate := threading.Event()), **enter)
   with pn(wq, "ADVISOR_ACT_MAX_AGE", 0.05):
-   adv = self.advisor(c_slow)
-   adv.submit("slow.png", {"stage": "walk"})
+   (adv := self.advisor(c_slow)).submit("slow.png", {"stage": "walk"})
    wait_for(c_slow.started.is_set)
    time.sleep(0.1)
    gate.set()
    wait_for(lambda: adv.completed >= 1)
    self.assertIsNone(adv.claim_enter())
   ae("STALE_NOT_SENT", adv.evidence()["calls"][0]["action_taken"])
-  adv = self.advisor(FakeSystemOne(**enter))
-  self.judge(adv)
+  self.judge((adv := self.advisor(FakeSystemOne(**enter))))
   adv.stop()
   af(adv.claim_enter() or adv.submit("late.png", {"stage": "idle"}))
   adv.join(5)
   adv.evidence()
   af(adv.accepting() or adv.running)
   for hung in (False, True):
-   gate = threading.Event()
-   c_stop = FakeSystemOne(gate=gate, **enter)
+   c_stop = FakeSystemOne(gate=(gate := threading.Event()), **enter)
    adv = wq.LiveAdvisor(c_stop) if hung else self.advisor(c_stop)
    if hung: adv.start()
    adv.submit("hung.png" if hung else "a.png", {"stage": "walk", "seconds_since_launch": 4.0})
@@ -523,8 +498,8 @@ class LiveAdvisorSmoke(unittest.TestCase):
     ev = adv.evidence()
     gate.set()
     adv.join(5)
-    call = ev["calls"][0]
-    ae((1, "SYSTEMONE_UNVERIFIED", "no answer before the join timeout", "hung.png", 4.0, (1, 1, True)), (adv.completed, call["label"], call["reason"],
+    ae((1, "SYSTEMONE_UNVERIFIED", "no answer before the join timeout", "hung.png", 4.0, (1, 1, True)), (adv.completed, 
+            (call := ev["calls"][0])["label"], call["reason"],
         call["screenshot"], call["t"], (ev["summary"]["calls"], ev["summary"]["unverified"], ev["summary"]["worker_still_running"])))
     self.assertGreater(call["latency_s"], 0)
    else:
@@ -573,10 +548,8 @@ class AdvisorWiringSmoke(WorldQaSmoke):
   for env, flags, nodes, exp in (("0", {}, node(True, True), True), ("0", {"no_world_review": True}, node(True, True), False), ("0", {}, node(False, True), False), ("0", {}, node(True, False), False), ("1", {}, node(True, True), False), ("0", {}, mock.Mock(side_effect=OSError), False)):
    with self.subTest(env=env, flags=flags), mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": env}): self.assertIs(exp, wq.advisor_wanted(self.ctx, argparse.Namespace(**{"world_review": False, "no_world_review": False, **flags}), nodes_fn=nodes))
   black = (frame := lambda m, s: {"path": f"{m}.png", "image": {"mean_luma": m, "spread_luma": s, "grid_size": [16, 9], "grid": [m] * 144}})(0.44, 3.45)
-  lit = frame(42.0, 26.0)
-  cap = mock.Mock()
-  waits = mock.Mock(return_value=False)
-  ae(((lit, False), 0, 0), (wq._await_arrival_world_frame(lit, cap, waits), cap.call_count, waits.call_count))
+  ae((((lit := frame(42.0, 26.0)), False), 0, 0), (wq._await_arrival_world_frame(lit, 
+          (cap := mock.Mock()), (waits := mock.Mock(return_value=False))), cap.call_count, waits.call_count))
   cap.side_effect = [black, None, lit]
   ae(((lit, False), 3), (wq._await_arrival_world_frame(black, cap, waits), waits.call_count))
   cap.side_effect = [black, None, (last := frame(0.5, 3.4))]
@@ -693,8 +666,8 @@ class ProbeFlowSmoke(WorldQaSmoke):
   os.utime(oar, (1, 1))
   rb = Path.read_bytes
   with mock.patch.object(Path, "read_bytes", lambda p: (_ for _ in ()).throw(PermissionError("stale absent OAR log denied")) if p == oar else rb(p)): res, _ = self.check_probe(pids=lambda: {4242}, calibrated=True)
-  err = res["evidence"]["action_log_baseline_errors"][oar.name]
-  ae((True, "PASS", ("PermissionError", "stale absent OAR log denied", str(oar))), (bool(res["walk"]["actions"]), res["actions"]["status"], (err["type"],
+  ae((True, "PASS", ("PermissionError", "stale absent OAR log denied", str(oar))), (bool(res["walk"]["actions"]), res["actions"]["status"], (
+          (err := res["evidence"]["action_log_baseline_errors"][oar.name])["type"],
       err["error"], err["path"])))
   oar.unlink()
   order = []
@@ -758,8 +731,8 @@ class ProbeFlowSmoke(WorldQaSmoke):
    put(path, b"synthetic screenshot")
    return {"path": str(path), "image": copy.deepcopy(imgs.get(path.stem, bright)), "size": [64, 36]}
   with po(wq, "capture_window", se=fake_cap): res, calls = self.check_probe(pids=lambda: {4242}, calibrated=True, screenshots_override=True)
-  rec = res["walk"]["occlusion_recovery"]
-  ae((True, 2, True, ["arrival", "after-walk-occluded-1", "after-walk-occluded-2", "after-walk", "final"], bright, 2, True), (rec["triggered"],
+  ae((True, 2, True, ["arrival", "after-walk-occluded-1", "after-walk-occluded-2", "after-walk", "final"], bright, 2, True), (
+          (rec := res["walk"]["occlusion_recovery"])["triggered"],
       rec["attempts"], rec["recovered"], [r["label"] for r in res["screenshots"]], next(r["image"] for r in res["screenshots"] if r["label"] == "after-walk"),
       sum((s, up) == (wq.SCAN["S"], False) for s, up in calls["scan"]), all(Path(r["path"]).is_file() for r in res["screenshots"])))
   with po(wq, "recover_after_walk_occlusion", se=AssertionError("disabled")) as rec_mock: res, calls = self.run_probe(pids=lambda: {4242}, calibrated=True,
@@ -792,8 +765,8 @@ class ProbeFlowSmoke(WorldQaSmoke):
   for fg in (999, None):
    with self.subTest(fg=fg):
     res, calls = self.check_probe(("UNVERIFIED", "MAIN_MENU_TIMEOUT"), pids=lambda: {4242}, loaded=False, foreground=fg, forbid_win32=True)
-    stall = res["stall"]
-    ae((False, {"scan": [], "mouse": []}, {"4242": 0.0}, {"path": "skyrim.dmp"}, True), (stall["thread_dump_sent"], calls, stall["cpu_seconds_in_10s"],
+    ae((False, {"scan": [], "mouse": []}, {"4242": 0.0}, {"path": "skyrim.dmp"}, True), (
+            (stall := res["stall"])["thread_dump_sent"], calls, stall["cpu_seconds_in_10s"],
         stall["minidump"], "thread dump hotkey skipped" in stall["thread_dump_skipped"]))
     self.minidump.assert_called_once_with(_cx, 4242)
   res, calls = self.run_probe(pids=lambda: {4242}, loaded=False, forbid_win32=True)
@@ -823,8 +796,8 @@ class ProbeFlowSmoke(WorldQaSmoke):
   self.assert_inis_restored()
   self.check_probe(pids=lambda: {4242}, stale=True)
   ae(f"# header\n+{wq.COC_MOD}\n+ModA\n-ModC\n".encode(), self.launch_lists["modlist.txt"])
-  rejected = "plugin CocOnLoad.dll (00000001 CocOnLoad 01000010) reported as incompatible during load 0 (handle 0)"
-  res, calls = self.check_probe(("UNVERIFIED", "COC_PLUGIN_NOT_LOADED"), pids=lambda: {4242}, coc={"loaded": False, "line": None, "rejected_lines": [rejected], "log": "skse64.log"})
+  res, calls = self.check_probe(("UNVERIFIED", "COC_PLUGIN_NOT_LOADED"), pids=lambda: {4242}, coc={"loaded": False, "line": None, "rejected_lines": [
+          (rejected := "plugin CocOnLoad.dll (00000001 CocOnLoad 01000010) reported as incompatible during load 0 (handle 0)")], "log": "skse64.log"})
   ae((False, True, "loading", {"scan": [], "mouse": []}, [rejected], ["skyrim_started", "data_loaded"], False), (res["crashed"], res["process_alive"],
       res["stage"], calls, res["evidence"]["coc_on_load"]["rejected_lines"], [e["event"] for e in res["evidence"]["timeline"]],
       "world_signal" in res["evidence"]))
@@ -852,14 +825,13 @@ class ProbeFlowSmoke(WorldQaSmoke):
    with po(_st, "_toolhelp_processes", tbl) as th2, pn(wq.os, "name", "nt"):
     ae(exp, REAL_MO2_RUNNING())
     th2.assert_called_once_with(strict=True)
-  line = "[2026-11-09 10:00:00] [error] console menu not found"
-  res, calls = self.check_probe(("UNVERIFIED", "COC_COMMAND_NOT_DELIVERED"), pids=lambda: {4242}, signal=False, coc_failure=line)
+  res, calls = self.check_probe(("UNVERIFIED", "COC_COMMAND_NOT_DELIVERED"), pids=lambda: {4242}, signal=False, coc_failure=
+          (line := "[2026-11-09 10:00:00] [error] console menu not found"))
   ae(("world", True, line, ["tail line"], {"scan": [], "mouse": []}, False), (res["stage"], res["process_alive"],
       res["evidence"]["coc_on_load"]["failure_line"], res["evidence"]["coc_on_load"]["log_tail"], calls, "world_signal" in res["evidence"]))
   ae("WORLD_UNCALIBRATED", self.run_probe(pids=lambda: {4242}, signal=True, coc_failure="empty command")[0]["reason"])
   put((coc_log := self.ini / "SKSE" / wq.COC_LOG), "[info] started\n[error] event=QA_CONSOLE_NOT_READY\n")
-  mt = coc_log.stat().st_mtime
-  ae(("[error] event=QA_CONSOLE_NOT_READY", None), (wq.coc_command_failure(_cx, mt - 1), wq.coc_command_failure(_cx, mt + 5)))
+  ae(("[error] event=QA_CONSOLE_NOT_READY", None), (wq.coc_command_failure(_cx, (mt := coc_log.stat().st_mtime) - 1), wq.coc_command_failure(_cx, mt + 5)))
   put(coc_log, "[info] command sent\n")
   self.assertIsNone(wq.coc_command_failure(_cx, 0))
   coc_log.unlink()
@@ -887,10 +859,8 @@ class ProbeFlowSmoke(WorldQaSmoke):
   ae(([], 0, "NOT_FOREGROUND", True), (calls["scan"], res["advisor"]["summary"]["actions_taken"], res["reason"],
       "REFUSED_NOT_FOREGROUND" in [c["action_taken"] for c in res["advisor"]["calls"]]))
   res, _ = self.advisor_probe(FakeSystemOne(), foreground=9999, idle=0.3)
-  taken = [Path(c["screenshot"]).name for c in res["advisor"]["calls"]]
-  at(taken and not [n for n in taken if n.startswith("advisor-")])
-  client = FakeSystemOne()
-  res, _ = self.advisor_probe(client, settle=0.5)
+  at((taken := [Path(c["screenshot"]).name for c in res["advisor"]["calls"]]) and not [n for n in taken if n.startswith("advisor-")])
+  res, _ = self.advisor_probe((client := FakeSystemOne()), settle=0.5)
   at(any(Path(c["screenshot"]).name.startswith("advisor-") for c in res["advisor"]["calls"]) and {c["stage"]
       for c in res["advisor"]["calls"]} <= {"main_menu_wait", "menu_settle", "world_wait", "world_settle", "walk", "idle"})
   ae({"stage", "seconds_since_launch", "controller_signal", "walk_action"}, set(client.calls[0]["state"]))
@@ -913,8 +883,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
   ae((["advisor.stop", "game.stop"], len(self.enter_taps(calls))), (order, res["advisor"]["summary"]["actions_taken"]))
   with po(modops, "backup_saves"), self.assertRaises(KeyboardInterrupt): self.advisor_probe(FakeSystemOne(), report=True,
       walk_hook=lambda: (_ for _ in ()).throw(KeyboardInterrupt("walk interrupted")))
-  saved = rjson(self.pf("modops-world.json"))
-  ae(("KeyboardInterrupt: walk interrupted", True), (saved["aborted"], saved["advisor"]["summary"]["available"]))
+  ae(("KeyboardInterrupt: walk interrupted", True), ((saved := rjson(self.pf("modops-world.json")))["aborted"], saved["advisor"]["summary"]["available"]))
  def skse_log(self, *lines):
   put((self.ini / 'SKSE/skse64.log'), "SKSE64 runtime: initialize\n" + "\n".join(lines) + "\n")
  def test_a_plugin_counts_as_loaded_only_when_the_log_never_rejects_it(self):
@@ -944,10 +913,10 @@ class ProbeFlowSmoke(WorldQaSmoke):
   ui = []
   setup = lambda n: (setattr(n.request, "side_effect", lambda cmd, **kw: events.append(cmd) or "req"), setattr(n.restore, "side_effect", lambda **kw: events.append("restore") or {"status": "VERIFIED"}))
   ui_hook = lambda kw: (ui.append((kw["phase"], kw["deadline_s"])), self.fake_clock.__setitem__("now", self.fake_clock["now"] + 900.0 - left_after_menus) if kw["phase"] == "menus" else None)
-  save = lambda *a, **kw: (events.append("save_check"), self.fake_clock.__setitem__("now", self.fake_clock["now"] + save_spends), _jl(
+  return self._visual_run(camera_verdict=lambda g, **kw: {"status": "PASS"}, native_setup=setup, ui_hook=ui_hook, session_s=900.0, save_effect=
+          (lambda *a, **kw: (events.append("save_check"), self.fake_clock.__setitem__("now", self.fake_clock["now"] + save_spends), _jl(
       '{"status":"PASS","reason":"OK","timings":{},"commands":{}}'
-  ))[-1]
-  return self._visual_run(camera_verdict=lambda g, **kw: {"status": "PASS"}, native_setup=setup, ui_hook=ui_hook, session_s=900.0, save_effect=save), events, ui
+  ))[-1])), events, ui
  def _visits_run(self, *, left_after_menus, console_spends=(25.0, 25.0), mcm_spends=100.0, save_spends=45.0, restore_result=None, walk_spends=0.0, capture_spends=0.0, idle_pause=0.0, occluded=False, probe_kwargs=None):
   import modops_combat_qa, test_visits_e18 as visits_tests
   real_stage = wq.run_visits_stage
@@ -974,8 +943,8 @@ class ProbeFlowSmoke(WorldQaSmoke):
   ), ("RENDERED_MENU_EVENT_THEN_SETTLE", 2, 1)), ([{"path": "menu.png"}], ("RENDERED_MENU_EVENT_THEN_SETTLE", None, 1))):
    settles = []
    seq = iter(frames)
-   rendered = po(wq, "main_menu_frame_when_rendered", se=lambda lines, cap, *, settle_s: (settles.append(settle_s), next(seq))[1])
-   res = self._visual_run(camera_verdict=lambda g, **kw: {"status": "PASS"}, extra_patches=(rendered,))
+   res = self._visual_run(camera_verdict=lambda g, **kw: {"status": "PASS"}, extra_patches=(
+           po(wq, "main_menu_frame_when_rendered", se=lambda lines, cap, *, settle_s: (settles.append(settle_s), next(seq))[1]),))
    ae(
        (want, [wq.MAIN_MENU_SETTLE_S] + [0.0] * (len(frames) - 1),),
        ((res["main_menu_signal"]["status"], res["main_menu_signal"].get("attempts"), sum(s.get("path") == "menu.png" for s in res["screenshots"])),
@@ -1008,8 +977,8 @@ class ProbeFlowSmoke(WorldQaSmoke):
     at(seen[1]["history_checkpoint"] is not seen[2]["history_checkpoint"] and seen[1]["closed_world_reference"] is not seen[0]["closed_world_reference"])
    else: at("save_check_cycles" not in res and "diagnostic" not in res)
   import modops_uiqa
-  ui = mock.Mock(return_value={"status": "PASS", "phase": "menus"})
-  with pn(modops_uiqa, "run_ui_checks", ui): res = self._visual_run(camera_verdict=lambda g, **kw: {"status": "PASS"},
+  with pn(modops_uiqa, "run_ui_checks", 
+          (ui := mock.Mock(return_value={"status": "PASS", "phase": "menus"}))): res = self._visual_run(camera_verdict=lambda g, **kw: {"status": "PASS"},
       run_kwargs={"ctx_settings": {"skip_ui_menus": True}})
   ui.assert_not_called()
   at(res["ui_qa"] == {"status": "SKIPPED_DIAGNOSTIC"} and res["status"] != "PASS")
@@ -1063,9 +1032,9 @@ class ProbeFlowSmoke(WorldQaSmoke):
        lambda **kw: events.append("restore") or {"status": "VERIFIED"})), deadline_s=0.5)
   finally: release.set()
   self.assertLess(time.monotonic() - begin, 10)
-  gating = res["camera_qa"][modops_uiqa.CAMERA_GATING_GROUP]
   ae(("VERIFIED", ["equipment_restore", "restore"], "UNVERIFIED", ("UNVERIFIED", "VISUAL_OR_ACTION_QA_UNVERIFIED"), True),
-      (res["qa_equipment_restore"]["status"], [e for e in events if e in ("equipment_restore", "restore")], gating["status"], (res["status"], res["reason"]),
+      (res["qa_equipment_restore"]["status"], [e for e in events if e in ("equipment_restore", "restore")], 
+          (gating := res["camera_qa"][modops_uiqa.CAMERA_GATING_GROUP])["status"], (res["status"], res["reason"]),
       gating["reason"].startswith("JUDGE_NATIVE_SESSION_DEADLINE:")))
   events = []
   res = self._visual_run(camera_verdict=lambda g, **kw: (at(callable(kw.get("time_left"))), events.append("camera"), {"status": "PASS"})[-1],
@@ -1078,15 +1047,14 @@ class ProbeFlowSmoke(WorldQaSmoke):
    res = self._visual_run(camera_verdict=lambda g, **kw: {"status": "PASS"}, native_setup=lambda n, ep=exp_proof: (setattr(n.await_state, "side_effect", wq.NativeQAError("NATIVE_REPLY_TIMEOUT")), setattr(n, "session_expiry_restore", mock.Mock(return_value=ep))))
    ae(("UNVERIFIED", exp_reason, False, exp_proof), (res["status"], res["reason"], "walk" in res, res["qa_equipment_restore"].get("native_session_expired")))
  def test_a_game_that_stops_answering_is_a_freeze_and_keeps_the_report_of_its_threads(self):
-  dead = wq.NativeQAError("NATIVE_REPLY_TIMEOUT")
-  for answers, reason in (((dead, dead), "GAME_FROZEN"), ((dead, "req"), "QA_PLAYER_RESTORE_UNVERIFIED")):
+  for answers, reason in ((((dead := wq.NativeQAError("NATIVE_REPLY_TIMEOUT")), dead), "GAME_FROZEN"), ((dead, "req"), "QA_PLAYER_RESTORE_UNVERIFIED")):
    def setup(n):
     n.reply_timeouts, n.restore.side_effect = 1, dead
     n.request.side_effect = lambda c, **kw: (_ for _ in ()).throw(answers[1]) if kw.get("timeout") == 10.0 and answers[1] is dead else "req"
    with po(wq, "stall_evidence", {"thread_dumps": ["t.log"]}) as stall:
     res = self._visual_run(camera_verdict=lambda g, **kw: {"status": "PASS"}, native_setup=setup)
-   frozen = reason == "GAME_FROZEN"
-   ae(("UNVERIFIED", frozen, {"thread_dumps": ["t.log"]} if frozen else None, frozen), (res["status"], "GAME_FROZEN" in (res["reason"],
+   ae(("UNVERIFIED", 
+           (frozen := reason == "GAME_FROZEN"), {"thread_dumps": ["t.log"]} if frozen else None, frozen), (res["status"], "GAME_FROZEN" in (res["reason"],
        *res.get("secondary_reasons", ())), res["evidence"].get("freeze"), stall.called))
  def test_another_window_takes_the_focus_for_a_moment(self):
   native = mock.Mock()
@@ -1106,8 +1074,8 @@ class ProbeFlowSmoke(WorldQaSmoke):
   add_dll("ModA", "Render.dll"), add_dll("ModA", "Quiet.dll"), add_dll("ModC", "Off.dll")
   put(self.pf("modlist.txt"), "+ModA\n-ModC\n")
   bad = (log := lambda name, line: {"name": name + ".log", "last_line": line})("Render", "[13:20:22.385] [24672] [E] [Host] Present failed")
-  ok = log("Quiet", "[I] fine, 0 errors")
-  ae(("render.dll", "ModA"), wq.freeze_culprit(self.ctx, {"recent_logs": [bad, ok, (off := log("Off", "[error] x"))]}))
+  ae(("render.dll", "ModA"), wq.freeze_culprit(self.ctx, {"recent_logs": [bad, 
+          (ok := log("Quiet", "[I] fine, 0 errors")), (off := log("Off", "[error] x"))]}))
   for rows in ([ok], [off], [bad, log("Quiet", "[critical] y")], []): self.assertIsNone(wq.freeze_culprit(self.ctx, {"recent_logs": rows}), rows)
   def setup(n):
    n.reply_timeouts, n.restore.side_effect = 1, wq.NativeQAError("NATIVE_REPLY_TIMEOUT")
@@ -1119,10 +1087,9 @@ class ProbeFlowSmoke(WorldQaSmoke):
   ae(("UNVERIFIED", "MENU_REACHED", True, True), (res["status"], res["reason"], res["evidence"]["data_loaded"], res["profile_restored"]))
  def test_combat_dll_dialog_skips_ui_qa(self):
   import modops_autodebug, modops_combat_qa
-  dialog = lambda *a, **kw: (setattr(stability.skyrim_dll_dialog, "return_value", {"hwnd": 7}), kw["health_check"](), _jl(
+  for combat, crashed in (((lambda *a, **kw: (setattr(stability.skyrim_dll_dialog, "return_value", {"hwnd": 7}), kw["health_check"](), _jl(
       '{"status":"UNVERIFIED","reason":"GAME_HEALTH","groups":[]}'
-  ))[-1]
-  for combat, crashed in ((dialog, True), ((lambda *a, **kw: _jl('{"status":"UNVERIFIED","reason":"LIGHT_ATTACK_MISS","groups":[]}')), False)):
+  ))[-1]), True), ((lambda *a, **kw: _jl('{"status":"UNVERIFIED","reason":"LIGHT_ATTACK_MISS","groups":[]}')), False)):
    ui = []
    collect = mock.Mock(return_value={"probable_mod": "Bad Mod"})
    with po(modops_combat_qa, "run_combat", se=combat), pn(modops_autodebug, "collect", collect): res = self._visual_run(camera_verdict=lambda g,
@@ -1168,8 +1135,8 @@ class WorldQaSmokeRun(WorldQaSmoke):
    with pn(wq, "live_world_probe", lambda _c, r=reason, s=status, **_k: launches.append(1) or {"reason": r, "status": s, "evidence": {}}), po(modops,
        "backup_saves"): out = wq.world_qa(_cx)
    ae(([1], status), (launches, out["status"]))
-  tail = "; see modops-world.json and modops-worldqa/"
-  ae("in-world QA crashed (DLL_DIALOG); error dialog names A.dll, B.dll; probable mod: unknown" + tail, wq.crash_message(_jl(
+  ae("in-world QA crashed (DLL_DIALOG); error dialog names A.dll, B.dll; probable mod: unknown" + 
+          (tail := "; see modops-world.json and modops-worldqa/"), wq.crash_message(_jl(
       '{"reason":"DLL_DIALOG","dlls":["A.dll","B.dll"],"crash":null}'
   )))
   for src, suffix in (("S", " (stack-scan frame)"), ("P",
@@ -1230,8 +1197,8 @@ def _real_run1_image(label):
 class WorldCalibrationSmoke(WorldQaSmoke):
  @staticmethod
  def synthetic_image(reverse=False):
-  rgb = bytearray(v for y in range(36) for x in range(64) for s in (20 + ((x * 9 + y * 7) % 150),) for v in ((230 - s if reverse else s),) * 3)
-  return wq.frame_metrics(64, 36, bytes(rgb))
+  return wq.frame_metrics(64, 36, bytes(
+          bytearray(v for y in range(36) for x in range(64) for s in (20 + ((x * 9 + y * 7) % 150),) for v in ((230 - s if reverse else s),) * 3)))
  def world_fixture(self):
   epoch = 1700000000.0
   arrival = self.synthetic_image()
@@ -1299,10 +1266,10 @@ class WorldCalibrationSmoke(WorldQaSmoke):
       (normal["status"], (full["status"], full["reason"], full["verified"]), counts["crash"] > 2 and counts["pid"] > 2, (lambda r: (r["status"],
       r["reason"]))(simulate(last_crash=counts["crash"])[0]), (lambda r: (r["status"], r["reason"]))(simulate(last_pid=counts["pid"])[0])))
  def test_visual_grid_and_luma_gates(self):
-  data = self.world_fixture()
-  self.assertGreater(wq.grid_luminance_difference(data["screenshots"][0]["image"], data["screenshots"][1]["image"]), wq.WORLD_MIN_GRID_CHANGE)
-  res = wq.evaluate_world_calibration(data)
-  ae(("PASS", "WORLD_PASS", True, 16, [16, 9], 2304), (res["status"], res["reason"], all(r["passed"] for r in res["checks"].values()), len(res["checks"]),
+  self.assertGreater(wq.grid_luminance_difference(
+          (data := self.world_fixture())["screenshots"][0]["image"], data["screenshots"][1]["image"]), wq.WORLD_MIN_GRID_CHANGE)
+  ae(("PASS", "WORLD_PASS", True, 16, [16, 9], 2304), (
+          (res := wq.evaluate_world_calibration(data))["status"], res["reason"], all(r["passed"] for r in res["checks"].values()), len(res["checks"]),
       data["screenshots"][0]["image"]["grid_size"], data["screenshots"][0]["image"]["sample_count"]))
   data["advisor"] = _jl('{"calls":[{"answers":{"screen":{"choice":"black_or_frozen"}},"error":"disagrees"}],"status":"ERROR","recommendation":"BLOCK"}')
   ae(res, wq.evaluate_world_calibration(data))
@@ -1312,19 +1279,19 @@ class WorldCalibrationSmoke(WorldQaSmoke):
   self.assertAlmostEqual(0.921438, wq.grid_shape_correlation(walk, final), delta=0.001)
   ae(("PASS", "WORLD_PASS"), (wq.evaluate_world_calibration(r1)["status"], wq.evaluate_world_calibration(r1)["reason"]))
   r1["screenshots"][0]["image"], r1["screenshots"][1]["image"], r1["screenshots"][2]["image"] = walk, final, before
-  bad = wq.evaluate_world_calibration(r1)
-  ae((True, False, "UNVERIFIED"), (bad["checks"]["walk_grid_changed"]["passed"], bad["checks"]["walk_shape_changed"]["passed"], bad["status"]))
+  ae((True, False, "UNVERIFIED"), (
+          (bad := wq.evaluate_world_calibration(r1))["checks"]["walk_grid_changed"]["passed"], bad["checks"]["walk_shape_changed"]["passed"], bad["status"]))
   b0 = (sc := self.world_fixture())["screenshots"][0]["image"]
   sc["screenshots"][1]["image"] = {**copy.deepcopy(b0), "grid": [round(v * 1.15 + 33, 2) for v in b0["grid"]], "mean_luma": round(b0["mean_luma"] * 1.15 + 33, 2), "spread_luma": round(b0["spread_luma"] * 1.15, 2)}
-  dec = wq.evaluate_world_calibration(sc)
-  ae((True, False, "UNVERIFIED", True), (dec["checks"]["walk_grid_changed"]["passed"], dec["checks"]["walk_shape_changed"]["passed"], dec["status"],
+  ae((True, False, "UNVERIFIED", True), (
+          (dec := wq.evaluate_world_calibration(sc))["checks"]["walk_grid_changed"]["passed"], dec["checks"]["walk_shape_changed"]["passed"], dec["status"],
       dec["checks"]["walk_shape_changed"]["actual"]["normalized_grid_correlation"] > 0.99))
   dim = self.world_fixture()
   for idx in (1, 2):
    f = dim["screenshots"][idx]["image"]
    f["grid"], f["mean_luma"], f["spread_luma"] = [round(v * 0.12 + 0.5 * (idx - 1), 2) for v in f["grid"]], round(f["mean_luma"] * 0.12 + 0.5 * (idx - 1), 2), round(f["spread_luma"] * 0.12, 2)
-  dec = wq.evaluate_world_calibration(dim)
-  ae((True, True, "PASS"), (dec["checks"]["after_walk_visible"]["passed"], dec["checks"]["final_visible"]["passed"], dec["status"]))
+  ae((True, True, "PASS"), (
+          (dec := wq.evaluate_world_calibration(dim))["checks"]["after_walk_visible"]["passed"], dec["checks"]["final_visible"]["passed"], dec["status"]))
   dim["screenshots"][2]["image"].update(mean_luma=0.0, spread_luma=0.0)
   af(wq.evaluate_world_calibration(dim)["checks"]["final_visible"]["passed"])
   for val in (0, 6, 100):
@@ -1334,27 +1301,24 @@ class WorldCalibrationSmoke(WorldQaSmoke):
    r = self.eval_cal(lambda d, dl=delta: d["screenshots"][1]["image"].__setitem__("grid", [v + dl for v in d["screenshots"][0]["image"]["grid"]]))
    ae(("UNVERIFIED", False), (r["status"], r["checks"]["walk_grid_changed"]["passed"]))
  def test_idle_foreground_crash_and_coc_provenance_gates(self):
-  src = rtxt(Path(wq.__file__))
-  body = src[src.index("walk = walk_phase(sender, walk_seconds"):src.index("res[\"walk\"] = {k: walk[k]")]
+  body = (src := rtxt(Path(wq.__file__)))[src.index("walk = walk_phase(sender, walk_seconds"):src.index("res[\"walk\"] = {k: walk[k]")]
   at(body.index('mark("walk_end")') < body.index('perf_request("perf_sample")') and src.count('mark("walk_end")') == 1 and '"FULL_QA_ROWS_NOT_RUN"' in src)
   for variant, failed in (("identical", "idle_frame_changed"), ("hung", "idle_window_responsive"), ("missing_hung", "idle_window_responsive")):
    d = self.world_fixture()
    if variant == "identical": d["screenshots"][2]["image"] = copy.deepcopy(d["screenshots"][1]["image"])
    elif variant == "hung": d["evidence"]["calibration"]["window"]["hung"] = True
    else: del d["evidence"]["calibration"]["window"]
-   dec = wq.evaluate_world_calibration(d)
-   ae(("UNVERIFIED", False, True), (dec["status"], dec["checks"][failed]["passed"], failed.upper() in dec["reason"]))
+   ae(("UNVERIFIED", False, True), ((dec := wq.evaluate_world_calibration(d))["status"], dec["checks"][failed]["passed"], failed.upper() in dec["reason"]))
    if variant == "missing_hung":
-    arch = wq.evaluate_world_calibration(d, archival_replay=True)
-    ae(("PASS", True), (arch["status"], arch["checks"][failed]["actual"]["historical_replay_exception"]))
+    ae(("PASS", True), (
+            (arch := wq.evaluate_world_calibration(d, archival_replay=True))["status"], arch["checks"][failed]["actual"]["historical_replay_exception"]))
   for mut_fn in (lambda d: (d["evidence"]["timeline"][-1].__setitem__("t", 160), d["evidence"]["calibration"].__setitem__("samples", _jl(
       '[{"t":102,"cpu_s":100},{"t":130,"cpu_s":102},{"t":160,"cpu_s":104}]'
   ))), lambda d: (d["evidence"]["timeline"].insert(-1, {"event": "idle_start", "t": 150}), d["evidence"]["timeline"][-1].__setitem__("t", 210),
       d["evidence"]["calibration"].__setitem__("samples", _jl(
       '[{"t":100,"cpu_s":0},{"t":140,"cpu_s":1000},{"t":150,"cpu_s":1000},{"t":210,"cpu_s":1004}]'
   )))):
-   chk = self.eval_cal(mut_fn)["checks"]["idle_cpu_advanced"]
-   ae((False, 60.0, 4.0), (chk["passed"], chk["actual"]["wall_s"], chk["actual"]["cpu_delta_s"]))
+   ae((False, 60.0, 4.0), ((chk := self.eval_cal(mut_fn)["checks"]["idle_cpu_advanced"])["passed"], chk["actual"]["wall_s"], chk["actual"]["cpu_delta_s"]))
    if chk["actual"]["cpu_per_wall_s"] and abs(chk["actual"]["cpu_per_wall_s"] - 0.0667) < 0.01: self.assertAlmostEqual(0.0667, chk["actual"]["cpu_per_wall_s"], delta=0.0001)
   for vals in ((100, 100, 100), (100, 105, 108)):
    r = self.eval_cal(lambda d, vs=vals: ([s.__setitem__("cpu_s", v) for s, v in zip(d["evidence"]["calibration"]["samples"], vs)], d["evidence"]["calibration"]["samples"][-1].__setitem__("t", 130) if vs[-1] != vs[0] else None))
@@ -1364,19 +1328,17 @@ class WorldCalibrationSmoke(WorldQaSmoke):
   r = self.eval_cal(lambda d: d["evidence"]["foreground"].extend([{"t": 83, "skyrim": False}, {"t": 88, "skyrim": True}]))
   ae(("PASS_UNATTENDED", False, [83.0]), (r["status"], r["checks"]["foreground_entire_walk"]["passed"],
       r["checks"]["foreground_entire_walk"]["actual"]["lost_t"]))
-  r = self.eval_cal(lambda d: (d["evidence"]["foreground"].extend([{"t": 83, "skyrim": False}, {"t": 86, "skyrim": True}]),
+  ae(("PASS", True), ((r := self.eval_cal(lambda d: (d["evidence"]["foreground"].extend([{"t": 83, "skyrim": False}, {"t": 86, "skyrim": True}]),
       d["walk"].__setitem__("interruptions", [_jl(
       '{"lost_t":82.6,"back_t":85.9,"action":"natural","walk_action":"forward","thief_pid":555}'
-  )])))
-  ae(("PASS", True), (r["status"], r["checks"]["foreground_entire_walk"]["passed"]))
+  )]))))["status"], r["checks"]["foreground_entire_walk"]["passed"]))
   for pauses in ([{"lost_t": 60.0, "back_t": 62.0}], [{"lost_t": 82.0, "back_t": 82.0 + wq.WALK_FOREGROUND_RETURN_S + 5}], [{"lost_t": 82.6, "back_t": 85.9}] * (wq.WALK_MAX_INTERRUPTIONS + 1), [{"lost_t": "x", "back_t": 85.9}, {"lost_t": 82.6, "back_t": 85.9}]):
    r = self.eval_cal(lambda d, p=pauses: (d["evidence"]["foreground"].extend([{"t": 83, "skyrim": False}, {"t": 86, "skyrim": True}]), d["walk"].__setitem__("interruptions", p)))
    at(not r["checks"]["foreground_entire_walk"]["passed"] and r["status"] != "PASS")
   af(self.eval_cal(lambda d: (d["evidence"]["foreground"].append({"t": 83, "skyrim": False}), d["walk"].__setitem__("interruptions", [{"lost_t": 82.6,
       "back_t": 85.9}])))["checks"]["foreground_entire_walk"]["passed"])
   for mut, check in ((lambda x: x.__setitem__("crash", {"log": "new-crash.log"}), "no_new_crash_or_dialog"), (lambda x: x.__setitem__("dialog", {"text": "missing DLL"}), "no_new_crash_or_dialog"), (lambda x: x.__setitem__("screenshots", []), "arrival_visible"), (lambda x: x.__setitem__("process_alive", False), "process_alive_at_idle_end")):
-   r = self.eval_cal(mut)
-   ae(("UNVERIFIED", False), (r["status"], r["checks"][check]["passed"]))
+   ae(("UNVERIFIED", False), ((r := self.eval_cal(mut))["status"], r["checks"][check]["passed"]))
   d = self.world_fixture()
   d["evidence"]["coc_on_load"]["command_at"] = (epoch := dt.datetime.fromisoformat(d["evidence"]["launched_at"]).timestamp()) + 5
   d["evidence"]["papyrus_activity"].update(coc_at=epoch + 5, burst_at=epoch + 6, followup_at=epoch + 38)
@@ -1396,8 +1358,7 @@ class WorldCalibrationSmoke(WorldQaSmoke):
   since = time.time() - 5
   put(pap, f"[{dt.datetime.fromtimestamp(since - 30):%m/%d/%Y - %I:%M:%S%p}] main menu script initialized\n")
   self.assertIsNone(wq.papyrus_activity_signal(_cx, since, coc_at=since + 1))
-  since = float(int(time.time()) - 100)
-  cmd_at = since + 17
+  cmd_at = (since := float(int(time.time()) - 100)) + 17
   put(pap, f"[{dt.datetime.fromtimestamp((burst_at := since + 21)):%m/%d/%Y - %I:%M:%S%p}] a script initialized\n" * 25)
   self.assertIsNone(wq.papyrus_activity_signal(_cx, since, coc_at=cmd_at))
   reply = self._quiet_smoke_native_state()
@@ -1420,18 +1381,17 @@ class WorldCalibrationSmoke(WorldQaSmoke):
    with self.subTest(field=field):
     data = self.world_fixture()
     data["startup"], data["evidence"]["profile_size"] = {"pid": 4321}, 0
-    act = data["evidence"]["papyrus_activity"]
-    rep = self._quiet_smoke_native_state()
-    cmd = self._quiet_smoke_coc(act["coc_at"])
-    act.update(followup_source="native_state", native_followup_state=rep, native_followup_started_at=act["burst_at"] + 20, native_coc_commands_at_idle=[cmd])
+    (act := data["evidence"]["papyrus_activity"]).update(followup_source="native_state", native_followup_state=
+            (rep := self._quiet_smoke_native_state()), native_followup_started_at=act["burst_at"] + 20, native_coc_commands_at_idle=[
+            (cmd := self._quiet_smoke_coc(act["coc_at"]))])
     if field == "native_event": cmd["line"] = cmd["line"].replace("COC_SUBMITTED", val)
     elif field == "native_log_timestamp": cmd["line"] = self._quiet_smoke_coc(val)["line"]
     elif field == "native_recorded_timestamp": cmd["at"] = val
     elif field == "profile_size": data["evidence"][field] = val
     elif field in ("native_followup_started_at", "native_coc_commands_at_idle"): act[field] = val
     elif field is not None: rep[field] = val
-    dec = wq.evaluate_world_calibration(data)
-    ae((field is None, "PASS" if field is None else "UNVERIFIED"), (dec["checks"]["papyrus_burst_followup"]["passed"], dec["status"]))
+    ae((field is None, "PASS" if field is None else "UNVERIFIED"), (
+            (dec := wq.evaluate_world_calibration(data))["checks"]["papyrus_burst_followup"]["passed"], dec["status"]))
   ae(("PASS", False), (wq.evaluate_world_calibration(self._same_second_smoke_world())["status"],
       wq.evaluate_world_calibration(self._same_second_smoke_world(with_followup=False))["checks"]["papyrus_burst_followup"]["passed"]))
   for mut in (lambda x: x["evidence"]["papyrus_activity"]["native_followup_state"].__setitem__("pid", 4322), lambda x: x["evidence"].__setitem__("profile_size", 1000), lambda x: x["evidence"]["papyrus_activity"].__setitem__("burst_at", x["evidence"]["papyrus_activity"]["burst_at"] - 1)):
@@ -1472,20 +1432,18 @@ class FocusRecoverySmoke(unittest.TestCase):
  def test_verify_recovery_refusals_and_limits(self):
   rec, state, clock = self.fixture()
   clock.callback = lambda t: state.update(front=_jl('{"hwnd":100,"pid":4242,"exe":"skyrimse.exe","class":"Skyrim"}')) if t >= .5 else None
-  out = rec.wait(limit_s=3, phase="walk")
-  ae((True, "natural", "windowsterminal.exe", 0), (out["back"], out["event"]["action"], out["event"]["thief_exe"], state["attempts"]))
+  ae((True, "natural", "windowsterminal.exe", 0), (
+          (out := rec.wait(limit_s=3, phase="walk"))["back"], out["event"]["action"], out["event"]["thief_exe"], state["attempts"]))
   rec, state, clock = self.fixture()
-  out = rec.wait(limit_s=3)
-  ae((True, "recaptured", 1, 555, False, "none", True), (out["back"], out["event"]["action"], state["attempts"], out["event"]["thief_pid"],
+  ae((True, "recaptured", 1, 555, False, "none", True), (
+          (out := rec.wait(limit_s=3))["back"], out["event"]["action"], state["attempts"], out["event"]["thief_pid"],
       out["event"]["owner_input"], out["event"]["activation_input"], clock.t >= 1))
   clock.t += 0.3
   state["front"] = _jl('{"hwnd":200,"pid":555,"exe":"windowsterminal.exe","class":"terminal"}')
-  sec = rec.wait(limit_s=1)
-  ae((False, True, "rapid_reloss", 1), (sec["back"], rec.disabled, sec["event"]["reason"], state["attempts"]))
+  ae((False, True, "rapid_reloss", 1), ((sec := rec.wait(limit_s=1))["back"], rec.disabled, sec["event"]["reason"], state["attempts"]))
   rec, state, clock = self.fixture()
   clock.callback = lambda t: state.update(last=110) if t >= .5 else None
-  out = rec.wait(limit_s=2)
-  ae(("refused", "owner_input", 0), (out["event"]["action"], out["event"]["reason"], state["attempts"]))
+  ae(("refused", "owner_input", 0), ((out := rec.wait(limit_s=2))["event"]["action"], out["event"]["reason"], state["attempts"]))
   rec, state, _ = self.fixture()
   ae(("owner_input", 0), (rec.wait(limit_s=1.5, owner_input_at_loss=True)["event"]["reason"], state["attempts"]))
   for exe, cls in _jl(
@@ -1515,8 +1473,7 @@ class FocusRecoverySmoke(unittest.TestCase):
   for alt in (False, True):
    rec, state, _ = self.fixture()
    rec._activate = lambda _p, u=alt, st=state: (st.__setitem__("attempts", st["attempts"] + 1), (st.__setitem__("last", 105), (False, "WINDOWS_REFUSED", "alt_tap"))[-1] if u else (False, "WINDOWS_REFUSED"))[-1]
-   out = rec.wait(limit_s=3)
-   ae((False, "WINDOWS_REFUSED", 1, False), (out["back"], out["event"]["reason"], state["attempts"], out["event"]["owner_input"]))
+   ae((False, "WINDOWS_REFUSED", 1, False), ((out := rec.wait(limit_s=3))["back"], out["event"]["reason"], state["attempts"], out["event"]["owner_input"]))
    if alt: ae("alt_tap", out["event"]["activation_input"])
   for sit in _jl('["owner","credential","appframe","dialog","unknown","disabled","rapid","limit"]'):
    rec, state, _ = self.fixture()
@@ -1526,8 +1483,7 @@ class FocusRecoverySmoke(unittest.TestCase):
    elif sit == "rapid": rec._recovered_at = 0.0
    elif sit == "limit": rec.events = [{}, {}, {}]
    rec._activate = mock.Mock(side_effect=AssertionError("activator must never run"))
-   out = rec.wait(limit_s=1.5, owner_input_at_loss=sit == "owner")
-   ae((False, "none"), (out["back"], out["event"]["activation_input"]))
+   ae((False, "none"), ((out := rec.wait(limit_s=1.5, owner_input_at_loss=sit == "owner"))["back"], out["event"]["activation_input"]))
   rec, state, clock = self.fixture()
   clock.callback = lambda t: state.update(alive=False) if t >= .5 else None
   ae(("PROCESS_EXIT", 0), (rec.wait(limit_s=5)["failure"], state["attempts"]))

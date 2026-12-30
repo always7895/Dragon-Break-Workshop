@@ -50,8 +50,8 @@ def apply_defaults(ctx, spec, *, snapshot, restore, installed_names=()):
     result = {"status": "CURRENT", "files": len((_c0 := resolved["files"])), "classic": resolved["classic"]}
     if not _c0: return result
     digest = {rel: sha256_bytes(data) for rel, data in sitems(_c0)}
-    receipt_path = target / RECEIPT
-    if is_dict((previous := read_json_or(receipt_path, {}, encoding="utf-8"))) and geq(previous, "files", digest) and all(isf(target / rel) for rel
+    if is_dict((previous := read_json_or(
+            (receipt_path := target / RECEIPT), {}, encoding="utf-8"))) and geq(previous, "files", digest) and all(isf(target / rel) for rel
             in digest): return result
     snap = snapshot(ctx, mods=[target.name])
     try:
@@ -277,11 +277,10 @@ def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_s
                  judge=None, sleep=time.sleep, now=time.monotonic, slot=SAVE_SLOT, on_hook=None):
     markers = tuple((_c0 := spec.get)("start_location_markers") or START_MARKERS)
     exact = tuple(gseq(refs, "start_cells"))
-    saves = Path(saves_dir)
     budget = int(_c0("timeout_seconds", 900))
     _b0 = (evidence := {"status": "UNVERIFIED", "steps": []}).update
     open_pids = []
-    _unlink_save_pair(saves, slot)
+    _unlink_save_pair((saves := Path(saves_dir)), slot)
     before = snapshot_saves(saves)
     def start():
         open_pids.append((pid := launch()))
@@ -291,8 +290,7 @@ def run_ap_cycle(spec, *, saves_dir, active, refs, launch, close, sender, read_s
             open_pids.remove(pid)
             close(pid)
     try:
-        pid = start()
-        _hook(on_hook, "main_menu", pid)
+        _hook(on_hook, "main_menu", (pid := start()))
         _exec_steps(resolve_steps({"steps": MENU_STEPS}, saves_dir=saves), sender, pid, sleep, on_hook=on_hook)
         sleep(float(_c0("ap_start_wait", 30)))
         drive_ap(sender, pid, refs, judge=judge, sleep=sleep, on_hook=on_hook)

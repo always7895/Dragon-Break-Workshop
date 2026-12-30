@@ -16,9 +16,8 @@ EASYNPC_DEFAULTS = {**manifest("easynpc")["defaults"], **pick_k(manifest("easynp
 BODY_PARTS = _QT17
 BODYSLIDE_TREE_PARTS = vt(manifest("bodyslide"), "tree_parts")
 def stage_standalone_tool(ctx, exe):
-    source = Path(exe).parent
     target = tl_p(ctx, STAGED_TOOL_DIR)
-    for src in sorted(filter(isf, grglob(source))):
+    for src in sorted(filter(isf, grglob((source := Path(exe).parent)))):
         rel = src.relative_to(source)
         old = src.stat()
         if cfin(rel.parts[0], _QT15): continue
@@ -378,8 +377,7 @@ def build_lod_tools(ctx, automation, paths, work, preset):
              "idle_wait_seconds": gi(automation, "idle_wait_seconds", 1800), "output_dir": out, "allowed_switches": LOD_SWITCHES,
              "final_log": {"required": gl(required, key), "errors": LOD_LOG_ERRORS}, **flow}
         if key in NATIVE_OUTPUT_DIRS:
-            nd = exe.parent / NATIVE_OUTPUT_DIRS[key]
-            upd_k(t, 'native_output_dir completion_ready', nd, lambda d=nd, o=out: _has_files(d) or _has_files(o))
+            upd_k(t, 'native_output_dir completion_ready', (nd := exe.parent / NATIVE_OUTPUT_DIRS[key]), lambda d=nd, o=out: _has_files(d) or _has_files(o))
         if key == "xlodgen": upd_k(t, 'worlds args', worldspaces, [*t['args'], '-autoload', '-autoexit'])
         if key in COMPLETION_DIALOGS: t["completion_dialog"] = COMPLETION_DIALOGS[key]
         tools.append(t)
@@ -405,12 +403,11 @@ def autogen_lod(ctx, spec, hooks, *, snapshot, restore, free_ram_gb=None, execut
     fingerprint = lod_fingerprint(ctx, trees := modops_rules.scan(ctx))
     mods = m2(ctx, "mods")
     state = read_state(state_path := pf(ctx, "modops-lod-auto.json"))
-    same = geq(state, "input_fingerprint", fingerprint)
     kept = gmap((st_tools := gmap(state, "tools")), "xlodgen")
     due = {k: _tool_due(ctx, k, trees, grass=grass) for k in LOD_TOOL_ORDER}
     failed = kept.get("reason") if _terrain_kept(st_tools) and geq(kept, "tried",
             sub2(due, "xlodgen", 0)) else ""  # it ran on these very inputs and failed
-    if same and geq(state, "status",
+    if (same := geq(state, "input_fingerprint", fingerprint)) and geq(state, "status",
             "CURRENT") and nany((why for k, (_, why) in due.items() if k != "xlodgen" or not failed)) and lod_chain_state(ctx)["complete"]:
         return {"status": "CURRENT", "fingerprint": fingerprint, **({"reason": failed} if failed else {})}
     if same and gin(state, "status", REJECTED_STATES): return {"status": "REJECTED", "fingerprint": fingerprint, "reason": state.get("reason")}
@@ -463,6 +460,7 @@ def autogen_lod(ctx, spec, hooks, *, snapshot, restore, free_ram_gb=None, execut
             result["reason"] = why + ("" if "地形 LOD 維持原狀" in why else "；遠處地形 LOD 維持原狀，其他 LOD 照常")
             return mk('status reason mod tried', "KEPT", result["reason"], old if isd(mods / old) else None, tried)
         if failed and sub2(due, "xlodgen", 1): skipped["xlodgen"] = keep_terrain(failed, kept.get("tried"))
+        def _reg(m): register_fresh_output(ctx, m, "lod", state_path, fingerprint)
         for key, tool in zip(LOD_TOOL_ORDER, built):
             own, why = _tool_due(ctx, key, trees, "RAN", grass) if key not in skipped else _QT105
             if not why:
@@ -470,12 +468,13 @@ def autogen_lod(ctx, spec, hooks, *, snapshot, restore, free_ram_gb=None, execut
                 restamp[key] = _rec_p(mods, sub2(skipped, key, 'mod'))
             if key in skipped:
                 _c2 = results[key] = skipped[key]
-                if _enable_lod_mod(_c0, (mod_name := _c2['mod'])) and 'reused' in _c2: _c2["was_disabled"] = True
+                was_dis = _enable_lod_mod(_c0, (mod_name := _c2['mod']))
                 if "reused" in _c2:
+                    if was_dis: _c2["was_disabled"] = True
                     act = cfs(active_plugins_list(_c0))
-                    if (_c2.get("was_disabled") or not (geq(state, "status", "CURRENT") and same and cfo(g2(st_tools, key, "mod")) == cf(mod_name or ""))
+                    if (was_dis or not (geq(state, "status", "CURRENT") and same and cfo(g2(st_tools, key, "mod")) == cf(mod_name or ""))
                             or any(ncf(p) not in act for p in _plugins(mods / mod_name))):
-                        register_fresh_output(ctx, mod_name, "lod", state_path, fingerprint)
+                        _reg(mod_name)
                 continue
             tdir = vp(tool, "exe").parent
             ev_p = work / f"{key}-evidence.json"
@@ -490,7 +489,7 @@ def autogen_lod(ctx, spec, hooks, *, snapshot, restore, free_ram_gb=None, execut
             if key == "dyndolod" and grass:  # it remembers the worlds of its last run, and a tick set twice is none: it opens with an empty list again
                 unlink_ok(tdir / "Edit Scripts/DynDOLOD/Presets/DynDOLOD_SSE_Default.ini")
                 upd_k(tool, 'setup_steps start_steps grass', [dict(MODULE_SELECTION)], [], {"preset": preset, **grass})
-            with LodOutputsHidden(_c0, [*hidden_outputs([t for t in built if vnin(t, "key", {**skipped, **results})]), *later], dependents) as hidden:
+            with LodOutputsHidden(_c0, hidden_outputs([t for t in built if vnin(t, "key", {**skipped, **results})]) + later, dependents) as hidden:
                 tool["hidden_outputs"] = list(hidden.hidden)
                 try:
                     try: ev = run_gui_tool(hooks, tool, evidence_path=ev_p)
@@ -511,13 +510,13 @@ def autogen_lod(ctx, spec, hooks, *, snapshot, restore, free_ram_gb=None, execut
                     results[key] = keep_terrain(('xLODGen 沒有完成（%s）' % exc), None if str(exc).startswith(_QT7) else own)
             if ev is None: continue
             ev["hidden_outputs"] = tool["hidden_outputs"]
-            inst = install_output(ctx, snapshot, restore, produced_output_dir(tool), resolve_output_mod(mods, tool["output_mod"]),
-                schema="modops.lod-auto.v1", fingerprint=fingerprint, extra={"tool": key, "preset": preset, "tool_inputs": own}, move=True)
-            _enable_lod_mod(_c0, (_c1 := inst["mod"]))
+            _enable_lod_mod(_c0, (_c1 := 
+                    (inst := install_output(ctx, snapshot, restore, produced_output_dir(tool), resolve_output_mod(mods, tool["output_mod"]),
+                schema="modops.lod-auto.v1", fingerprint=fingerprint, extra={"tool": key, "preset": preset, "tool_inputs": own}, move=True))["mod"]))
             if key == "xlodgen": _drop_plugins(ctx, {cf(_c1) + ".esp"})  # an older output loaded its archives with this plugin
             ap(installed_snaps, _c1, inst.get("snapshot"))
             results[key] = {"evidence": ev["status"], **inst}
-            register_fresh_output(ctx, _c1, "lod", state_path, fingerprint)
+            _reg(_c1)
         for path in restamp.values(): write_state(path, {**read_state(path), "input_fingerprint": fingerprint})  # a reused output joins this chain
         if nv(chain := lod_chain_state(ctx, _terrain_kept(results)), "complete"):
             raise AutogenError("LOD_CHAIN_INCOMPLETE: " + ("missing " + jc(chain["missing"]) if chain["missing"]
@@ -569,9 +568,8 @@ def _drop_plugins(ctx, plugin_names):
         except OSError: continue
         if (kept := [l for l in lines if scf(l.lstrip("*")) not in plugin_names]) != lines: atomic_replace_bytes(target, enc_u(jn(kept) + "\n"))
 def forgive_failures(ctx):
-    folder = pf(ctx)
     now = modops_rules.program()
-    if geq(read_state(folder / "modops-program.json"), "program", now): return
+    if geq(read_state((folder := pf(ctx)) / "modops-program.json"), "program", now): return
     for name, inputs in _QT5:
         state = read_state(path := folder / ('modops-%s-auto.json' % name))
         terrain = g2(state, "tools", "xlodgen") if name == "lod" else None
@@ -582,8 +580,8 @@ def forgive_failures(ctx):
     write_state(folder / "modops-program.json", {"program": now})
 def _face_history(app_dir): return _os_or(lambda: rtext_s(app_dir / "Profile.log").splitlines(), []) if app_dir else []
 def own_faces(app_dir, state):
-    return [*(kept := gor(state, "choices", {"own": [], "lines": None if state else 0}))["own"], *([] if vno(kept, "lines") else lflt(_QR106.search,
-            _face_history(app_dir)[kept["lines"]:]))]
+    return list((kept := gor(state, "choices", {"own": [], "lines": None if state else 0}))["own"]) + (
+        [] if vno(kept, "lines") else lflt(_QR106.search, _face_history(app_dir)[kept["lines"]:]))
 def autogen_easynpc(ctx, spec, hooks, *, snapshot, restore, execute=True):
     if ng(spec := spec or {}, "enabled"): return {"status": "DISABLED"}
     mods = m2(ctx, "mods")
@@ -619,7 +617,6 @@ def autogen_easynpc(ctx, spec, hooks, *, snapshot, restore, execute=True):
     toolpins.require("easynpc", exe)
     toolpins.check_dotnet("easynpc", exe)
     if not execute: return {"status": "NEEDS_GENERATION", "fingerprint": fingerprint, "disabled": _dis(False)}
-    cfg = {**EASYNPC_DEFAULTS, **{k: v for k, v in spec.items() if k in EASYNPC_DEFAULTS}}
     rm_tree((work := m2(ctx, 'modops/autogen/easynpc')))
     mkdirs(out := work / "output")
     write_state(state_path, {**state, "choices": {"own": own, "lines": None}})  # None: a run that never ended leaves no choices of a person behind
@@ -627,12 +624,12 @@ def autogen_easynpc(ctx, spec, hooks, *, snapshot, restore, execute=True):
         if ng(state, "choices"): shutil.copy2(app_dir / "Profile.log", app_dir / "Profile.before-dragonbreak.log")
         atomic_replace_bytes(app_dir / "Profile.log", enc_u(j0((l + "\n" for l in own))))
     started_wall = time.time()
-    direct_log = exe.parent / cfg["log"]
+    direct_log = exe.parent / (cfg := {**EASYNPC_DEFAULTS, **{k: v for k, v in spec.items() if k in EASYNPC_DEFAULTS}})["log"]
     def log_resolver():
         return direct_log if isf(direct_log) or app_dir is None or nisd(app_dir) else cands[-1] if (cands := sk(
             (p for p in app_dir.glob("Log_*.txt") if isf(p) and fmtime(p) >= started_wall - 2), fmtime)) else direct_log
-    tool = {"label": "easynpc", "exe": str(exe), "args": list(cfg["args"]), "log_path": log_resolver, "idle_wait_seconds": int(_c0("idle_wait_seconds", 1800)),
-            **pick_k(cfg, _QT4), **{k: vi(cfg, k) for k in _QT3}}
+    tool = {**mk("label exe args log_path idle_wait_seconds", "easynpc", str(exe), list(cfg["args"]), log_resolver,
+                 int(_c0("idle_wait_seconds", 1800))), **pick_k(cfg, _QT4), **{k: vi(cfg, k) for k in _QT3}}
     result = {"status": "RUNNING", "fingerprint": fingerprint}
     try:
         with _modops().lod_outputs_disabled(ctx):
@@ -648,7 +645,7 @@ def autogen_easynpc(ctx, spec, hooks, *, snapshot, restore, execute=True):
                 roots.append(cp)
             cands = []
             since = started_wall - 2
-            for f in (f for root in roots if isd(root) for f in root.iterdir()):
+            for f in (f for root in roots for f in root.iterdir()):
                 if nisd(f) or f.is_symlink() or ncf(f) == output_mod.casefold(): continue
                 marker = info if isf(info := f / "build_info.json") else (esp := f / "NPC Appearances Merged.esp")
                 if nisf(marker) or (marker is esp and not cf_start(f.name, "npc merge ")) or (fmtime(marker) < since and fmtime(f) < since): continue

@@ -24,9 +24,9 @@ def _unverified(path, reason, gate_reason): return mk('status reason detail path
 def gate_oar(text):
     lines = text.splitlines()
     errors = [l[:300] for l in lines if ((sev := _severity(l)) in _QT16 or (sev is None and rx_b(_QR100, l)))]
-    blocks = sum(1 for l in lines if _OAR_BLOCK.search(l))
     return {"errors": len(errors), "error_lines": errors[:MAX_LISTED],
-        "replacement_blocks": blocks, "status": "UNVERIFIED" if (bad := bool(errors) or blocks < 1) else "PASS",
+        "replacement_blocks": 
+            (blocks := sum(1 for l in lines if _OAR_BLOCK.search(l))), "status": "UNVERIFIED" if (bad := bool(errors) or blocks < 1) else "PASS",
         "reason": "OAR_LOG_GATE" if bad else "OAR_LOG_CLEAN", "blocking": bad,
         **({"detail": "errors" if errors else "no Creating replacement animations block"} if bad else {})}
 def bdi_baseline_pairs(allow): return {(cf(p.get("kind", "event")), cf((p["name"] if "name" in p else p["event"])),
@@ -175,7 +175,7 @@ def gate_papyrus(text, allow=None, since=None):
              or not (scs := _papyrus_scripts(e["frames"])) or any(s.lower().startswith("modopsqa") for s in scs)]
     errors = sum(vlow(e, "message").startswith("error:") for e in entries)
     kinds = Counter(f"{_papyrus_script(e['frames'])}: " + _QR115.sub("#", m)[:200]
-                    for e in unlisted if not (m := e["message"]).lower().startswith("warning:"))
+                    for e in unlisted if nsw((m := e["message"]).lower(), "warning:"))
     evidence = ['errors={} stack_blocks={} unlisted={} blocking={}'.format(errors, len(blocks), len(unlisted), len(fatal))]
     for e in unlisted[:MAX_LISTED]:
         evidence += ['[{}] {}'.format(e['stamp'], e['message'])[:300], *(f"    {f}"[:300] for f in e["frames"][:2])]
@@ -200,8 +200,8 @@ def _lgf(lv, msg): return '[{}] {}'.format(lv, msg)[:300]
 def gate_community_shaders(text, *, expect_fg=True):
     if not (rows := _cs_rows(text)): return _e4_unverified("CS_FORMAT_UNKNOWN")
     errors = [_lgf(lv, msg) for lv, msg in rows if _cs_is_error(lv, msg)]
-    fg = [msg for _, msg in rows if _CS_FRAMEGEN.search(msg)]
-    ev = ['errors={} frame_generation={} upscaler={}'.format(len(errors), len(fg), len((up := [msg for _, msg in rows if _CS_UPSCALER.search(msg)]))),
+    ev = ['errors={} frame_generation={} upscaler={}'.format(len(errors), len(
+            (fg := [msg for _, msg in rows if _CS_FRAMEGEN.search(msg)])), len((up := [msg for _, msg in rows if _CS_UPSCALER.search(msg)]))),
             *errors[:MAX_LISTED]]
     if errors: return _g("FAIL", "CS_INIT_OR_COMPILE_ERROR", ev, errors=len(errors))
     return _e4_unverified("CS_ACTIVE_NOT_CONFIRMED", detail=missing, evidence=ev) if (missing := ",".join(n for n, found in ((("frame_generation", fg),
@@ -217,20 +217,18 @@ def gate_cs_cht(text):
 def gate_grass_cache(text):
     from modops_ngio import CACHE_ENABLED_LINE, CACHE_INDEX_RE
     text = _last_session(text, "NGIO-NG v")
-    errors = [l.strip()[:300] for l in text.splitlines() if _NGIO_ERROR.search(l)]
     idx = re.findall(CACHE_INDEX_RE, text)
-    helper = "Grass Cache Helper NG detected" in text
-    ev = ['helper={} enabled={} indexed_files={} worldspaces={} errors={}'.format(helper, CACHE_ENABLED_LINE in text, sub2(idx, -1, 0) if idx else 0,
-        sub2(idx, -1, 1) if idx else 0, len(errors)), *errors[:MAX_LISTED]]
+    ev = ['helper={} enabled={} indexed_files={} worldspaces={} errors={}'.format(
+            (helper := "Grass Cache Helper NG detected" in text), CACHE_ENABLED_LINE in text, sub2(idx, -1, 0) if idx else 0,
+        sub2(idx, -1, 1) if idx else 0, len((errors := [l.strip()[:300] for l in text.splitlines() if _NGIO_ERROR.search(l)]))), *errors[:MAX_LISTED]]
     return _g('FAIL', 'GRASS_CACHE_RUNTIME_ERROR', ev, runtime_evidence='UNVERIFIED') if errors else _g('PASS', 'GRASS_CACHE_LOADED', ev,
             runtime_evidence='VERIFIED') if helper and CACHE_ENABLED_LINE in text and idx and (int(sub2(idx, -1,
             0)) > 0) else _e4_unverified('GRASS_CACHE_NOT_CONFIRMED', evidence=ev, runtime_evidence='UNVERIFIED')
 def gate_trp(text):
     if not (rows := _cs_rows(text, "TheosRenderPipeline v")): return _e4_unverified("TRP_FORMAT_UNKNOWN")
     errors = [_lgf(lv, msg) for lv, msg in rows if lv in _QT12]
-    loaded = any("TheosRenderPipeline loaded" in m for _, m in rows)
-    nr = any(_TRP_NR_ACTIVE.search(m) for _, m in rows)
-    ev = ['loaded={} nr_active={} dlssg_active={} errors={}'.format(loaded, nr, (fg := any(_TRP_FRAMEGEN.search(m) for _, m in rows)), len(errors)),
+    ev = ['loaded={} nr_active={} dlssg_active={} errors={}'.format((loaded := any("TheosRenderPipeline loaded" in m for _, m in rows)), 
+            (nr := any(_TRP_NR_ACTIVE.search(m) for _, m in rows)), (fg := any(_TRP_FRAMEGEN.search(m) for _, m in rows)), len(errors)),
             *errors[:MAX_LISTED]]
     return _g('FAIL', 'TRP_RUNTIME_ERROR', ev, errors=len(errors), nr_active=nr, dlssg_active=fg) if errors else _g('PASS', 'TRP_CLEAN_ACTIVE', ev,
             nr_active=nr, dlssg_active=fg) if loaded else _e4_unverified('TRP_INIT_NOT_CONFIRMED', evidence=ev)
@@ -311,7 +309,7 @@ def evaluate_e4(ctx, launched_at, *, allow=None):
     for name, path, prefix, fn in specs:
         try:
             text, prob = read_run_log(path, launched_at)
-            row = fn(text) if text is not None else _e4_unverified(f"{prefix}_{prob}")
+            row = fn(text) if text is not None else _e4_unverified('{}_{}'.format(prefix, prob))
         except Exception as exc: row = _e4_unverified(f"{prefix}_ERROR", error=_err(exc))
         out[name] = {**({"runtime_evidence": "UNVERIFIED"} if name == "grass_cache" else {}), **row, "path": str(path)}
     return {**out, "skse_inactive": _try(lambda: gate_skse_inactive(ini_skse, launched_at), _e4_unverified("SKSE_INACTIVE_ERROR"), Exception)}
@@ -370,8 +368,7 @@ def diagnose_crash_log(path_or_dir, *, since=None):
             assets, _uniq(((a or b).upper() for a, b in _CRASH_FORMID.findall(text)), 40), hints)
 def triage_rule_logs(mo2_root, profile_dir, skse_log_dir):
     from modops import implicit_game_plugins
-    ini = _try(lambda: rtext(Path(mo2_root, "ModOrganizer.ini"), "utf-8-sig"), "", OSError)
-    game = _QR128.search(ini)
+    game = _QR128.search((ini := _try(lambda: rtext(Path(mo2_root, "ModOrganizer.ini"), "utf-8-sig"), "", OSError)))
     if active := cfs(active_plugins_list(profile_dir)):  # no plugins.txt: nothing can be attributed
         active |= cfs(implicit_game_plugins(SimpleNamespace(game=vp(game, 1) if game else None)))
     total = dict.fromkeys(_QT10, 0)
@@ -428,7 +425,6 @@ def _dget(m, *ks):
 def classify_live_failures(res, *, tour_receipt=None):
     res = as_dict(res)
     e4 = _dget((gates := _dget(res, "log_gates")), "e4")
-    tour = tour_receipt or {}
     findings = []
     seen = set()
     shots = gseq(res, "screenshots")
@@ -473,7 +469,7 @@ def classify_live_failures(res, *, tour_receipt=None):
         if rsn in _QT134: _b("mcm_ini_drift", rsn, "mcm_ini_sync", sh)
         if rsn == "MAP_VIEWPORT_BLANK_OR_HAZE": _b("render_display_config", rsn, "display_tune", sh)
         if nm.startswith("mcm"): _b("mcm_ini_drift", f"MCM_CHECK_{nm.upper()}", "mcm_ini_sync", [rsn or nm])
-    for row in (ts if is_seq(ts := tour.get("settings")) else ()):
+    for row in (ts if is_seq(ts := (tour := tour_receipt or {}).get("settings")) else ()):
         if is_seq(row) and lge(row, 3) and vnin(row, 1, (None, row[2])):
             _b("mcm_ini_drift", f"INI_DRIFT_{row[0]}", "mcm_ini_sync", ['{}: want={} got={}'.format(*row[:3])], sev="warning")
     for k in _QT5:
@@ -516,7 +512,7 @@ def classify_live_failures(res, *, tour_receipt=None):
         if ndict(row) or gnin(row, "status", _QT2): continue
         for df in gseq(row, "defects"):
             fc, tn, act = _TOUR_DEFECT_CLASS.get(df, _QT1)
-            _b(fc, f"TOUR_{df.upper()}", act, [f"{sid}: {df}"], tn, "blocking" if vin(row, "status", _QT0) else "warning",
+            _b(fc, f"TOUR_{df.upper()}", act, ['{}: {}'.format(sid, df)], tn, "blocking" if vin(row, "status", _QT0) else "warning",
                     mods[0] if (mods := gseq(_dget(row, "mods"), df)) else None)
     return mk('schema status failure_classes findings',
         "modops.live-diagnosis.v1", "DEFECTS_FOUND" if findings else "CLEAN", sorted(plks(findings, "failure_class")), findings)

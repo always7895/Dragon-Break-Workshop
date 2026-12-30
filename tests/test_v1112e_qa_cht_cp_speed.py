@@ -75,6 +75,7 @@ class WaveV1112eTrack3Tests(FakeMO2, unittest.TestCase):
         e = c[str(vis["w.esp"]["path"])]
         g1 = rules.inputs(self.ctx, "grass")["~bos_grass"]
         put(mp("S") / "meshes/o_SWAP.ini", "[F]\nSTAT 0x9|0xA\n")
+        g2, pg_in = rules.inputs(self.ctx, "grass")["~bos_grass"], rules.inputs(self.ctx, "pgpatcher")
         snap = rules.pre_run_merkle_snapshot(self.ctx)
         no_marks_pre = not self.pf(rules.MARKS).exists()
         t0 = next(iter(snap))
@@ -82,16 +83,30 @@ class WaveV1112eTrack3Tests(FakeMO2, unittest.TestCase):
         rules.decide(self.ctx, t0, "stale", start="RAN")
         inv_pre = self.ctx._pre_run_merkle is None
         r1, r2 = lod.build_lod_patch(self.ctx, order, vis), lod.build_lod_patch(self.ctx, order, vis)
+        # Downstream ModOps - * and ModOps_CHT_Overrides.esp must NOT disturb LOD patch fingerprint/output
+        self._puts(((mp("ModOps - CHT Fill") / "ModOps - CHT Fill.esp", pb([_ec([], wf=[sb("CNAM", pk("<I", 77))])], [SKY])),
+                    (mp(tr.CHT_OVERRIDES_MOD) / tr.CHT_OVERRIDES_ESP, pb([], [SKY]))))
+        o_ds, v_ds = self._prof("ModOps_CHT_Overrides|ModOps - CHT Fill|O|D|W|S".split("|"),
+                                ["W.esp", "DynDOLOD.esp", "Occlusion.esp", "ModOps - CHT Fill.esp", tr.CHT_OVERRIDES_ESP])
+        r_ds = lod.build_lod_patch(self.ctx, o_ds, v_ds)["status"]
+        # Localized 0x80 pw FULL stripped when non-localized lr lacks FULL; lr MHDT preserved without Occlusion.esp
+        self._puts(((mp("WL") / "WL.esp", pb([gp("WRLD", rc("WRLD", 60, [
+            sb("EDID", z("T")), sb("FULL", pk("<I", 42)), sb("CNAM", pk("<I", 9))]))], [SKY], localized=True)),
+                    (mp("DL") / "DynDOLOD.esp", pb([gp("WRLD", rc("WRLD", 60, [
+            sb("EDID", z("T")), sb("MHDT", b"\x09" * 8), sb("RNAM", pk("<IIII", 0, 1, 0x900, 0))]))], [SKY]))))
+        o_l2, v_l2 = self._prof(["DL", "WL"], ["WL.esp", "DynDOLOD.esp"])
+        r_l2 = lod.build_lod_patch(self.ctx, o_l2, v_l2, out_dir=self.base / "lod2")
+        b_l2 = (self.base / "lod2" / lod.LOD_PATCH_ESP).read_bytes()
         self.ctx.dry = True
         r_dry = lod.build_lod_patch(self.ctx, order, vis)["status"]
         self.ctx.dry = False
         r_emp = lod.build_lod_patch(self.ctx, [SKY, "W.esp"], vis)["status"]
         with open(mp(lod.LOD_PATCH_MOD) / lod.LOD_PATCH_ESP, "wb") as _: pass
         r_emp2 = lod.build_lod_patch(self.ctx, [SKY, "W.esp"], vis)["status"]
-        eq((4, vis["w.esp"]["path"].stat().st_mtime_ns, g1, "", "GENERATED", "CURRENT", "DRY_RUN", "EMPTY", "EMPTY"),
-           (len(e), e[1], rules.inputs(self.ctx, "grass")["~bos_grass"], hit_why, r1["status"], r2["status"], r_dry, r_emp, r_emp2))
-        pg_in = rules.inputs(self.ctx, "pgpatcher")
+        eq((4, vis["w.esp"]["path"].stat().st_mtime_ns, g1, "", "GENERATED", "CURRENT", "CURRENT", "GENERATED", "DRY_RUN", "EMPTY", "EMPTY"),
+           (len(e), e[1], g2, hit_why, r1["status"], r2["status"], r_ds, r_l2["status"], r_dry, r_emp, r_emp2))
         ok(no_marks_pre and inv_pre and not (mp(lod.LOD_PATCH_MOD) / lod.LOD_PATCH_ESP).exists()
+           and b"FULL" not in b_l2 and b"MHDT\x08\x00" + b"\x09" * 8 in b_l2
            and "base.bsa" in pg_in and "pluginextra.bsa" in pg_in
            and fp1 != cp.fingerprint(order, vis, exclusions=("dyndolod.esm", "dyndolod.esp", "occlusion.esp"))
            and all(len(r) == 6 for r in rules._tree(mp("S"), False)) and rules._racily_clean(time.time_ns(), 1, 1)
@@ -141,6 +156,7 @@ class WaveV1112eTrack3Tests(FakeMO2, unittest.TestCase):
         an0, seq = lv.analyse(order, vis), iter(range(0x800, 0x900))
         par, kids = lv.split_over_255(lv.analyse(order, vis, split_over_255=True)["plan"][0], lambda: next(seq))
         co = cp.decode_sub("NPC_", "COED", pk("<III", 0x900, 0xFFFFFFFF, 0), [SKY], "A.esp", lambda _: "NPC_")
+        co0 = cp.decode_sub("NPC_", "COED", pk("<III", 0x900, 0, 0), [SKY], "A.esp", lambda _: "NPC_")
         # Null COED owner & LVLG stay 0x00000000 even when own_idx > 0
         null_p = mp("NullL") / "NullL.esp"
         put(null_p, pb([gp("LVLI", rc("LVLI", 0x01000801, [
@@ -149,29 +165,55 @@ class WaveV1112eTrack3Tests(FakeMO2, unittest.TestCase):
         nl_rec = lv.read_lists(null_p)["lists"][("nulll.esp", 0x801)]
         _, nl_raw = lv.row_record({"key": ("nulll.esp", 0x801), "entries": nl_rec["entries"], "record": nl_rec}, lambda k: k[1], own_idx=2)
         qh, sc, ca = pk("<hhH", 5, 2, 0), lambda n: pk("<H", len(n)) + n.encode() + b"\0\0\0", lambda b: ("CTDA", [bytes([b]) + b"\0" * 31])
+        qfrag = qh + b"\0" + pk("<HHHIIHHH", 0, 0, 1, 0, 0x123, 5, 2, 0)
         # CTDA CIS1 preservation + dangling trailing OR cleared when appending loser clause
         c_cis = cp._merge_ctda_clauses([ca(0)], [ca(1), ("CIS1", [b"vA\0"])], [ca(2), ("CIS1", [b"vB\0"])])
         for err_rx, fn in (
             ("COED_OWNER_NOT_NPC", lambda: cp.decode_sub("NPC_", "COED", pk("<III", 0x900, 3, 0), [SKY], "A.esp", lambda _: "FACT")),
             ("", lambda: cp._vmad_scan(qh + b"\0", "NPC_", "VMAD", strict_end=True)),
+            ("VMAD_NOT_SCRIPTS_ONLY", lambda: cp.vmad_parse(qfrag, "QUST")),
+            ("QUST_VMAD_HAS_FRAGMENTS", lambda: cp.merge_qust_vmad(qh, qh, qfrag)),
             ("QUST_ALST_MISMATCH", lambda: cp.merge_qust_vmad(qh, qh, qh, alst_match=False)),
         ):
             with self.assertRaisesRegex(cp.Skip, err_rx):
                 fn()
+        ac0 = b"\0" * 18 + pk("<H", 1 << 8) + b"\0" * 4
+        mk_n = lambda sp: gp("NPC_", rc("NPC_", 0x850, [sb("EDID", z("N")), sb("ACBS", ac0), sb("TPLT", pk("<I", 0)),
+                                                        sb("SPCT", pk("<I", 1)), sb("SPLO", pk("<I", sp))]))
+        mk_s = lambda n: gp("SPEL", rc("SPEL", 0x860, [sb("EDID", z("S")), sb("EFID", pk("<I", 0x20)), *[sb("EFIT", b"\0" * 12)] * n]))
+        self._puts(((self.game / "Data" / SKY, pb([mk_n(0x10), mk_s(1)])),
+                    (mp("LA") / "LA.esp", pb([mk_n(0x11), mk_s(2)], [SKY])),
+                    (mp("WB") / "WB.esp", pb([mk_n(0x12), mk_s(1)], [SKY]))))
+        o_br, v_br = self._prof(["WB", "LA"], ["LA.esp", "WB.esp"])
+        m_br = cp.scan_order(o_br, v_br)
+        for mv_ in m_br.values(): mv_["masters_set"] = {x.casefold() for x in mv_["masters"]}
+        p_br, ot_br = {x.casefold(): i for i, x in enumerate(o_br)}, cp.type_lookup(m_br)
+        with cp.Reader(m_br) as rdr_br:
+            w_br = cp.Worlds(m_br, p_br, rdr_br, ot_br)
+            b_rec = lambda rk_, sub_, cls_, tgs_: cp.build_record(
+                {"rk": rk_, "winner": "wb.esp", "later_gen": [], "forwards": [
+                    {"sub": sub_, "loser": "la.esp", "base": "skyrim.esm", "class": cls_, "reason": "R", "tags": tgs_}]},
+                rdr_br, m_br, ot_br, p_br, w_br)
+            it_npc = b_rec(("skyrim.esm", 0x850, b"NPC_"), "SPLO", "FORWARD_TAGGED", ["Actors.Spells"])
+            it_spl = b_rec(("skyrim.esm", 0x860, b"SPEL"), "EFID", "FORWARD_A", [])
         v3 = {f"m{i}.esp": {"name": f"M{i}.esp", "path": Path(f"M{i}.esp")} for i in range(260)}
         o3 = [f"M{i}.esp" for i in range(260)]
         it = [("lvl", {"key": (f"m{i}.esp", 1), "type": "LVLI", "entries": [], "record": {"lvlg": None}}) for i in range(260)]
         big_l = [("lvl", {"key": ("m0.esp", 1), "type": "LVLI", "entries": [(("m0.esp", 1), 1, 1, None, (0, 0, 0))] * 600, "record": {"lvlg": None}})]
-        eq((0, 1, 2, 2, 260, ("skyrim.esm", 0x900), pk("<II", 0xFFFFFFFF, 0), (2, [], (17,)), 2, 4,
-            b"\x22\0", None, b"\2\0", [253, 7], [250, 10], 1, 4, 0, b"vA\0", b"vB\0"), (
+        eq((0, 1, 2, 2, 260, ("skyrim.esm", 0x900), pk("<II", 0xFFFFFFFF, 0), None, (2, [], (17,)), 2, 4,
+            b"\x22\0", b"\x20\0", b"\x22\0", b"\x82\0", None, b"\2\0", [253, 7], [250, 10], 1, 4, 0, b"vA\0", b"vB\0", False, True, []), (
             len(an0["plan"]), len(an0["skipped"]), len(kids), len(par["entries"]), sum(len(k["entries"]) for k in kids),
-            co[0].key, co[1], cp._vmad_scan(qh + b"\0" + pk("<HHHIIHHH", 0, 0, 1, 0, 0x123, 5, 2, 0), "QUST", "VMAD", strict_end=True),
+            co[0].key, co[1], co0[1].key, cp._vmad_scan(qfrag, "QUST", "VMAD", strict_end=False),
             struct.unpack_from("<H", cp.merge_qust_vmad(qh, pk("<hhH", 5, 2, 1) + sc("W"), pk("<hhH", 5, 2, 1) + sc("L")), 4)[0],
             len(cp._merge_ctda_clauses([ca(0)], [ca(1), ca(0)], [ca(2), ca(4)])),
-            cp._merge_cell_data(b"\0\0", b"\x20\0", b"\2\0"), cp._merge_cell_data(b"\0\0", b"\0\0", b"\x20\0", water_only=True),
-            cp._merge_cell_data(b"\0\0", None, b"\2\0"),
+            cp._merge_cell_data(b"\2\0", b"\2\0", b"\x20\0"), cp._merge_cell_data(b"\0\0", b"\0\0", b"\x22\0"),
+            cp._merge_cell_data(b"\0\0", b"\x20\0", b"\2\0", force_water=True),
+            cp._merge_cell_data(b"\2\0", b"\x80\0", b"\2\0", water_only=True, force_water=True),
+            cp._merge_cell_data(b"\0\0", b"\0\0", b"\2\0", water_only=True, force_water=False),
+            cp._merge_cell_data(b"\0\0", None, b"\2\0", force_water=True),
             [len(p) for p in cp.partition(it, o3, v3)[0]], [len(p) for p in cp.partition(it, o3, v3, max_masters=250, jaccard=True)[0]],
             len(cp.partition(big_l, o3, v3, max_new_records=2)[1]), len(c_cis), c_cis[0][1][0][0] & 1, c_cis[1][1][0], c_cis[3][1][0],
+            it_npc["unchanged"], it_spl["unchanged"], it_spl["applied"],
         ))
         ok(len(cp.LAYOUT) >= 55 and "AMMO" not in cp.LAYOUT and nl_rec["lvlg"] == (None, 0)
            and b"COED\x0c\x00" + b"\0" * 12 in nl_raw
@@ -232,21 +274,26 @@ class WaveV1112eTrack3Tests(FakeMO2, unittest.TestCase):
 
     def test_t3_5_agi_qa_udr_seq_face_hud_ledger_bisect_done(self):
         eq, ok, mp = self.assertEqual, self.assertTrue, self.mp
-        bc = rc("CELL", 0x900, [sb("EDID", z("I")), sb("DATA", b"\1\0"), sb("LTMP", pk("<I", 0x10))], flags=0x20000)
-        wr = lambda ch: gp("CELL", gp(0, gp(0, bc + gp(0x900, gp(0x900, ch, 9), 6), 3), 2))
+        bc = rc("CELL", 0x900, [sb("EDID", z("I")), sb("FULL", pk("<I", 1)), sb("DATA", b"\1\0"), sb("LTMP", pk("<I", 0x10))], flags=0x20000)
+        pf_c = rc("CELL", 0x900, [sb("EDID", z("I"))], flags=0x4000)
+        wr = lambda ch, c_=bc: gp("CELL", gp(0, gp(0, c_ + gp(0x900, gp(0x900, ch, 9), 6), 3), 2))
         q_dial = gp("DIAL", rc("DIAL", 0x01000812, []) + gp(0x01000812, rc("INFO", 0x01000813, []), 7))
+        str_tbl = pk("<IIII", 1, 13, 1, 0) + b"WhiterunHall\0"
         self._puts((
             (self.game / "Data" / SKY, pb([wr(
                 rc("REFR", 0x901, [sb("NAME", pk("<I", 16)), sb("DATA", pk("<6f", 1, 2, 3, 0, 0, 0)), sb("XTEL", b"\0" * 4), sb("XLKR", pk("<II", 0, 1))])
-                + rc("ACHR", 0x902, [sb("NAME", pk("<I", 17)), sb("DATA", pk("<6f", 4, 5, 6, 0, 0, 0))], flags=0x400))])),
-            (mp("Del") / "Del.esp", pb([wr(rc("REFR", 0x901, [], flags=32) + rc("ACHR", 0x902, [], flags=0x420))], [SKY])),
+                + rc("ACHR", 0x902, [sb("NAME", pk("<I", 17)), sb("DATA", pk("<6f", 4, 5, 6, 0, 0, 0))], flags=0x400))], localized=True)),
+            (self.game / "Data/Strings/Skyrim_english.strings", str_tbl),
+            (mp("Del") / "Del.esp", pb([wr(rc("REFR", 0x901, [], flags=32) + rc("ACHR", 0x902, [], flags=0x420), pf_c)], [SKY])),
+            (mp("Del") / "DisabledOpt.esp", pb([], [SKY])),
             (mp("QM") / "Q.esp", pb([gp("QUST", rc("QUST", 0x810, [sb("EDID", z("SQ")), sb("DNAM", b"\1\0")])),
                                      q_dial, gp("STAT", rc("STAT", 0x811, [sb("MODL", z("custom/miss.nif"))]))], [SKY])),
             (mp("QM2") / "Mcm.esp", pb([gp("QUST", rc("QUST", 0x820, [sb("EDID", z("M")), sb("DNAM", b"\1\0")]))], [SKY])),
             (mp("OarM") / "meshes/actors/character/animations/OpenAnimationReplacer/S/1/config.json", '{"priority":10}'),
         ))
         order, vis = self._prof(["QM2", "QM", "Del"], ["Del.esp", "Q.esp", "Mcm.esp"])
-        ur = vfs.build_udr_undelete_patch(self.ctx, jl('{"udr":{"winning":[{"origin":"Skyrim.esm","object_id":"000901","plugin":"Del.esp"}],'
+        ur = vfs.build_udr_undelete_patch(self.ctx, jl('{"udr":{"winning":[{"origin":"Skyrim.esm","object_id":"000901","plugin":"Del.esp"},'
+            '{"origin":"Skyrim.esm","object_id":"000999","plugin":"DisabledOpt.esp"}],'
             '"winning_persistent":[{"origin":"Skyrim.esm","object_id":"000902","plugin":"Del.esp"}]}}'), order, vis)
         ub = (mp(vfs.UDR_PATCH_MOD) / "ModOps_UDR_Undelete_1.esp").read_bytes()
         sr = vfs.build_seq_overrides(self.ctx, order, vis, have_assets=set())
@@ -303,7 +350,8 @@ class WaveV1112eTrack3Tests(FakeMO2, unittest.TestCase):
             lg.gate_render_flicker([100, 30, 100])["status"],
             {d["code"] for d in wq.visual_blocking_defects(uq_f)}, att, dr_dry["status"], hud_mounted, clean_saved, bs["culprit"], bs_c["culprit"], g_st,
         ))
-        ok(b"XESP" in ub and b"XTEL" not in ub and b"XLKR" not in ub and b"LTMP" in ub and ub.count(b"CELL") == 2
+        ok(b"XESP" in ub and b"XTEL" not in ub and b"XLKR" not in ub and b"LTMP" in ub and b"WhiterunHall\0" in ub
+           and b"DisabledOpt.esp" not in ub and ub.count(b"CELL") == 2
            and pk("<f", -3e4) in ub and pk("<f", 6.0) in ub and not (mp(vfs.UDR_PATCH_MOD) / "ModOps_UDR_Undelete_1.esp").exists()
            and not (mp(vfs.SEQ_MOD) / "Seq/Q.seq").exists()
            and ff._fg_k(SimpleNamespace(plugins={}), ("foo.esl", "00001234"))[0].endswith("/00000234.nif")

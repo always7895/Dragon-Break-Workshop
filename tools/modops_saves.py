@@ -79,8 +79,8 @@ def unsafe(save, old, new, active, leaving=()):
         scripts = _save_scripts(vs(save, "path"), sub2(save, "key", 1)) if (have := {k for files in (was, now) for table in (files.loose,
                 files.packed) for k in table}) else {}
         for key in sorted((was.plugins.keys() | now.plugins.keys()) & save["plugins"]) + sorted(have & scripts.keys()):
-            before = active.winner(key)
-            if None not in (before, (mine := was.winner(key))) and before != mine: continue  # another mod's copy is in use, before and after
+            if None not in (
+                    (before := active.winner(key)), (mine := was.winner(key))) and before != mine: continue  # another mod's copy is in use, before and after
             if (after := now.winner(key) or active.winner(key, leaving)) is None: why.append(key)
             elif before != after and (before or key in have):
                 if (held := scripts.get(key)) is None:
@@ -142,9 +142,8 @@ def hold(ctx, rows, entries):
     def leave_out(key, why):
         waiting[row["name"]] = {"change": "add", "why": why, "wanted": _wanted((row := by.pop(key)))}
     used = _installed(ctx)
-    leaving = [n for n in used if by.get(n.casefold(), {"profile_disabled": True}).get("profile_disabled")] if save else []
     active = _active(ctx)
-    gone = cfs(leaving)
+    gone = cfs((leaving := [n for n in used if by.get(n.casefold(), {"profile_disabled": True}).get("profile_disabled")] if save else []))
     for name in leaving:
         if not (why := unsafe(save, [mods / name], [], active, gone)): continue
         row = gd(raw, name.casefold())
@@ -174,9 +173,8 @@ def hold(ctx, rows, entries):
     if getattr(ctx, "command", "go") in _QT105 and (state or waiting): _store(ctx, {**state, "waiting": waiting})
     return lvals(by)
 def guard(ctx, entry, staged):
-    name = entry["name"]
     save = playthrough(ctx)
-    item = g2(load(ctx), "waiting", name)
+    item = g2(load(ctx), "waiting", (name := entry["name"]))
     folder = mp(ctx, name)
     if not (item and vne(item, "change", "remove") and _same(item["wanted"], _wanted(entry))):
         used = [folder] if cfin(name, cfs(enabled_mods(ctx.profile_dir))) else []
@@ -248,9 +246,8 @@ def notice(ctx):
     if waiting := _c0("waiting"): _b0(_say(ctx, "waiting", len(waiting)))
     return j0(said)
 def backup(ctx):
-    root = bk_p(ctx, "played")
     today = time.time()
-    index = read_json_or(root / "index.json", {})
+    index = read_json_or((root := bk_p(ctx, "played")) / "index.json", {})
     wanted = {time.strftime("%Y%m%d-%H%M%S-", time.localtime(_mtime(path))) + path.stem: path for path in own_saves(ctx)}
     both = srev({*index, *wanted})  # the name starts with the time
     new = 0
@@ -263,8 +260,7 @@ def backup(ctx):
         hashes = {}
         try:
             for source in sources:
-                part = root / (name + source.suffix + ".part")
-                shutil.copy2(source, part)
+                shutil.copy2(source, (part := root / (name + source.suffix + ".part")))
                 digest = hash_file(source)
                 if hash_file(part) != digest: raise OSError(f"save copy differs: {source.name}")
                 ap(staged, part, root / (name + source.suffix))

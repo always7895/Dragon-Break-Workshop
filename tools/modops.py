@@ -4210,10 +4210,10 @@ def generate_conflict_patch(ctx, entries=None):
         if isd(output): _rmtree(output)
         _conflict_patch_rows(ctx, [])
         return _log_ret("[conflict-patch] disabled by scale.conflict_patch", {"status": "DISABLED"})
-    skip_mods = {cp.MOD_NAME.casefold(), modops_lod.LOD_PATCH_MOD.casefold()}
+    skip_mods = {cp.MOD_NAME.casefold(), modops_lod.LOD_PATCH_MOD.casefold(), tr.CHT_OVERRIDES_MOD.casefold()}
     visible = conflicts.plugin_paths(ctx.mo2, ctx.game, (enabled := [m for m in conflicts.ordered_mods(ctx.profile_dir) if cf(m) not in skip_mods]))
     ours = {cp.part_name(n).casefold() for n in range(1, 33)}
-    skip_own = ours | {modops_lod.LOD_PATCH_ESP.casefold()}
+    skip_own = ours | {modops_lod.LOD_PATCH_ESP.casefold(), tr.CHT_OVERRIDES_ESP.casefold()}
     active = cf_excl(tr.active_plugins(ctx.profile_dir), skip_own)
     names = []
     seen = set()
@@ -4238,7 +4238,7 @@ def generate_conflict_patch(ctx, entries=None):
         pfm('[conflict-patch] warning: masterlist pin is {} day(s) old', pin_info['age_days'])
     hashes = _json_dict((cache_file := _pf(ctx, "modops-conflict-patch-hashes.json")))
     before = dict(hashes)
-    lod_excl = {"dyndolod.esm", "dyndolod.esp", "occlusion.esp", "modops_lod_patch.esp"}
+    lod_excl = {"dyndolod.esm", "dyndolod.esp", "occlusion.esp", "modops_lod_patch.esp", tr.CHT_OVERRIDES_ESP.casefold()}
     generated = (set(conflicts.generator_owners(_mod(ctx),
             mods=enabled)) | set(conflicts.GENERATOR_PLUGIN_NAMES) | {p.casefold() for p in order if cf_start(p, "modops - ")} | lod_excl)
     data_roots = ([gm(ctx, "Data")] if ga(ctx, "game") else []) + [_mod(ctx, m) for m in enabled]

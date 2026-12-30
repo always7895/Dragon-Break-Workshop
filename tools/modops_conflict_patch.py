@@ -52,9 +52,8 @@ def _bits3(b, w, l): return (w & ~(b & ~l)) | (l & ~b)
 def _merge_cell_data(b_d, w_d, l_d, *, water_only=False, force_water=False):
     bv, wv, lb = (int.from_bytes((x or b"\0\0").ljust(2, b"\0")[:2], "little") for x in (b_d, w_d, l_d))
     tail = (w_d or b"")[2:]
-    if water_only: return None if not (lb ^ bv) & 2 else _pk("<H", (wv & ~2) | (lb & 2)) + tail
-    mv = _bits3(bv, wv, lb)
-    return _pk("<H", (mv & ~2) | (lb & 2) if force_water else mv) + tail
+    if water_only: return _pk("<H", (wv & ~2) | (lb & 2)) + tail if force_water and ((lb ^ wv) & 2 or (lb ^ bv) & 2) else None
+    return _pk("<H", (_bits3(bv, wv, lb) & ~2) | ((lb if force_water else wv) & 2)) + tail
 def _merge_ctda_clauses(base, winner, loser):
     def _or(it): return bool(it[1] and is_by(b0 := sub2(it, 1, 0)) and b0 and b0[0] & 1)
     def _no_or(it): return (it[0], [bytes([sub2(it, 1, 0)[0] & ~1]) + sub2(it, 1, 0)[1:], *it[1][1:]]) if _or(it) else it
@@ -119,7 +118,7 @@ def _vmad_scan(raw, rtype="?", tag="VMAD", strict_end=False):
     ver = num("<h")
     if (fmt := num("<h")) not in _QT104: raise ls()
     scripts = _read_scripts(fmt)
-    if pos < end and rtype == "QUST" and ver >= 5:
+    if pos < end and not strict_end and rtype == "QUST" and ver >= 5:
         take(1)
         frag_cnt = num("<H")
         s()
@@ -139,7 +138,7 @@ def vmad_parse(raw, rtype="?", tag="VMAD"): return _vmad_scan(raw, rtype, tag, T
 def merge_qust_vmad(base_raw, win_raw, lose_raw, *, alst_match=True):
     _sk(not alst_match, "QUST_ALST_MISMATCH")
     def _sp(raw):
-        fmt, sc, _ = _vmad_scan(raw, "QUST", "VMAD", True)
+        fmt, sc, _ = _vmad_scan(raw, "QUST", "VMAD", False)
         _sk((sub2(sc, -1, 'end') if sc else 6) != len(raw), "QUST_VMAD_HAS_FRAGMENTS")
         return fmt, {cfk(it, "name"): raw[s:it["end"]] for s, it in zip((6, *(plki(sc, "end"))), sc)}
     (bf, bc), (wf, wc), (lf, lc) = map(_sp, (base_raw, win_raw, lose_raw))
@@ -169,10 +168,10 @@ def decode_sub(rtype, tag, payload, masters, own, owner_type=None, strings=None)
         _sk(lne(payload, 12), msg)
         owner, rest = _upf("<II", payload)
         if not owner:
-            _sk(rest not in (0, 0xFFFFFFFF), "COED_OWNER_NOT_NPC")
+            _sk(rest not in {0, 0xFFFFFFFF}, "COED_OWNER_NOT_NPC")
             return [payload]
         _sk(owner_type is None or owner_type(key := resolve(owner, masters, own)) != "NPC_", "COED_OWNER_NOT_NPC")
-        return [F(key), payload[4:]] if rest == 0xFFFFFFFF else [F(key), F(resolve(rest, masters, own)), payload[8:]]
+        return [F(key), payload[4:]] if rest == 0xFFFFFFFF else [F(key), F(None if not rest else resolve(rest, masters, own)), payload[8:]]
     if kind in _QT17:
         _sk(vok(spec, 1) and lne(payload, spec[1]), msg)
         return [payload] if kind == "raw" else _split(payload, spec[2], masters, own, 0)
@@ -255,7 +254,7 @@ class Reader:
     def strings(self, pk):
         if not g0(self.meta[pk], "flags") & 0x80: return
         if pk not in self.tables:
-            if self._str_idx is None: self._str_idx = _build_str_idx(uniq([*self.roots, *self.fallback]))
+            if self._str_idx is None: self._str_idx = _build_str_idx(uniq(self.roots + self.fallback))
             self.tables[pk] = StringTables(sub2(self.meta, pk, "path"), self.roots, self.fallback, index=self._str_idx)
         return self.tables[pk].resolve
 class StringTables:
@@ -394,8 +393,7 @@ def probes_match(probes, data_roots, game_root=None):
             got = facts.list_dir(arg)
             if (sorted(got) if is_list(got) else got) != want: return False
         elif kind == "f":
-            found = _one_file(arg)
-            if (None if found is None else bool(found)) != want: return False
+            if (None if (found := _one_file(arg)) is None else bool(found)) != want: return False
         elif kind == "c":
             found = _one_file(arg)
             try: got = B.file_crc32(found) if found else None
@@ -507,7 +505,7 @@ def analyse(order, visible, generated, tagger, *, meta=None):
                 for sub, rows in per_sub.items():
                     for loser, (cls, reason) in R.classify_group(rtype, sub, winner, R.untagged_kind(wg.get(sub), wbg.get(sub), equal=same), rows,
                             masters, pos, sub in atoms or _con_whitelisted(rtype, sub)).items():
-                        row_reason[f"{cls}|{reason}"] += 1
+                        row_reason['{}|{}'.format(cls, reason)] += 1
                         row_classes.append(cls)
                         row_here.append([cls, reason, sub])
                         if cls in (_con_FORWARD_TAGGED,
@@ -591,7 +589,8 @@ def _items(name, dsubs):
     return [tuple(i) if is_list(i) else i for i in items]
 def _validate_effects(rtype, dsubs):
     def _b(c, k): _sk(c, 'INVALID_EFFECT_GRAMMAR {}:{}'.format(rtype, k))
-    _b(nany(t == "OBND" and leq(p, 1) and is_by(p[0]) and leq(p[0], 12) for t, p in dsubs), "OBND")
+    obnds = [p for t, p in dsubs if t == "OBND"]
+    _b((rtype not in {"SPEL", "ENCH"} and not obnds) or any(not (leq(p, 1) and is_by(p[0]) and leq(p[0], 12)) for p in obnds), "OBND")
     state, count = _QT105  # 0=expect EFID, 1=expect EFIT, 2=after EFIT, 3=after CTDA
     for t, _ in dsubs:
         if t == "EFID":
@@ -722,38 +721,41 @@ def build_record(plan, reader, meta, owner_type, positions, worlds=None):
         _sk(vin(fw, "loser", sub2(meta, winner, "masters_set")), "WINNER_MASTERS_LOSER")
         if name := family_of(rtype, sub := fw["sub"]): push(by_family, name, fw)
         elif forwardable(rtype, sub): push(by_single, sub, fw)
-        elif sub not in DERIVED_SUBS and nsw(sub, "~"): _nt(f"{rtype}.{sub}", "UNSUPPORTED_GROUP")
+        elif sub not in DERIVED_SUBS and nsw(sub, "~"): _nt('{}.{}'.format(rtype, sub), "UNSUPPORTED_GROUP")
     for sub, fws in by_single.items():
-        lbl = f"{rtype}.{sub}"
+        lbl = '{}.{}'.format(rtype, sub)
         if gen_changed([sub]): _nt(lbl, "GENERATOR_CHANGED_GROUP")
         else:
             try:
-                fw = max(fws, key=lambda x: positions[x["loser"]])
-                new = _decode_all(_rr(fw["loser"]), owner_type, tags := set(g2(ATOMS, rtype, sub, (sub,))))
+                new = _decode_all(_rr((fw := max(fws, key=lambda x: positions[x["loser"]]))["loser"]), owner_type, tags := set(g2(ATOMS, rtype, sub, (sub,))))
                 if sub == "ACBS":
                     w_a = _sub(wrec, b"ACBS")
                     _sk(not new or not w_a or llt(l_a := sub2(new[0], 1, 0), 20) or llt(w_a, 20) or l_a[18:20] != w_a[18:20], "TEMPLATE_FLAGS_DIFFER")
                     if (b_a := _sub(_rr(fw["base"]), b"ACBS")) and min(len(b_a), len(w_a), len(l_a)) >= 24:
                         bf, wf, lf = map(u32, (b_a, w_a, l_a))
-                        take_l = (lf & 0x80, l_a[8:14]) != (bf & 0x80, b_a[8:14]) == (wf & 0x80, w_a[8:14])
-                        new = [("ACBS", [_pk("<I", _bits3(bf & ~0x80, wf & ~0x80, lf & ~0x80) | ((lf if take_l else wf) & 0x80))
+                        new = [("ACBS", [_pk("<I", _bits3(bf & ~0x80, wf & ~0x80, lf & ~0x80) | ((lf if 
+                                (take_l := (lf & 0x80, l_a[8:14]) != (bf & 0x80, b_a[8:14]) == (wf & 0x80, w_a[8:14])) else wf) & 0x80))
                                 + w_a[4:8] + (l_a if take_l else w_a)[8:14] + w_a[14:]])]
                 elif rtype == "CELL" and sub == "DATA":
+                    cw = "C.Water" in (fwt := fw["tags"])
+                    fw_w = cw or (veq(fw, "class", _con_FORWARD_A) and any(veq(w, "loser", fw["loser"]) for k in ("XCWT", "XCLW") for w in gseq(by_single, k)))
                     if (md := _merge_cell_data(_sub(_rr(fw["base"]), b"DATA") or b"\0\0", _sub(wrec, b"DATA") or b"\0\0",
-                            sub2(new[0], 1, 0) if new else b"\0\0", water_only="C.Water" in fw["tags"])) is None: continue
+                            sub2(new[0], 1, 0) if new else b"\0\0", water_only=cw and leq(set(fwt), 1), force_water=fw_w)) is None: continue
                     new = [("DATA", [md])]
                 elif sub == "CTDA":
                     new = _merge_ctda_clauses(_decode_all(_rr(fw['base']), owner_type, tags), [s for s in dsubs if vin(s, 0, tags)], new)
-                dsubs = _replace_subs(dsubs, rtype, tags, new)
-                if rtype in _QT5 and tags & _QT4: _validate_effects(rtype, dsubs)
+                cand = _replace_subs(dsubs, rtype, tags, new)
+                if rtype in _QT5 and tags & _QT4: _validate_effects(rtype, cand)
+                dsubs = cand
                 ap_d(applied, 'group loser class tags', lbl, fw["loser"], fw["class"], list(fw["tags"]))
                 changed |= tags
             except Skip as exc: _nt(lbl, exc.reason)
     t_fl = nx(u16(p[0], 18) for t, p in dsubs if t == "ACBS" and p and is_by(p[0]) and lge(p[0], 24))
-    has_tplt = any(t == "TPLT" and p and (p[0].key[1] if isinstance(p[0], F) else (u32(p[0]) if is_by(p[0]) and lge(p[0], 4) else 0)) for t, p in dsubs)
+    has_tplt = any(t == "TPLT" and p and (bool(p[0].key and p[0].key[1]) if isinstance(p[0], F) else (u32(p[0]) if is_by(p[0]) and lge(p[0], 4) else 0))
+                   for t, p in dsubs)
     for name, fws in by_family.items():
         fsubs, bit = gv((fam := FAMILIES[name]), 'subs bit')
-        label = f"{rtype}.{fam['primary']}"
+        label = '{}.{}'.format(rtype, fam['primary'])
         if bit is not None and t_fl is not None and t_fl & (1 << bit) and has_tplt:
             _nt(label, "TEMPLATED_NPC_TRAIT")
         elif gen_changed(fsubs): _nt(label, "GENERATOR_CHANGED_GROUP")
@@ -761,15 +763,19 @@ def build_record(plan, reader, meta, owner_type, positions, worlds=None):
             try:
                 current = _items(name, [(t, p) for t, p in dsubs if t in fsubs])
                 fset = set(fsubs)
+                fam_ap = []
                 for fw in sk(fws, lambda x: (vne(x, "class", _con_FORWARD_A), veq(x, "reason", "B_PURE_ADDITION"), positions[x["loser"]])):
                     litems = _items(name, _decode_all(_rr(fw["loser"]), owner_type, fset))
                     if veq(fw, 'reason', 'B_PURE_ADDITION'): add_, rem_, chg_, mrg_ = True, False, False, True
                     elif veq(fw, 'class', _con_FORWARD_TAGGED) and (sp := _MODE_TAGS.get(name)):
-                        add_, rem_, chg_, mrg_ = sp[0] in (ts_ := set(fw['tags'])), sp[1] in ts_, bool(sp[2] and sp[2] in ts_), True
+                        add_ = sp[0] in (ts_ := set(fw['tags']))
+                        rem_ = sp[1] in ts_
+                        chg_ = bool(sp[2] and sp[2] in ts_)
+                        mrg_ = True
                     else: mrg_ = False
                     current = merge_items(current, _items(name, _decode_all(_rr(fw["base"]), owner_type, fset)), litems,
                                           add=add_, remove=rem_, change=chg_, ordered=name == "packages") if mrg_ else litems
-                    ap_d(applied, 'group loser class tags', label, fw["loser"], fw["class"], list(fw["tags"]))
+                    ap_d(fam_ap, 'group loser class tags', label, fw["loser"], fw["class"], list(fw["tags"]))
                 cnt_b = _pk("<I", len(current))
                 dsubs = _replace_subs(dsubs, rtype, fsubs, (
                     ([] if not current else ([('KSIZ', [cnt_b])] if name == 'keywords' else []) + [(_QT963[name], [F(i[0]) for i in current])])
@@ -781,6 +787,7 @@ def build_record(plan, reader, meta, owner_type, positions, worlds=None):
                     ([('SPCT', [cnt_b])] if name == 'spells' and current else []) + [(tg, [F(i[0])]) for i in current]
                     if (tg := {'spells': 'SPLO', 'formlist': 'LNAM', 'packages': 'PKID'}.get(name)) else []
                 ))
+                applied.extend(fam_ap)
                 changed.update(fsubs)
             except Skip as exc: _nt(label, exc.reason)
     return _rec_item(rk, rtype, wrec, dsubs, [] if (unchanged := _semantic(rtype, dsubs) == _semantic(rtype, original)) else applied, notes, winner, unchanged, base_pk, sorted(changed), world, grid)
@@ -789,8 +796,7 @@ def record_origins(built):
     return origins | record_origins(sub2(built, "world", "built")) if built.get("world") else origins
 def record_data(built, fid):
     body = b"".join(pack_subrecord(tag, encode_parts(parts, fid)) for tag, parts in built["subs"])
-    form_id = fid(built["rk"][:2])
-    return form_id, pack_record(built["header"], body, form_id) + (
+    return (form_id := fid(built["rk"][:2])), pack_record(built["header"], body, form_id) + (
         _grup(form_id, 6, _grup(form_id, 9, record_data(built["land"], fid)[1])) if built.get("land") else b"")
 def add_landscape(taken, items, reader, meta, owner_type, positions, generated, worlds, skipped):
     for key, (pk, pos, end, flags, cell) in taken.items():
@@ -879,21 +885,19 @@ def leveled_rows(plans, t11, meta, positions, *, split_over_255=False):
                 brec = _lvl_check(_ll(sub2(mine, 0, "base")))
                 _lvl_check(wrec)
                 be_ = brec["entries"]
-                le_ = lrec["entries"]
                 re_ = row["entries"]
                 base_by = {e[0]: (e[1], e[2]) for e in be_}
                 base_lv = {k2(e): e[2] for e in be_}
                 b_id = Ctr(plki(be_, 0))
                 multi = {k for k, v in b_id.items() if v > 1}
                 b_cnt = Ctr(map(k3, be_))
-                l_cnt = Ctr(map(k3, le_))
+                l_cnt = Ctr(map(k3, (le_ := lrec["entries"])))
                 b_lv_cnt = Ctr(map(k2, be_))
                 l_lv_cnt = Ctr(map(k2, le_))
                 if "Delev" in tags:
                     drop_ids = set(base_by) - plks(le_, 0)
                     drop_lvs = {k for k in base_lv if vin(k, 0, multi)} - set(map(k2, le_))
-                    kept = [e for e in re_ if vnin(e, 0, drop_ids) and k2(e) not in drop_lvs]
-                    r_cnt = Ctr(map(k3, kept))
+                    r_cnt = Ctr(map(k3, (kept := [e for e in re_ if vnin(e, 0, drop_ids) and k2(e) not in drop_lvs])))
                     r_lv_cnt = Ctr(map(k2, kept))
                     lv_trim = {lk: min(b_lv_cnt[lk] - l_lv_cnt[lk], max(0, r_lv_cnt[lk] - l_lv_cnt[lk])) for lk in b_lv_cnt
                             if 0 < l_lv_cnt[lk] < b_lv_cnt[lk]}
@@ -961,7 +965,6 @@ def _nested_blocks(pairs, label_fn, t1, t2, sort_blocks=False):
             in (sorted(blocks) if sort_blocks else blocks))
 def _cell_group(records): return _grup(b"CELL", 0, _nested_blocks(sorted(records), _block_labels, 2, 3, True))
 def build_plugin(items, order, visible, number=1, *, hedr_171=False):
-    pos = {cf(n): i for i, n in enumerate(order)}
     used = set()
     worlds = {}
     expanded = []
@@ -978,7 +981,7 @@ def build_plugin(items, order, visible, number=1, *, hedr_171=False):
     for kind, item in expanded:
         used |= _origins(kind, item)
         if kind == "rec" and item.get("world"): worlds[sub2(item, "world", "key")] = sub2(item, "world", "built")
-    masters, fid = compact_masters(used, pos)
+    masters, fid = compact_masters(used, {cf(n): i for i, n in enumerate(order)})
     by_type = _dd(list)
     cells = _dd(list)
     for kind, item in expanded:
@@ -989,9 +992,9 @@ def build_plugin(items, order, visible, number=1, *, hedr_171=False):
         wdata + (_grup(_pk("<I", wfid), 1, body) if (body := _nested_blocks(
             sk(gl(cells, wk), lambda c: (sub2(c, 0, 1) // 32, sub2(c, 0, 0) // 32, sub2(c, 0, 1), sub2(c, 0, 0))), exterior_labels, 4, 5)) else b"")
         for wk in sorted(worlds) for wfid, wdata in (record_data(worlds[wk], fid),))) if worlds else b"")
-    lands = [i["land"] for k, i in expanded if k == "rec" and i.get("land")]
     pname = part_name(number)
-    tes4 = _tes4_bytes([encode_master(sub2(visible, k, "name")) for k in masters], records := len(expanded) + len(worlds) + len(lands),
+    tes4 = _tes4_bytes([encode_master(sub2(visible, k, "name")) for k in masters], records := len(expanded) + len(worlds) + len(
+            (lands := [i["land"] for k, i in expanded if k == "rec" and i.get("land")])),
             description=b"ModOps conflict patch\0")
     return tes4 + content, mkd('name records synthetic_records masters keys sources', pname, records, synth_count, [sub2(visible, k, "name") for k in masters],
             sorted([*((cf(pname) if sub2(i, 'key', 0) is None else sub2(i, 'key', 0), sub2(i, 'key', 1)) if k == "lvl"
@@ -1128,9 +1131,9 @@ def load_vmad_fixes(path=None):
                 ('vmad-fixes: %s has a property that is not an Object with a target' % what))
             ban(cfin((name := _tf(prop, 'name', what)), names), 'vmad-fixes: {} repeats property {}'.format(what, name))
             names.add(cf(name))
-            tw = '{} {}.target'.format(what, name)
             ap_d(props, 'name type target', name, "Object",
-                 mkd('plugin object_id type edid', _tf(t, "plugin", tw), _int_field(t.get("object_id"), f"{tw}.object_id"),
+                 mkd('plugin object_id type edid', _tf(t, "plugin", 
+                    (tw := '{} {}.target'.format(what, name))), _int_field(t.get("object_id"), f"{tw}.object_id"),
                      _tf(t, "type", tw), _tf(t, "edid", tw)))
         ap_d(out, 'id plugin type object_id script properties', fid, _tf(row, "plugin", what), rtype,
              _int_field(row.get("object_id"), f"{what}.object_id"), _tf(row, "script", what), props)
@@ -1356,9 +1359,9 @@ def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None, ex
                 ord_map = {f: i for i, f in enumerate(st._folders())}
                 bnames = (f"{(stem := stemcf(p))}.bsa", f"{stem} - interface.bsa", "skyrim - interface.bsa")
                 for _, _, bp in sorted([(ord_map[bp.parent], ni, bp) for ni, nm in enumerate(bnames)
-                        for bp in gt(bmap, nm) if bp.parent in ord_map])[:1]: _add(bp, f"{name}/bsa/{bp.name}")
+                        for bp in gt(bmap, nm) if bp.parent in ord_map])[:1]: _add(bp, '{}/bsa/{}'.format(name, bp.name))
         else:
-            for table in string_files(p): _add(table, f"{name}/{table.name}")
+            for table in string_files(p): _add(table, '{}/{}'.format(name, table.name))
     excl_stats = [[k, st_m.st_size, st_m.st_mtime_ns] if (st_m := try_or(lambda p=sub2(visible, k, "path"): Path(p).stat(), None, OSError)) else [k, None, None]
                   for k in excluded_active if k in ref_excl]
     if cache is not None:

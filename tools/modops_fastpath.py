@@ -81,10 +81,9 @@ def untested(ctx, *, install_files=None):
     root = REPO_ROOT
     man = seal["manifest"]
     try:
-        was_qa = gmap(man, "qa")
         was_f = man["files"]
         def pref(d, p): return {n: v for n, v in d.items() if n.startswith(p)}
-        if why := (_rul_changed(was_qa, {n: digest(root / n.replace("qa_coc/", "tools/qa_coc/", 1)) for n in was_qa})
+        if why := (_rul_changed((was_qa := gmap(man, "qa")), {n: digest(root / n.replace("qa_coc/", "tools/qa_coc/", 1)) for n in was_qa})
                    or _rul_changed(pref(was_f, "watch/config/"), {n: digest(p) for n, p in _watch_configs().items()})
                    or _rul_changed(pref(was_f, "install/"), pref(install_files, "install/") if is_dict(install_files) else install_digests(ctx))):
             return why

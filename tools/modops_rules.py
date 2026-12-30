@@ -136,8 +136,7 @@ def _groups(path):
     except _E_VS: return [sha256_bytes(data)], None, {}, {}
 def code_files(names):
     seen = {}
-    todo = list(names)
-    for name in todo:
+    for name in (todo := list(names)):
         if name in seen or nisf(path := Path(ROOT, "tools", name + ".py")): continue
         seen[name] = hash_file(path)
         todo += _QR104.findall((text := rtext(path))) + [m for line in _QR105.findall(text) for m in _QR106.findall(line)]
@@ -236,10 +235,11 @@ def inputs(ctx, tool, trees=None, **facts):
             try: arb_p(store, _jdumps({p: v for p, v in known.items() if p in alive}).encode("utf-8", "surrogatepass"))
             except OSError: pass
         _b0(zip(read, (sums.get(r[0]) or sub2(known, r[0], 3) for r in norm)))
-        for name in (n for n in read if n.startswith("seasons/")):  # the game lists records of LOD's own plugins too, once there are some: no reason to make LOD again
-            rows[name] = sha256_bytes(b"\n".join(l for l in rbytes(sub2(found, name, 0)).splitlines() if l.strip() and l[:1] != b";" and nrx(_LOD_SWAP, l)))
-        for name in (n for n in read if n in _QT111):
-            rows[name] = sha256_bytes(rbytes(sub2(found, name, 0)).removeprefix(b"\xef\xbb\xbf"))
+        for name in read:
+            if name.startswith("seasons/"):  # the game lists records of LOD's own plugins too, once there are some: no reason to make LOD again
+                rows[name] = sha256_bytes(b"\n".join(l for l in rbytes(sub2(found, name, 0)).splitlines() if l.strip() and l[:1] != b";" and nrx(_LOD_SWAP, l)))
+            elif name in _QT111:
+                rows[name] = sha256_bytes(rbytes(sub2(found, name, 0)).removeprefix(b"\xef\xbb\xbf"))
         if rule is RULES.get("grass"):
             ig_r = gt(rule, "ignore")
             bh = {r[0]: r[1] for ow, tr_ in trees if not (ig_r and _owned(ow, ig_r)) for r in tr_ if r[0].endswith("_swap.ini")}
@@ -249,7 +249,7 @@ def inputs(ctx, tool, trees=None, **facts):
             if bl: rows["~bos_grass"] = sha256_json(bl)
     for key, folder in (("root", ga(ctx, "game")), ("profile", ctx.profile_dir), ("config", ROOT / "config")):
         if not (pattern := _c0(key)): continue
-        for p in [*(sdir(folder) if isd(folder := Path(folder)) else ()), *[m2(ctx, "ModOrganizer.ini")] * (key == "profile")]:
+        for p in (sdir(folder) if isd(folder := Path(folder)) else []) + [m2(ctx, "ModOrganizer.ini")] * (key == "profile"):
             if isf(p) and _rmatch(pattern,
                     ncf(p)): rows['~{}/{}'.format(key, ncf(p))] = sha256_bytes(_MO2_UI.sub(b"",
                             p.read_bytes())) if p.name == "ModOrganizer.ini" else hash_file(p)
@@ -355,7 +355,6 @@ def pending(ctx):
         mods = [n for n in enabled if _owned(n, [at["mod"]])] if "mod" in at else []
         if not _at(catalogue, gt(at, "enabled")) or "enabled" not in at and "mod" in at and not mods: continue
         receipt = read_json_or((mp(ctx, mods[-1]) if mods else pf(ctx)) / at["file"], {}) if mods or "mod" not in at else {}
-        stored = receipt.get(at["field"]) if all(geq(receipt, k, v) for k, v in gd(at, "ok").items()) else None
         rows, (tried, *keys) = inputs(ctx, tool, trees, **({"lang": getattr(ctx, "lang", "zh")} if tool == "final_scan"
             else {"generator": catalogue["grass_generator"]}
             if tool == "grass" and gt_d(catalogue, "grass_generator") else {})), at.get("failed", [""])
@@ -365,7 +364,7 @@ def pending(ctx):
             if gin((en_auto := read_json_dict(pf(ctx, "modops-easynpc-auto.json"))), "status",
                     _QT1002) or (geq(en_auto, "status", "FAILED") and BLAMES_INPUTS.search(gs_o(en_auto, "error"))): failed = en_auto.get("input_fingerprint")
         if failed and (failed == digest(rows) or not why_changed(listed(ctx, tool), failed, rows, "~fact ")): continue  # it ran on these very inputs and failed: the report says so, nothing to start
-        if stored and stored == digest(rows): continue
+        if (stored := receipt.get(at["field"]) if all(geq(receipt, k, v) for k, v in gd(at, "ok").items()) else None) and stored == digest(rows): continue
         if why := why_changed(listed(ctx, tool + "-mark" * (veq(at, "file", MARKS))), stored, rows, "~fact "): out[tool] = why
     _disk_save(ctx)
     return out

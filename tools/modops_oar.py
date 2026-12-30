@@ -21,11 +21,11 @@ def submods(trees, exclude=(MOD_NAME, OVERRIDES_MOD)):
         folder = f"{sp_s(m[2])[0]}/{other.casefold()}" if (other := data.get("overrideAnimationsFolder")) else m[2]
         off = [slcf(gs_s(d, "path")) for k in _QT4050
                for d in gseq(data, k) if is_dict(d) and (d.get("disabled") or veq(k, 0, "d"))]
-        out.append(mk('folder owner player data priority files open',
+        ap_d(out, 'folder owner player data priority files open',
             name[:-12], owner, source == "<overwrite>", data, data["priority"],
             {f for f in gt(clips, (m[1], folder)) if nany((p.endswith(f[vl(m, 1):]) for p in off))},
             all(is_dict(c) and c.get("disabled") for c in gseq(data, "conditions")),
-        ))
+        )
     return out
 def order(rows):
     free = {}

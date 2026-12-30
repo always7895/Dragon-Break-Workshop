@@ -179,7 +179,7 @@ def _inspect_save_cached(path, mtime_ns, size, change_ns):
             w, ht = _up("<II", raw, he - (10 if (v12 := r["version"] >= 12) else 8))
             if lge(raw, bo := he + w * ht * (4 if v12 else 3)):
                 comp = r["compression"]
-                if v12 and comp in (1, 2):
+                if v12 and comp in {1, 2}:
                     if lge(raw, bo + 8):
                         ul, cl = _up("<II", raw, bo)
                         _sv(lne(pk := raw[bo + 8:bo + 8 + cl], cl), "truncated save body")
@@ -217,9 +217,8 @@ def _inspect_save_cached(path, mtime_ns, size, change_ns):
                                     if s32 := (sc == 0xFFFF): sc = _u4()
                                     for _ in range(sc): _sv(p + 2 > ne or (p := p + 2 + _u16(body, p)) > ne, ts)
                                     ix = 4 if s32 else 2
-                                    ez = 8 if v12 else 4
                                     for _ in range(ns := _u4()): _sv(p + 2 * ix + 4 > ne or (p := p + 2 * ix + 4 + _u32(body, p + 2 * ix) * 2 * ix) > ne, ts)
-                                    _sv((p := (ni := _u4()) * (ez + ix + 8) + p) > ne or (p := _u4() * (ez + ix) + p) > ne, ts)
+                                    _sv((p := (ni := _u4()) * ((ez := 8 if v12 else 4) + ix + 8) + p) > ne or (p := _u4() * (ez + ix) + p) > ne, ts)
                                     for _ in range(_u4()): _sv(p + ez + 1 > ne or (p := p + ez + 5 + (ix if vin(body, p + ez, (1, 11)) else 0)) > ne, ts)
                                     _u4()
                                     _sv((p := (act := _u4()) * (ez + 1) + p) > ne, ts)
@@ -831,8 +830,7 @@ class FaceModel:
         if esp is not None: plugs.pop(own, None)
         if plugin_names is None: listed = sk(plugs, lambda n: (gok(owner, n), n))
         else:
-            listed = [n for n in plugin_names if cfin(n, plugs) or cfeq(n, own)]
-            have = _folded(listed)
+            have = _folded((listed := [n for n in plugin_names if cfin(n, plugs) or cfeq(n, own)]))
             listed += [plugs[cf(n)].name for n in implicit if cf(n) in plugs and cf(n) not in have]
         if esp is not None and own not in _folded(listed): listed.append(esp_name)
         ord_ = cfl(effective_load_order(listed, {cf(n): {"path": plugs.get(cf(n), esp)} for n in listed}, implicit=implicit))
@@ -892,7 +890,7 @@ def _runtime(ctx, unreadable):
     return observed, _version4(observed) if _QR108.fullmatch(observed) else None
 def _unreadable(errors, mod, path, exc, scope="file"):
     art = mkd('kind mod name path status effective scope error reason', "filesystem", mod, pn_of(path), str(path), "UNREADABLE", True, scope,
-            _err(exc), f"{path}: {_err(exc)}")
+            _err(exc), '{}: {}'.format(path, _err(exc)))
     if nany((veq(e, "mod", mod) and veq(e, "path", str(path)) for e in errors)): errors.append(art)
     return art
 def _text(path, errors, mod="<profile evidence>"):
@@ -951,9 +949,8 @@ def _read_log(ctx, runtime, unreadable):
     for line in text.splitlines():
         if (chk := _QR112.search(line)): current = chk[1].strip('" ')
         named = plug[1].strip('" ') if (plug := _QR113.search(line)) else None
-        loaded = "loaded correctly" in cf(line)
         rejected = rx_b(_QR114, line.replace(named, "", 1) if named else line)
-        if (loaded or rejected) and (named or current): vapp(res, "events",
+        if ((loaded := "loaded correctly" in cf(line)) or rejected) and (named or current): vapp(res, "events",
                 {"plugin_path": named or current, "status": "LOADED" if loaded else "REJECTED", "line": line.strip()})
         if not chk: current = None
     return res
@@ -1094,7 +1091,6 @@ def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True
     observed, runtime = _runtime(ctx, unreadable)
     by_mod = defaultdict(list)
     for a in dll_report["dlls"]: vapp(by_mod, cfk(a, "mod"), a)
-    visible = inventory["plugins"]
     implicit = list(_modops().BASE_MASTERS)
     if ctx.game:
         data_names = smap(_low, sub2(inventory, "mod_plugins", "<game data>"))
@@ -1112,7 +1108,7 @@ def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True
                                       if (order_text := _text(_pf(ctx, "loadorder.txt"), unreadable)) else active_names, _folded(implicit)))
     unresolved = any(vin(e, "scope", _QT38) for e in unreadable)
     from modops_stability import scan_formids
-    for key, item in visible.items():
+    for key, item in (visible := inventory["plugins"]).items():
         art = mkd('kind name path active effective status missing_masters late_masters', "plugin", (pp := item["path"]).name, str(pp), key in active,
                 True, "UNKNOWN", [], [])
         try:
@@ -1180,16 +1176,15 @@ def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True
         uncertain = [a for a in artifacts if veq(a, "status", "UNKNOWN") or (gt1(a, "effective") and vnin(a, "status", _QT35))]
         verdict, reason = (
             ("UNVERIFIED_UNREADABLE", "; ".join(dict.fromkeys(plki(denied, "reason")))) if denied
-            else ("DOES_NOT_FIT", "; ".join(f"{a.get('dll', a.get('name', a['kind']))}: {a['reason']}" for a in bad))
+            else ("DOES_NOT_FIT", "; ".join('{}: {}'.format(a.get('dll', a.get('name', a['kind'])), a['reason']) for a in bad))
             if bad else _QT1065 if (key not in enabled_keys or folder not in inventory["folders"])
             else _QT1066 if not artifacts
             else ("FITS_UNVERIFIED", "; ".join(sorted(plks(uncertain, "status"))) or "all artifacts shadowed")
             if (uncertain or nany((gt1(a, "effective") for a in artifacts))) else _QT1067
         )
-        row = mkd('name source_kind catalogue_version catalogue_file_version installed_versions artifacts priority enabled verdict reason',
+        mods.append({**(row := mkd('name source_kind catalogue_version catalogue_file_version installed_versions artifacts priority enabled verdict reason',
                 entry["name"], entry.get("kind", "unknown"), gs(entry, "version"), gs(entry,
-                        "file_version"), installed[key], artifacts, priority.get(key), key in enabled_keys, verdict, reason)
-        mods.append({**row, "version_drift": _drift(row)})
+                        "file_version"), installed[key], artifacts, priority.get(key), key in enabled_keys, verdict, reason)), "version_drift": _drift(row)})
     mods.sort(key=lambda r: (vno(r, "priority"), nn(r["priority"], 0), cfn(r)))
     eligible = [
         r["name"] for r in mods
@@ -1220,25 +1215,24 @@ def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True
                 if name.endswith(".json"): _modops().write_json(pf(ctx, name), result)
                 else:
                     lines = [
-                        f"# Compatibility: {result['profile']}", "", compat_summary(result), "",
-                        "Highest MO2 priority first. FITS is artifact evidence, not a gameplay or save-safety approval.",
-                        "Version drift is advisory: package and DLL versions may intentionally differ.", "",
-                        "| Priority | Mod | Source | Catalogue / file version | Installed evidence | Artifacts | Verdict / reason |",
+                        f"# Compatibility: {ctx.profile}\n\n{compat_summary(result)}\n\n"
+                        "Highest MO2 priority first. FITS is artifact evidence, not a gameplay or save-safety approval.\n"
+                        "Version drift is advisory: package and DLL versions may intentionally differ.\n\n"
+                        "| Priority | Mod | Source | Catalogue / file version | Installed evidence | Artifacts | Verdict / reason |\n"
                         "|---|---|---|---|---|---|---|",
-                    ]
-                    for row in result["mods"]:
-                        lines.append("| " + " | ".join(str(nn(v, "-")).replace("|", "\\|").replace("\n", " ") for v in (
+                        *("| " + " | ".join(str(nn(v, "-")).replace("|", "\\|").replace("\n", " ") for v in (
                             row["priority"], row["name"], row["source_kind"],
-                            f"{row['catalogue_version']} / {row['catalogue_file_version']}",
+                            '{} / {}'.format(row['catalogue_version'], row['catalogue_file_version']),
                             "; ".join(v["source"] + "=" + v["version"] for v in row["installed_versions"]) or "unknown",
-                            "; ".join(f"{a.get('dll', a.get('name', a['kind']))}: {a['status']}"
+                            "; ".join('{}: {}'.format(a.get('dll', a.get('name', a['kind'])), a['status'])
                                       + (" (shadowed)" if not gt1(a, "effective") else "")
                                       + (f" [file {a['file_version']}]" if a.get("file_version") else "") for a in row["artifacts"]),
                             row["verdict"] + ": " + row["reason"] + ("; VERSION_DRIFT" if row["version_drift"] else ""),
-                        )) + " |")
-                    if result["duplicates"]: lines.extend(["", "## Duplicate DLL providers", "",
-                            *('- {}: winner {}; providers {}'.format(d['dll'], d['winner'], jc(d['providers'])) for d in result["duplicates"])])
-                    if result["disabled"]: lines.extend(["", "Quarantined: " + jc(result["disabled"])])
+                        )) + " |" for row in mods),
+                    ]
+                    if unexpected_duplicates: lines += ["", "## Duplicate DLL providers", "",
+                            *('- {}: winner {}; providers {}'.format(d['dll'], d['winner'], jc(d['providers'])) for d in unexpected_duplicates)]
+                    if result["disabled"]: lines += ["", "Quarantined: " + jc(result["disabled"])]
                     _modops().write_text(pf(ctx, name), jn(lines) + "\n")
             except PermissionError as exc:
                 push(result, "report_write_errors", str(exc))
@@ -1296,8 +1290,7 @@ def texture_slots(raw):
     folded = raw.lower()
     end = 0
     while (dot := folded.find(b".dds", end)) >= 0:
-        end = dot + 4
-        terminated = lgt(raw, end) and veq(raw, end, 0)
+        terminated = lgt(raw, (end := dot + 4)) and veq(raw, end, 0)
         for length in range(min(1024, end - 4), 3, -1):
             start = end - length
             try: declared = _u32(raw, start - 4)
@@ -1413,7 +1406,7 @@ def _walk_files(folder, *, clock, deadline):  # os.walk(topdown) order over case
             if clock() >= deadline: return paths, uncertain, True
             if lnk: ap_d(uncertain, 'path reason', e.path, "LINK_UNVERIFIED")
             else: ap(paths, prefix + _low(e), p_ent(e))
-        stack.extend((p_ent(e), f"{prefix}{_low(e)}/") for e, _ in reversed(dirs))
+        stack.extend((p_ent(e), '{}{}/'.format(prefix, _low(e))) for e, _ in reversed(dirs))
     return paths, uncertain, False
 def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_every=5000, clock=None, cache_path=None):
     allowed_refs = _allowed_texture_references()
@@ -1501,8 +1494,8 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_e
     def generated_owner(name):
         return e["generated_output"] is True if (e := selected.get(cf(name))) is not None and "generated_output" in e else any_in(_QT27,
                 cf(name))
-    eff_order = effective_load_order(_ul([*imp, *(read_plugin_list(plugins, active_only=True) if isf(plugins) else [p for e in live for p in gseq(e,
-            "plugins")])]), {k: {"path": p} for k, p in plugin_files.items()}, implicit=imp)
+    eff_order = effective_load_order(_ul(imp + (read_plugin_list(plugins, active_only=True) if isf(plugins) else [p for e in live for p in gseq(e,
+            "plugins")])), {k: {"path": p} for k, p in plugin_files.items()}, implicit=imp)
     p_stems = [(stcf(p), i) for p, i in {cf(p): i for i, p in enumerate(eff_order)}.items()]
     archive_resources = set()
     ext_archive_resources = set()
@@ -1563,9 +1556,8 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_e
                 upstream_loose = lgt((ochain := gseq(source_meshes, mesh)), 1)
                 upstream = (ochain[-2] if upstream_loose else archive_owner.get(mesh)) if "pgpatcher" in cf(owner) else None
                 def add_row(status, sev, textures, count_key, **extra):
-                    vapp(result, "rows",
-                            {"status": status, "severity": sev, "mesh": mesh, "mod": owner, "source_mod": upstream, "textures": textures,
-                                    "vanilla_mesh": mesh if is_van else None, **extra})
+                    vapp(result, "rows", {**mk('status severity mesh mod source_mod textures vanilla_mesh',
+                                               status, sev, mesh, owner, upstream, textures, mesh if is_van else None), **extra})
                     result[count_key] += 1
                 if exc is not None:
                     add_row("UNVERIFIED", "UNVERIFIED", [], "unverified_count", reason=_err(exc))
@@ -1623,8 +1615,8 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(), progress_e
         have_nifs = {r for r in (*loose, *archive_resources) if r.endswith(".nif")}
         def _mm(at=False): return _missing_plugin_meshes(eff_order, plugin_files, plugin_owner, have_nifs, all_types=at)
         for m_owner, m_plugin, m_rel in _mm():
-            vapp(result, "rows", mkd('status severity mesh mod plugin source_mod textures vanilla_mesh',
-                "MISSING_MESH", "MISSING_MESH", m_rel, m_owner, m_plugin, None, [], None))
+            ap_d(result["rows"], 'status severity mesh mod plugin source_mod textures vanilla_mesh',
+                 "MISSING_MESH", "MISSING_MESH", m_rel, m_owner, m_plugin, None, [], None)
             result["missing_mesh_count"] += 1
         result["missing_model_refs"] = [mkd("mod plugin mesh", *r) for r in _mm(True)]
     result["rows"].sort(key=lambda r: (SEVERITY_ORDER.get(r["severity"], 99), cfk(r, "mod"), r["mesh"]))
@@ -1684,13 +1676,11 @@ def partition_dependents(dependents):
     return real, regen
 def allocation(info, *, allow_hedr_upgrade=False):
     _cs(lne(set(ids := info["new_ids"]), len(ids)), "DUPLICATE_NEW_FORMID")
-    is_171 = gf0(info, "hedr_version") >= 1.71 - 1e-5
-    _cs((spill := (not is_171) and llt(excl(range(0x800, 0x1000), {v for v in ids if 0x800 <= v <= 0xFFF}),
+    _cs((spill := (not (is_171 := gf0(info, "hedr_version") >= 1.71 - 1e-5)) and llt(excl(range(0x800, 0x1000), {v for v in ids if 0x800 <= v <= 0xFFF}),
             sum(o < 0x800 or o > 0xFFF for o in ids))) and not allow_hedr_upgrade, "FORM_VERSION_TOO_OLD_FOR_LOW_ESL_IDS")
     _cs(spill and ng(info, "all_form_version_44"), "UNSUPPORTED_FORM_VERSION")
     min_id = 1 if (eff_171 := is_171 or spill) else 0x800
-    reserved = {v for v in ids if min_id <= v <= 0xFFF}
-    free = iter(excl(range(0x800, 0x1000), reserved) + (excl(range(1, 0x800), reserved) if eff_171 else []))
+    free = iter(excl(range(0x800, 0x1000), (reserved := {v for v in ids if min_id <= v <= 0xFFF})) + (excl(range(1, 0x800), reserved) if eff_171 else []))
     own_index = vl(info, 'masters')
     changed = {}
     for old in ids:
@@ -1703,16 +1693,15 @@ def allocation(info, *, allow_hedr_upgrade=False):
     return changed
 def _spec_offsets(kind, sub, payload, spec, mapping, where):
     _cs(sub == b"VMAD", "VMAD_UNSUPPORTED", where() if sub == b"VMAD" else "")
-    sk = spec[0] if is_tup(spec) else spec
     n = len(payload)
     def bad(m=None): raise CompactSkip("BAD_REFERENCE_LAYOUT", where() if m is None else m)
-    if sk in _QT3012: return ()
+    if (sk := spec[0] if is_tup(spec) else spec) in _QT3012: return ()
     if sk in _QT25: return (0,) if n == (4 if sk == "P" else 8) else bad()
     if sk == "A": return range(0, n, 4) if n % 4 == 0 else bad("FormID array length")
-    if sk == "fid": return spec[2] if (n == spec[1] if vok(spec, 1) else all(0 <= o and o + 4 <= n for o in spec[2])) else bad()
+    if sk == "fid": return (s2 := spec[2]) if (n == spec[1] if vok(spec, 1) else all(0 <= o and o + 4 <= n for o in spec[2])) else bad()
     if sk == "arr":
-        return tuple((at + o for at in range(0, n, spec[1]) for o in spec[2])) if vgt(spec, 1,
-                0) and n % spec[1] == 0 and all((0 <= o and o + 4 <= spec[1] for o in spec[2])) else bad()
+        return tuple((at + o for at in range(0, n, s1) for o in spec[2])) if (
+            (s1 := spec[1]) > 0 and n % s1 == 0 and all((0 <= o and o + 4 <= s1 for o in spec[2]))) else bad()
     if sk == "sized": return bad() if (offs := dict(spec[1]).get(n)) is None else offs
     if sk == "book": return ((4,) if payload[0] & 4 else ()) if n == 16 else bad()
     if sk == "coed":
@@ -1722,7 +1711,7 @@ def _spec_offsets(kind, sub, payload, spec, mapping, where):
     if sk in _QT3013:
         import modops_conflict_patch as cp
         try: return (cp._ctda_offsets if sk == "ctda" else cp._alttex_offsets)(payload, dec_a(kind), dec_a(sub))
-        except cp.Skip as exc: raise CompactSkip("UNSUPPORTED_REFERENCE_LAYOUT", f"{where()}: {exc.reason}") from exc
+        except cp.Skip as exc: raise CompactSkip("UNSUPPORTED_REFERENCE_LAYOUT", '{}: {}'.format(where(), exc.reason)) from exc
     raise CompactSkip("UNSUPPORTED_REFERENCE_LAYOUT" if sk in _QT3014 else "UNSUPPORTED_LAYOUT", where())
 def _patch_hedr_ver(tes4, new_ver):
     pos = 24
@@ -1732,7 +1721,7 @@ def _patch_hedr_ver(tes4, new_ver):
         if sub == b"XXXX":
             if sz != 4 or big is not None or pos + 10 > len(tes4): break
             big = _u32(tes4, pos + 6)
-            pos = pos + 10
+            pos += 10
             continue
         if big is not None: sz, big = big, None
         if sub == b"HEDR" and sz >= 4 and pos + 10 <= len(tes4):
@@ -1761,9 +1750,8 @@ def transform(data, mapping, *, light, upgrade_hedr=False, hedr_version_override
             kind, length = _up("<4sI", (hdr := bytearray(data[at:at + 24])))
             if kind == b"GRUP":
                 _cs(length < 24 or at + length > end, "BAD_GROUP")
-                gt = i32(hdr, 12)
                 content = tree(at + 24, at + length, depth + 1)
-                if gt in FORMS_IN_GROUP_LABEL:
+                if (gt := i32(hdr, 12)) in FORMS_IN_GROUP_LABEL:
                     if (old := _u32(hdr, 8)) in mapping: _pki("<I", hdr, 8, mapping[old])
                 else: _cs(gt not in _QT24, "UNSUPPORTED_GROUP", str(gt))
                 _pki("<I", hdr, 4, len(content) + 24)
@@ -1779,7 +1767,7 @@ def transform(data, mapping, *, light, upgrade_hedr=False, hedr_version_override
             out_b = bytearray((body := _unpacked(data[at + 24:last], flags, "BAD_COMPRESSED_RECORD")))
             spos = n = 0
             big = None
-            def where(): return f'{dec_a(kind)}/{dec_a(sub)}'
+            def where(): return '{}/{}'.format(dec_a(kind), dec_a(sub))
             while lgt(body, spos):
                 _cs(llt(body, spos + 6), "BAD_SUBRECORD", "truncated header")
                 sub, sz_ = _up("<4sH", body, spos)
@@ -1828,9 +1816,9 @@ def verify_no_high_own_formids(candidate):
         lay = l2.get(kind) or LAYOUTS.get(kind) or {}
         for tag, payload in iter_subrecords(_unpacked(candidate[at + 24:end], flags, "VERIFY_UNPACK_FAILED")):
             if (spec := lay.get(tag)) is None: continue
-            for off in _spec_offsets(kind, tag, payload, spec, None, lambda k=kind, t=tag: f"{dec_a(k)}/{dec_a(t)}"):
+            for off in _spec_offsets(kind, tag, payload, spec, None, lambda k=kind, t=tag: '{}/{}'.format(dec_a(k), dec_a(t))):
                 if (ref := _u32(payload, off)) and ref >> 24 == own and not (min_id <= (ref & 0xffffff) <= 0xfff):
-                    raise CompactSkip("VERIFY_OWN_FORMID_HIGH", f"{dec_a(kind)}/{dec_a(tag)}")
+                    raise CompactSkip("VERIFY_OWN_FORMID_HIGH", '{}/{}'.format(dec_a(kind), dec_a(tag)))
     return True
 def validate_rewrite(original, rewritten, mapping, stats, *, upgrade_hedr=False):
     from modops_stability import eligibility, scan_formids
@@ -1947,7 +1935,7 @@ def gate(ctx, *, fix=False, scan_one=vmad_scan_plugin, output=True, sleeper=None
     def save(): return _modops().write_json(_pf(ctx, "modops-plugincheck.json"), report) if output else None
     if blocked and fix:
         save()
-        raise _modops().ModopsError("unsafe VMAD plugin is a master of active plugins: " + "; ".join(f"{r['plugin']} -> {jc(r['required_by'])}"
+        raise _modops().ModopsError("unsafe VMAD plugin is a master of active plugins: " + "; ".join('{} -> {}'.format(r['plugin'], jc(r['required_by']))
                 for r in blocked))
     if fix and to_disable:
         pfile = _pf(ctx, "plugins.txt")
@@ -2179,12 +2167,7 @@ def _mcmu_overwrite_off(text):  # CSimpleIniA GetBoolValue("General", "bOverwrit
     return bool(val) and vin(val, 0, "0fFnN")
 def _ce_scan_root(root):
     if nisd(root): return [], [], [], [], [], []
-    top_pl = []
-    skse_f = []
-    prisma_f = []
-    ctrl_f = []
-    pex_f = []
-    oar_f = []
+    top_pl, skse_f, prisma_f, ctrl_f, pex_f, oar_f = ([] for _ in range(6))
     with suppress(OSError), os.scandir(root) as it:
         for e in it:
             lo = _low(e)
@@ -2205,12 +2188,7 @@ def _ce_scan_root(root):
                                     se in scan_tree(Path(ae.path, 'animations/OpenAnimationReplacer')) if r.endswith(".json")]
     return top_pl, skse_f, prisma_f, ctrl_f, pex_f, oar_f
 def audit_live_counterexamples(mods_dir, enabled_mods, *, overwrite_dir=None):
-    pl_won = {}
-    skse_all = {}
-    prisma_won = {}
-    ctrl_won = {}
-    pex = {}
-    oar_won = {}
+    pl_won, skse_all, prisma_won, ctrl_won, pex, oar_won = ({} for _ in range(6))
     for row in pmap(_ce_scan_root, _mod_roots(mods_dir, enabled_mods, overwrite_dir)):
         for dst, src in zip((pl_won, skse_all, prisma_won, ctrl_won, pex, oar_won), row): dst.update(src)
     skse = {k.rsplit("/", 1)[1]: p for k, p in skse_all.items() if k.count("/") == 2}
@@ -2224,7 +2202,7 @@ def audit_live_counterexamples(mods_dir, enabled_mods, *, overwrite_dir=None):
         (has("PrismaUI.dll") and not (prisma_won or any(k.startswith("skse/plugins/prismaui/libs/") and k.count("/") == 4 for k in skse_all)),
             "CE-L1", "PrismaUI.dll without PrismaUI/libs"),
         (has("EVLaS.dll") and has("CommunityShaders.dll"), "CE-L2", "EVLaS.dll active with CommunityShaders.dll"),
-        (has("NPCsNamesDistributor.dll") and not packs and not _rsearch(r"^\s*bObscurity\s=\s*false\b".replace("=", r"\s*="),
+        (has("NPCsNamesDistributor.dll") and not packs and not _rsearch(r"^\s*bObscurity\s*=\s*false\b",
             _ce_text(skse["npcsnamesdistributor.ini"]) if has("NPCsNamesDistributor.ini") else "", _RI | _RM),
             "CE-L6", "NPCsNamesDistributor.dll obscures names with no name packs"),
         (has("Paraglider.dll") and "paragliding.esp" not in pl_won, "CE-L7", "Paraglider.dll without Paragliding.esp"),
@@ -2237,17 +2215,18 @@ def audit_live_counterexamples(mods_dir, enabled_mods, *, overwrite_dir=None):
             "CE-L8", "MCM-Unlocked.dll active without MCM-Unlocked.ini [General] bOverwriteInvalidScripts = 0"),
     ):
         if cond: add(ce, msg)
-    for rel, p in ((k, v) for k, v in skse_all.items() if wraps(k, "skse/plugins/skypatcher/", ".ini")):
-        if n := sum(sp_english(m) for ln in _ce_text(p).split("\n") if nsw(ln.lstrip(), _QT1072) for m in SP_FULLNAME.findall(ln)):
+    for rel, p in skse_all.items():
+        if wraps(rel, "skse/plugins/skypatcher/", ".ini") and (
+                n := sum(sp_english(m) for ln in _ce_text(p).split("\n") if nsw(ln.lstrip(), _QT1072) for m in SP_FULLNAME.findall(ln))):
             add("CE-L3", '{}: {} English fullName= token(s)'.format(rel, n))
     parents = {k.rsplit("/", 1)[0]: read_json_or(p, {}) for k, p in oar_won.items() if k.endswith("/config.json") and k.count("/") == 6}
-    for rel, p in ((k, v) for k, v in oar_won.items() if k.endswith("/config.json") and k.count("/") == 7):
-        known = {gnm(c) for c in gseq(par, "conditionPresets") if is_dict(c)} if is_dict(par := gd(parents, rel.rsplit("/", 2)[0])) else set()
-        if miss := sorted({str(n) for n in _oar_presets(read_json_or(p, {})) if n not in known}):
-            add("CE-L4", '{}: PRESET {} missing from parent config.json'.format(rel, miss))
+    for rel, p in oar_won.items():
+        if rel.endswith("/config.json") and rel.count("/") == 7:
+            known = {gnm(c) for c in gseq(par, "conditionPresets") if is_dict(c)} if is_dict(par := gd(parents, rel.rsplit("/", 2)[0])) else set()
+            if miss := sorted({str(n) for n in _oar_presets(read_json_or(p, {})) if n not in known}):
+                add("CE-L4", '{}: PRESET {} missing from parent config.json'.format(rel, miss))
     if ctrl_won:
-        text = _ce_text(next(iter(ctrl_won.values())))
-        if "creations" not in cf(text) or nany(
+        if "creations" not in cf((text := _ce_text(next(iter(ctrl_won.values()))))) or nany(
                 _QR139.search((_QR9053.split(ln.strip()) + [""])[1]) for ln in text.splitlines() if ln.strip().startswith("Cancel")):
             add("CE-L5", "winning controlmap.txt lacks the Creations context or Esc on Cancel")
     for dll in _QT14:
@@ -2293,7 +2272,8 @@ def audit_live_counterexamples(mods_dir, enabled_mods, *, overwrite_dir=None):
     for hs in pmap(_one_modal, [p for p in pl_won.values() if nsw(_low(p), "modops - ")]):
         for h in hs: add("CE-L9", h)
     need = {n: rel for rel, p in oar_won.items() if rel.endswith(_QT13) for n in _QR142.findall(_ce_text(p))}
-    for dll in (p for k, p in skse.items() if need and k.endswith(".dll")):
+    for k, dll in skse.items():
+        if not (need and k.endswith(".dll")): continue
         try: raw = dll.read_bytes().lower()
         except OSError: continue
         need = {n: r for n, r in need.items() if enc_u(n.lower()) not in raw}
@@ -2444,8 +2424,7 @@ def build_reference_index(ctx, candidates, *, progress_every=5000):
     seen = set()
     stems = {k[:-4]: k for k in keys}
     key_lens = sorted(smap(len, keys))
-    max_w = max((len(k.encode("utf-16le")) for k in keys), default=0) * 2
-    overlap = max((max_a := max((len(enc_u(k)) for k in keys), default=0) * 2), max_w)
+    overlap = max((max_a := max((len(enc_u(k)) for k in keys), default=0) * 2), (max_w := max((len(k.encode("utf-16le")) for k in keys), default=0) * 2))
     def _open(): return any(v is None for v in (*hits.values(), *l1_hits.values()))
     def compare_blob(raw, reason, sfx=""):
         if not keys or not _open(): return
@@ -2474,7 +2453,7 @@ def build_reference_index(ctx, candidates, *, progress_every=5000):
         archive_blocks.append({'path': str(p), 'reason': reason, **({'code': detail_code} if detail_code else {})})
         block_everything(code)
     def block_unreadable(path, reason, exc=None):
-        ap_d(unreadable_blocks, 'path reason', str(path), reason if exc is None else f"{reason}: {_err(exc)}")
+        ap_d(unreadable_blocks, 'path reason', str(path), reason if exc is None else '{}: {}'.format(reason, _err(exc)))
         block_everything("CONFIG_UNREADABLE")
     def blk_sym(p):
         symlinks.append(str(p))
@@ -2493,11 +2472,10 @@ def build_reference_index(ctx, candidates, *, progress_every=5000):
                     if progress_every and count_files % progress_every == 0:
                         try: pfm('[capacity-index] scanned {} files, {} archives; candidates={}', count_files, count_archives, len(keys), flush=True)
                         except _E_OV: pass
-                    rel = cf(relp(file, folder))
                     sfx = extcf(file)
                     if ".modops-compact" in file.parts or ".modops-relief" in file.parts or file.name.startswith(".modops-"): continue
                     if sfx == ".seq" and (sk := stems.get(stemcf(file))) and vno(hits, sk): hits[sk] = "SEQ_FILE"
-                    if ".esp" in rel:
+                    if ".esp" in (rel := cf(relp(file, folder))):
                         padded = '/%s/' % rel
                         is_fg = 'facegendata' in rel
                         is_vc = rel.startswith('sound/voice/')
@@ -2622,8 +2600,8 @@ def load_order_problems(profile, visible, implicit=BASE_PLUGINS):
         if (item := visible.get(cf(name))) is None: continue
         for master in _plugin_masters(item):
             if (ref := cf(master)) in skip: continue
-            if ref not in visible: _a0(f"{name} requires missing master {master}")
-            elif ref not in pos: _a0(f"{name} requires inactive master {master}")
+            if ref not in visible: _a0('{} requires missing master {}'.format(name, master))
+            elif ref not in pos: _a0('{} requires inactive master {}'.format(name, master))
             elif vge(pos, ref, pos[cf(name)]): _a0('{} loads before its master {} in the effective load order'.format(name, master))
     return problems
 def scan_plugins(mo2, game, profile, enabled_mods):
@@ -2685,14 +2663,13 @@ def prefer_pluginless_variant(entry):
         pluginless = rx_b(_QR150, cf(j1((gs_o(opt, k) for k in _QT6))))
         if gfid(opt) and (pluginless or gis(opt, "light")): ap(ranked, 2 if pluginless else 1, opt)
     if not ranked: return entry, False
-    best = max(ranked, key=ig(0))[1]
-    return mku(entry, 'fileid file_name light plugins pluginless_variant_chosen', best["fileid"], (_c0 := best.get)("name", gs(entry, "file_name")),
+    return mku(entry, 'fileid file_name light plugins pluginless_variant_chosen', 
+            (best := max(ranked, key=ig(0))[1])["fileid"], (_c0 := best.get)("name", gs(entry, "file_name")),
             _c0("light") if is_bool(_c0("light")) else None, _c0("plugins", gl(entry, "plugins")), True), True
 def dr_run(ctx, *, cache_path=None, report_path=None, write=True):
     cache_path = Path(cache_path) if cache_path else pf(ctx, DR_CACHE)
     report_path = Path(report_path) if report_path else pf(ctx, DR_REPORT)
-    raw_c = read_json_or(cache_path, {}, encoding="utf-8")
-    if ndict(raw_c) or gne(raw_c, "schema", DR_CACHE_SCHEMA): raw_c = {}
+    if ndict((raw_c := read_json_or(cache_path, {}, encoding="utf-8"))) or gne(raw_c, "schema", DR_CACHE_SCHEMA): raw_c = {}
     cache = {"schema": DR_CACHE_SCHEMA, **{k: dict(gmap(raw_c, k)) for k in _QT5}}
     (order, missing), official = load_order(ctx), sorted(map(cf, _implicit(ctx)))
     hashed = []
@@ -2713,7 +2690,7 @@ def dr_run(ctx, *, cache_path=None, report_path=None, write=True):
         state = "MISS"
         scans = []
         for name, path, provider, digest in hashed:
-            if is_dict(scan := vget(cache, "plugins", (pkey := f"{cf(name)}:{digest}"))): reused += 1
+            if is_dict(scan := vget(cache, "plugins", (pkey := '{}:{}'.format(cf(name), digest)))): reused += 1
             else:
                 try: scan = dr_scan_plugin(path)
                 except (OSError, ValueError, PluginError) as exc:
@@ -2723,15 +2700,14 @@ def dr_run(ctx, *, cache_path=None, report_path=None, write=True):
             ap(scans, name, provider, scan)
         result = {**evaluate(scans, official), 'unreadable': unreadable, 'plugins': len(scans)}
         cache["load_orders"] = {**dict(list(vit(cache, "load_orders"))[-(LOAD_ORDERS_KEPT - 1):]), order_hash: result}
-    current = {f"{cf(n)}:{d}" for n, _p, _v, d in hashed}
+    current = {'{}:{}'.format(cf(n), d) for n, _p, _v, d in hashed}
     paths = {os.path.realpath(p) for _n, p, _v, _d in hashed}
     upd_k(cache, 'plugins stat', {k: v for k, v in vit(cache, "plugins") if k in current}, {p: r for p, r in vit(cache, "stat") if p in paths})
-    vetted = {cf(f"{r['plugin']}|{r['record']}") for r in gseq(read_json_or(QAC_ALLOWLIST, {}), "vetted_deleted_navmeshes")}
-    udr = result["udr"]
+    vetted = {cf('{}|{}'.format(r['plugin'], r['record'])) for r in gseq(read_json_or(QAC_ALLOWLIST, {}), "vetted_deleted_navmeshes")}
     navmesh = {**result["navmesh"], 'winning_deleted': [], 'vetted_winning_deleted': []}
     for r in sub2(result, "navmesh", "winning_deleted"): vapp(navmesh,
             "vetted_winning_deleted" if cfin('{}|{}:{}'.format(r['plugin'], r['origin'], r['object_id']), vetted) else "winning_deleted", r)
-    blocking = navmesh["winning_deleted"] + udr["winning_persistent"]
+    blocking = navmesh["winning_deleted"] + (udr := result["udr"])["winning_persistent"]
     report = mku(result, "schema status generated_at load_order_hash missing cache rule navmesh blocking", DR_SCHEMA,
             "FAIL" if blocking else "UNVERIFIED" if result["unreadable"] or missing else "WARN" if udr["winning"]
             or navmesh["official_winning_deleted"] or navmesh["vetted_winning_deleted"] else "PASS",
@@ -2761,28 +2737,49 @@ def build_udr_undelete_patch(ctx, dr_report, order, visible, *, out_dir=None, ma
             for k in ("winning", "winning_persistent") for r in gseq(gd(dr_report, "udr"), k)
             if is_dict(r) and (o := r.get("origin")) and (oi := r.get("object_id"))}):
         return res("EMPTY", [], 0)
+    roots = ([m2(ctx, "overwrite")] if ga(ctx, "mo2") and isd(m2(ctx, "overwrite")) else []) + (
+        [mp(ctx, m) for m in reversed(ordered_mods(ctx.profile_dir))]
+        if ga(ctx, "mo2") and ga(ctx, "profile_dir") and isf(pf(ctx, "modlist.txt")) else []
+    ) + ([gm(ctx, "Data")] if ga(ctx, "game") and isd(gm(ctx, "Data")) else [])
+    sidx = cp._build_str_idx(uniq(roots)) if roots else None
     anc = {}
     cells = {}
     wrlds = {}
     def _k(ns, f): return (_origin(ns, f), f & 0xFFFFFF)
-    for pk in (cf(n) for n in order if cfin(n, visible)):
+    for pk in (pos := {cf(n): i for i, n in enumerate(order) if cfin(n, visible)}):
         try:
-            with _plugin_buf(sub2(visible, pk, "path")) as (buf, sz, hd):
+            with _plugin_buf(pp := sub2(visible, pk, "path")) as (buf, sz, hd):
                 ns = [*map(cf, hd["masters"]), pk]
+                loc = bool(_u32(buf, 8) & 0x80)
+                st_ = None
+                def _clean(tg, subs):
+                    nonlocal st_
+                    out = []
+                    for t, p in subs:
+                        if tg == b"WRLD" and t == b"OFST": continue
+                        if loc and t == b"FULL" and leq(p, 4):
+                            if not (sid := _u32(p)): continue
+                            try: val = (st_ := st_ or cp.StringTables(pp, roots, index=sidx)).table("strings").get(sid)
+                            except cp.Skip: val = None
+                            if val is None: continue
+                            p = enc_u(try_or(lambda: val.decode("utf-8"), val.decode("cp1252", "replace"), UnicodeDecodeError)) + b"\0"
+                        ap(out, t, p)
+                    return out
                 def _wk(at, end, wc, cc):
                     while at + 24 <= end:
                         tg, n, fl, f = _4SIII(buf, at)
                         if tg == b"GRUP":
                             if n < 24 or at + n > end: break
-                            _wk(at + 24, at := at + n, _k(ns, fl) if f == 1 else wc, _k(ns, fl) if f in (6, 8, 9) else cc)
+                            _wk(at + 24, at := at + n, _k(ns, fl) if f == 1 else wc, _k(ns, fl) if f in {6, 8, 9} else cc)
                             continue
                         if (re_ := at + 24 + n) > end: break
                         rk = _k(ns, f)
-                        if not fl & 0x1020 and (tg in (b"CELL", b"WRLD") or (tg in _UDR_TYPES and rk in tgs)) and (not fl & COMPRESSED or at + 28 <= re_):
+                        if not fl & 0x1020 and (tg in {b"CELL", b"WRLD"} or (tg in _UDR_TYPES and rk in tgs)) and (not fl & COMPRESSED or at + 28 <= re_):
                             try:
                                 subs = list(iter_subrecords(_zdec(buf[at + 28:re_]) if fl & COMPRESSED else buf[at + 24:re_]))
-                                if tg == b"WRLD": wrlds[rk] = (fl & ~COMPRESSED, [s for s in subs if vne(s, 0, b"OFST")], ns)
-                                elif tg == b"CELL": cells[rk] = (fl & ~COMPRESSED, subs, ns)
+                                if tg in {b"WRLD", b"CELL"}:
+                                    dst = wrlds if tg == b"WRLD" else cells
+                                    if not (fl & 0x4000 and rk in dst): dst[rk] = (fl & ~COMPRESSED, _clean(tg, subs), ns, _u16(buf, at + 20) or 44)
                                 else: anc[rk] = (tg, fl, subs, ns, wc, cc)
                             except _READ_Z: pass
                         at = re_
@@ -2792,14 +2789,15 @@ def build_udr_undelete_patch(ctx, dr_report, order, visible, *, out_dir=None, ma
         return ((0,) if t in _WC_FID and lge(p, 4) else range(0, len(p) - 3, 4) if t == b"XCLR"
                 else range(8, len(p) - 7, 8) if t == b"RNAM" and lge(p, 8) else ())
     def _srefs(subs, ns): return {_origin(ns, fv) for t, p in subs for o in _fo(t, p) if (fv := _u32(p, o))}
+    def _nf(t, p): return _u32(p) if t == b"NAME" and lge(p, 4) else 0
     parts = []
-    vis_set = set(visible)
+    vis_set = set(pos)
     for rk, (tg, fl, subs, ns, wc, cc) in sitems(anc):
         if cc not in cells or (wc is not None and wc not in wrlds): continue
         hs = [(t, p[:8] + _pk("<f", -3e4) + p[12:] if tg != b"ACHR" and t == b"DATA" and lge(p, 12) else p) for t, p in subs if t in _UDR_KEEP]
         deps = ({rk[0], cc[0], tgs[rk], "skyrim.esm", *([wc[0]] if wc else ())}
-                | {_origin(ns, fv) for t, p in hs if t == b"NAME" and lge(p, 4) and (fv := _u32(p))}
-                | _srefs(*cells[cc][1:]) | (_srefs(*wrlds[wc][1:]) if wc else set()))
+                | {_origin(ns, fv) for t, p in hs if (fv := _nf(t, p))}
+                | _srefs(*cells[cc][1:3]) | (_srefs(*wrlds[wc][1:3]) if wc else set()))
         if not (deps <= vis_set) or lgt(deps, max_masters): continue
         if not parts or lgt(sub2(parts, -1, 1) | deps, max_masters): ap(parts, [], set())
         ap(sub2(parts, -1, 0), rk, tg, (fl & ~0x40020) | 0x800, hs, ns, wc, cc)
@@ -2807,9 +2805,8 @@ def build_udr_undelete_patch(ctx, dr_report, order, visible, *, out_dir=None, ma
     if not parts: return res("EMPTY", [], 0)
     mkdirs(folder)
     plgs = []
-    pos = {cf(n): i for i, n in enumerate(order)}
     gr = cp._grup
-    def rc(tg, fl, fi, b): return tg + _pk('<IIIIHH', len(b), fl, fi, 0, 44, 0) + b
+    def rc(tg, fl, fi, b, fv=44): return tg + _pk('<IIIIHH', len(b), fl, fi, 0, fv, 0) + b
     for idx, (part, pu) in enumerate(parts, 1):
         ms, fid = compact_masters(pu, pos)
         def _ps(subs, ns):
@@ -2827,20 +2824,20 @@ def build_udr_undelete_patch(ctx, dr_report, order, visible, *, out_dir=None, ma
         xesp = pack_subrecord(b"XESP", _pk("<II", fid(("skyrim.esm", 0x14)), 1))
         for rk, tg, nf, hs, ns, wc, cc in part:
             push(sdd(sdd(bw, wc) if wc else bi, cc), 8 if nf & 0x400 else 9, rc(tg, nf, fid(rk), b"".join(
-                pack_subrecord(t, _pk("<I", fid(_k(ns, fv))) + p[4:] if t == b"NAME" and lge(p, 4) and (fv := _u32(p)) else p) for t, p in hs) + xesp))
+                pack_subrecord(t, _pk("<I", fid(_k(ns, fv))) + p[4:] if (fv := _nf(t, p)) else p) for t, p in hs) + xesp))
         def cb(ck, gts):
-            cfl, csubs, cns = cells[ck]
-            return rc(b'CELL', cfl, (cf_ := fid(ck)), _ps(csubs, cns)) + gr(
+            cfl, csubs, cns, cfv = cells[ck]
+            return rc(b'CELL', cfl, (cf_ := fid(ck)), _ps(csubs, cns), cfv) + gr(
                 cf_, 6, b"".join(gr(cf_, gt_, b"".join(gts[gt_])) for gt_ in (8, 9) if gts.get(gt_)))
         wblks = []
         for wk, cm in sitems(bw):
-            wfl, wsubs, wns = wrlds[wk]
+            wfl, wsubs, wns, wfv = wrlds[wk]
             pers = []
             ext = []
             for ck, gts in cm.items():
                 if (xc := nx((p for t, p in sub2(cells, ck, 1) if t == b"XCLC" and lge(p, 8)))) is None: pers.append(cb(ck, gts))
                 else: ap(ext, _up("<ii", xc), cb(ck, gts))
-            wblks.append(rc(b"WRLD", wfl, wf := fid(wk), _ps(wsubs, wns)) + gr(
+            wblks.append(rc(b"WRLD", wfl, wf := fid(wk), _ps(wsubs, wns), wfv) + gr(
                 wf, 1, b"".join(pers) + (cp._nested_blocks(ext, cp.exterior_labels, 4, 5) if ext else b"")))
         ch = (cp._cell_group([(fid(ck), cb(ck, gts)) for ck, gts in bi.items()]) if bi else b"") + (gr(b"WRLD", 0, b"".join(wblks)) if wblks else b"")
         p_ = n_ = 0
@@ -2972,7 +2969,7 @@ def quarantine(ctx, entries, *, dry_run=False, now=None):
             if nexi(folder / "meta.ini"): wtext(folder / "meta.ini", "[General]\ncategory=0\n")
         dst = folder.joinpath(*sp_s(_c0))
         idx = 0
-        while exi(dst): dst = dst.with_name(f"{dst.name}.dup{(idx := idx + 1)}")
+        while exi(dst): dst = dst.with_name('{}.dup{}'.format(dst.name, idx := idx + 1))
         mkdirp(dst)
         digest = hash_file(source)
         size = fsz(source)
@@ -3003,8 +3000,8 @@ def prune(mo2, enabled_lowest_first, *, dry=False, profile_dir=None):
             counts["dropped"]), indent=1)))
     return mkd('status dropped restored kept', "PRUNED", counts["dropped"], counts["restored"], kept_total)
 def collect_save_plugins(ctx, *, all_profiles=False):
-    cache_path = _pf(ctx, "modops-save-cache.json")
-    previous = raw_sc["entries"] if is_dict((raw_sc := read_json_or(cache_path, {}))) and geq(raw_sc, "schema", SAVE_CACHE_SCHEMA) and gt_d(raw_sc,
+    previous = raw_sc["entries"] if is_dict((raw_sc := read_json_or(
+            (cache_path := _pf(ctx, "modops-save-cache.json")), {}))) and geq(raw_sc, "schema", SAVE_CACHE_SCHEMA) and gt_d(raw_sc,
             "entries") else {}
     plugins = set()
     unknown = []
@@ -3236,10 +3233,10 @@ def lean_run(ctx, *, dry=None, now=None, runner_dir="auto", temp_dir=None, prote
                         ga(ctx, "download_cache"))): drop([p for p in (root / m.QUARANTINE_DIR).glob("*") if isf(p)
                                 and p.name != "quarantine.json" and stamp - _mtime(p) > 7 * 86400], root / m.QUARANTINE_DIR, "quarantine")
         drop(sk(_c0.parent.glob(_c0.name + ".backup-2*"), ag('name'), rev=True)[3:], _c0.parent, "catalogue_backup")
-    orphans = _attempt(lambda: {"mods": names(sub2(_modops()._prune_plan(ctx, entries, False), 1, "mods")), "archives": [{"name": p.name,
-            "bytes": fsz(p)} for p in unknown]} if entries is not None else {"mods": [], "archives": []}, {"mods": [], "archives": []}, Exception)
     report = mkd('schema dry_run removed_files removed_bytes removed failed kept orphans_reported overwrite_quarantine', LEAN_SCHEMA, dry, state.files,
-            state.bytes, state.removed, state.failed, state.kept, orphans, cleaned)
+            state.bytes, state.removed, state.failed, state.kept, 
+            (orphans := _attempt(lambda: {"mods": names(sub2(_modops()._prune_plan(ctx, entries, False), 1, "mods")), "archives": [{"name": p.name,
+            "bytes": fsz(p)} for p in unknown]} if entries is not None else {"mods": [], "archives": []}, {"mods": [], "archives": []}, Exception)), cleaned)
     if isd(ctx.profile_dir) and not dry:
         try: _modops().write_json(_pf(ctx, "modops-lean.json"), report)
         except OSError: pass
@@ -3274,7 +3271,7 @@ def face_coverage(produced, esp_name, mods_dir, mods_lowest_first, game_data=Non
                 vapp(result, "inherited_tint"
                         if (odiff == {"TINT"} and owin == model.own and any((rec := r.get(key)) is not None and "TINT" not in face_diff(rec, orow,
                                 model.tables) for n, r in model.records.items() if n != model.own)) else "new_mismatches", mkd(
-                                        'edid form winner fields without better_without', orow["edid"], f"{key[0]}:{key[1]}", owin, sorted(
+                                        'edid form winner fields without better_without', orow["edid"], '{}:{}'.format(key[0], key[1]), owin, sorted(
                                                 odiff), verdict, owin == model.own and vne(ogeom, 0, "output")))
             inc(counts, verdict)
         result["on" if on else "off"] = counts
@@ -3300,13 +3297,13 @@ def assess_output(produced, log_text, esp_name=ESP_NAME, context=None):
                 'FACEGEN_MISSING: {} of {} overridden NPCs while analysis failed for '.format(_c0, len(wanted)) + jcs(failed))
     if context:
         try:
-            _c1 = context.get
-            verdict["face_coverage"] = cover = face_coverage(produced, esp.name, context["mods_dir"], context["mods_lowest_first"], _c1("game_data"),
+            verdict["face_coverage"] = cover = face_coverage(produced, esp.name, context["mods_dir"], context["mods_lowest_first"], 
+                    (_c1 := context.get)("game_data"),
                     _c1("plugin_names"), _c1("output_mod"), _c1("implicit_plugins"))
             if cover["regression"]:
-                new = cover["new_mismatches"]
                 vapp(verdict, "problems",
-                        'FACE_COVERAGE_REGRESSION: the output adds face/facegen mismatches on %s NPC(s): ' % len(new) + jc(('{} {} ({})'.format(m['edid'],
+                        'FACE_COVERAGE_REGRESSION: the output adds face/facegen mismatches on %s NPC(s): ' % len(
+                        (new := cover["new_mismatches"])) + jc(('{} {} ({})'.format(m['edid'],
                                 m['form'], '/'.join(m['fields'])) for m in new[:10])) + '{} ({} with it, {} without)'.format(', ...' if lgt(new,
                                         10) else '', g0(cover['on'], 'mismatch'), g0(cover['off'], 'mismatch')))
         except (OSError, ValueError, _SE, ImportError) as exc: vapp(verdict, "problems", "FACE_COVERAGE_UNREADABLE: " + ename(exc))
@@ -3339,7 +3336,7 @@ def assess_and_trim(produced, log_text, context):
     pfm('[autogen] easynpc: {} NPC(s) look right only without it and were left out', drop_npcs(_named(Path(produced).rglob('*.esp'), ESP_NAME), worse))
     return {**assess_output(produced, log_text, context=context), "left_out": sorted(":".join(k) for k in worse)}
 def compat_summary(report):
-    return (('[compat] runtime %s: ' % report['runtime']) + jc((f"{k}={sub2(report, 'counts', k)}"
+    return (('[compat] runtime %s: ' % report['runtime']) + jc(('{}={}'.format(k, sub2(report, 'counts', k))
             for k in _QT1080)) + '; UNREADABLE paths={}; duplicate DLLs={}; version drift={}'.format(report['unreadable_count'],
                     vl(report, 'duplicates'), sum(bool(m['version_drift']) for m in report['mods']))
             + ('\n[compat] intentional_dll_overrides: ' + "; ".join('{}: {} overrides '.format(i['dll'],
@@ -3354,9 +3351,8 @@ def dr_summary(report):
     )
 def texture_summary(report): return "[textures] purple {purple_count}, degraded {degraded_count}, unreachable {unreachable_count} (report modops-textures.json); {status}; scanned {scanned_meshes} winners".format(**report)
 def purple_gate(report):
-    rows = og(report, "rows")
     def out(*vs): return mkd('status purple_outside_allowlist missing_mesh_count pgpatcher_purple dyndolod_purple mods', *vs)
-    if (nlist(rows) or gne(report, "status", "COMPLETE") or report.get("archive_unverified")
+    if (nlist((rows := og(report, "rows"))) or gne(report, "status", "COMPLETE") or report.get("archive_unverified")
             or any(is_dict(r) and geq(r, "reason", "ARCHIVE_OR_PATH_UNVERIFIED") for r in rows)):
         return out("UNVERIFIED", None, None, None, None, {})
     mods = sdict(Counter(gs_o(r, "mod") for r in rows if is_dict(r) and geq(r, "severity", "PURPLE")))
@@ -3368,7 +3364,7 @@ def gate_line(gate):
     if veq(gate, "status", "UNVERIFIED"): return "[textures] GATE purple outside allowlist UNVERIFIED (scan incomplete)"
     if veq(gate, "status", "PASS"): return "[textures] GATE purple outside allowlist 0 PASS"
     return '[textures] GATE purple outside allowlist {} FAIL (PGPatcher Output {}; top: {}); review before sign-off'.format(
-            gate['purple_outside_allowlist'], gate['pgpatcher_purple'], jc((f"{m} {n}" for m, n in sorted(vit(gate, "mods"), key=lambda kv: (-kv[1],
+            gate['purple_outside_allowlist'], gate['pgpatcher_purple'], jc(('{} {}'.format(m, n) for m, n in sorted(vit(gate, "mods"), key=lambda kv: (-kv[1],
                     kv[0]))[:5])))
 def pgpatcher_purple_signature(profile_dir):
     if ndict((report := read_json_or(Path(profile_dir, "modops-textures.json"), None))) or nlist(rows := report.get("rows")) or gne(report, "status",

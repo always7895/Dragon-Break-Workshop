@@ -109,19 +109,16 @@ class PropertyRegressionTests(unittest.TestCase):
                 rng.shuffle(spec_names_shuf := list(spec_names))
                 rng.shuffle(base_names_shuf := list(base_names))
                 high = spec_names_shuf + ["Beta Patch", "Gamma Fix"] + base_names_shuf + ["Alpha Mod", "Delta Mesh"]
-                places = {n: (rng.randrange(0, num_themes), "") for n in high}
                 # Deliberately randomize casing in rules
-                rules = [
+                return (high, {n: (rng.randrange(0, num_themes), "") for n in high}, [
                     ("beta patch", "ALPHA MOD"),
                     ("GAMMA FIX", "delta mesh"),
-                ]
-                return (high, places, rules)
+                ])
 
             def prop(sample):
                 high, places, rules = sample
                 grouped = msort.group_mods(mods_dir, high, set(), places, rules=rules)
-                low_first = [m for _, grp in grouped for m in grp]
-                if set(low_first) != set(high) or len(low_first) != len(high):
+                if set((low_first := [m for _, grp in grouped for m in grp])) != set(high) or len(low_first) != len(high):
                     return False, f"not a permutation: {low_first}"
                 pos = {m: i for i, m in enumerate(low_first)}
                 for b in base_names:
@@ -253,8 +250,7 @@ class PropertyRegressionTests(unittest.TestCase):
         _forall(self, "w34_rebuild_body_nontext", 3401, 100, gen_body, prop_body, shrink=_shrink_list)
 
         # 2. s2twp conversion is idempotent on already converted Traditional Chinese text
-        samples = ["铁剑", "龙裔的冒险", "游戏设定与视频选项", "软件更新检查", "自动保存失败", "魔法抗性藥水"]
-        for s in samples:
+        for s in ["铁剑", "龙裔的冒险", "游戏设定与视频选项", "软件更新检查", "自动保存失败", "魔法抗性藥水"]:
             twice = s2t.convert((once := s2t.convert(s)))
             ae(once, twice, f"s2twp not idempotent on {s!r}")
 
@@ -287,11 +283,9 @@ class PropertyRegressionTests(unittest.TestCase):
                 p1 = Path(d1)
                 p2 = Path(d2)
                 for rel, data in pairs:
-                    t = p1 / rel
-                    put(t, data)
+                    put((t := p1 / rel), data)
                 for rel, data in reversed(pairs):
-                    t = p2 / rel
-                    put(t, data)
+                    put((t := p2 / rel), data)
                 if mshared.folder_digest(p1, (".txt",)) != mshared.folder_digest(p2, (".txt",)):
                     return False, "folder_digest changed under creation-order reversal"
             return True, ""
@@ -301,11 +295,10 @@ class PropertyRegressionTests(unittest.TestCase):
     def test_w29_w28_conflict_patch_forward_a_plus_tagged_and_absent_acbs(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            acbs24 = b"\0" * 24
             base_npc = _rec(
                 b"NPC_",
                 0x800,
-                _sub(b"EDID", b"Guard\0") + _sub(b"ACBS", acbs24) + _sub(b"CNTO", struct.pack("<II", 0x900, 1)) + _sub(b"FULL", b"Guard\0"),
+                _sub(b"EDID", b"Guard\0") + _sub(b"ACBS", (acbs24 := b"\0" * 24)) + _sub(b"CNTO", struct.pack("<II", 0x900, 1)) + _sub(b"FULL", b"Guard\0"),
             )
             loser1_npc = _rec(
                 b"NPC_",
@@ -362,7 +355,7 @@ class PropertyRegressionTests(unittest.TestCase):
             owner_type = lambda pk, oid: b"MISC"
             with cp.Reader(meta) as reader:
                 # Test FORWARD_TAGGED + FORWARD_A composition (must keep BOTH 0x901 and 0x902!)
-                plan1 = {
+                built1 = cp.build_record({
                     "rk": ("skyrim.esm", 0x800, b"NPC_"),
                     "winner": "winner.esp",
                     "later_gen": [],
@@ -370,19 +363,17 @@ class PropertyRegressionTests(unittest.TestCase):
                         {"sub": "CNTO", "loser": "loser1.esp", "base": "skyrim.esm", "class": cr.FORWARD_TAGGED, "tags": ["Invent.Add"], "reason": "TAG"},
                         {"sub": "CNTO", "loser": "loser2.esp", "base": "skyrim.esm", "class": cr.FORWARD_A, "tags": [], "reason": "A_ONLY"},
                     ],
-                }
-                built1 = cp.build_record(plan1, reader, meta, owner_type, positions)
+                }, reader, meta, owner_type, positions)
                 ae({0x900, 0x901, 0x902}, {parts[0].key[1] for tag, parts in built1["subs"] if tag == "CNTO"}, "FORWARD_A clobbered FORWARD_TAGGED item!")
                 # Test absent ACBS in loser skips cleanly instead of raising IndexError
-                plan2 = {
+                built2 = cp.build_record({
                     "rk": ("skyrim.esm", 0x801, b"NPC_"),
                     "winner": "winner.esp",
                     "later_gen": [],
                     "forwards": [
                         {"sub": "ACBS", "loser": "loser1.esp", "base": "skyrim.esm", "class": cr.FORWARD_A, "tags": [], "reason": "A_ONLY"},
                     ],
-                }
-                built2 = cp.build_record(plan2, reader, meta, owner_type, positions)
+                }, reader, meta, owner_type, positions)
                 at(any(n["reason"] == "TEMPLATE_FLAGS_DIFFER" for n in built2["notes"]))
 
     def test_w28_rules_archive_order_detects_named_bsa_flips(self):
@@ -454,8 +445,7 @@ class PropertyRegressionTests(unittest.TestCase):
 
         # final_blockers: any non-DONE critical/offline row or bad deleted-records status blocks sealing
         with tempfile.TemporaryDirectory() as td:
-            prof = Path(td)
-            ctx = SimpleNamespace(profile_dir=prof)
+            ctx = SimpleNamespace(profile_dir=(prof := Path(td)))
             from modops_done import CRITICAL_ROWS
             all_ids = tuple(dict.fromkeys((*CRITICAL_ROWS, *fp.OFFLINE_ROWS)))
             # Missing deleted-records report must block
@@ -463,41 +453,36 @@ class PropertyRegressionTests(unittest.TestCase):
             wjson(prof / fp.DELETED_RECORDS_REPORT, {"status": "PASS"})
             ae([], fp.final_blockers(ctx, done_ok))
             for bad_id in all_ids:
-                done_bad = {"rows": [{"id": r, "status": ("FAILED" if r == bad_id else "DONE")} for r in all_ids]}
-                at(fp.final_blockers(ctx, done_bad), f"did not block on {bad_id}=FAILED")
+                at(fp.final_blockers(ctx, 
+                        {"rows": [{"id": r, "status": ("FAILED" if r == bad_id else "DONE")} for r in all_ids]}), f"did not block on {bad_id}=FAILED")
 
     def test_w23_quality_vfs_rank_monotonic_hierarchy(self):
         spec_pbr = ["Tomato Solitude True PBR", "Nordic Ruins PBR", "PBR Things"]
         aio_base = ["Vanilla PBR AIO 1.33.1", "Static Mesh Improvement Mod - SMIM PBR 2.1"]
         cm = ["Complex Material Roads", "Complex Parallax Snow"]
         hi4k = ["Nordic Stone 4K", "High-Poly Bread"]
-        default = ["Generic Clutter Pack"]
-        med2k = ["Skyland Architecture", "Ruins 2K"]
-        low1k = ["Old Pack 1K", "Noble Skyrim", "Mod (Legacy)"]
-        tiers = [spec_pbr, ["Skurkbro's Retexture Project AIO", "Vanaheimr - Landscapes - AIO"], aio_base, cm, hi4k, default, med2k, low1k]
+        tiers = [spec_pbr, ["Skurkbro's Retexture Project AIO", "Vanaheimr - Landscapes - AIO"], aio_base, cm, hi4k, ["Generic Clutter Pack"], 
+                ["Skyland Architecture", "Ruins 2K"], 
+                ["Old Pack 1K", "Noble Skyrim", "Mod (Legacy)"]]
         for i in range(len(tiers) - 1):
             for hi in tiers[i]:
                 for lo in tiers[i + 1]:
-                    r_hi = msort.quality_vfs_rank(hi)
-                    r_lo = msort.quality_vfs_rank(lo)
-                    self.assertLess(r_hi, r_lo, f"{hi} ({r_hi}) should outrank {lo} ({r_lo})")
+                    self.assertLess((r_hi := msort.quality_vfs_rank(hi)), (r_lo := msort.quality_vfs_rank(lo)), f"{hi} ({r_hi}) should outrank {lo} ({r_lo})")
 
     def test_w22_w17_normalized_exclusions_and_runtime_incompatible_dlls(self):
-        bad_entries = _jl(
+        for entry in _jl(
             '[{"exclude_files":["textures\\\\a.dds"]},{"exclude_files":["../escape.dds"]},{"exclude_files":["meshes'
             '/a.nif","MESHES/A.NIF"]},{"exclude_files":["Foo.esp"],"plugins":["Foo.esp"]},{"exclude_files":["Foo.'
             'bsa"]},{"exclude_files":["scripts/foo.pex"]},{"exclude_files":["skse/plugins/bad.dll"]},{"exclude_fi'
             'les":["skse/plugins/ok.dll"],"required_files":["skse/plugins/ok.dll"],"runtime_incompatible_dlls":["'
             'skse/plugins/ok.dll"]}]'
-        )
-        for entry in bad_entries:
+        ):
             with self.assertRaises(modops.ModopsError, msg=f"accepted bad exclusion: {entry}"):
                 modops.normalized_exclusions(entry)
-        good = _jl(
+        ae(["meshes/bad.nif", "skse/plugins/old1597.dll", "OptionalPatch.esp"], modops.normalized_exclusions(_jl(
             '{"exclude_files":["meshes/bad.nif","skse/plugins/old1597.dll","OptionalPatch.esp"],"runtime_incompat'
             'ible_dlls":["skse/plugins/old1597.dll"]}'
-        )
-        ae(["meshes/bad.nif", "skse/plugins/old1597.dll", "OptionalPatch.esp"], modops.normalized_exclusions(good))
+        )))
 
     def test_w20_w19_fomod_assembly_priority_dtd_and_lock_stale_guards(self):
         with tempfile.TemporaryDirectory() as td:
@@ -617,9 +602,9 @@ class PropertyRegressionTests(unittest.TestCase):
             put(old_d / "Test.esp", _tes4(masters=["Skyrim.esm"], recs=_grup(b"MISC", r1 + r2)))
             put(new_drop_d / "Test.esp", _tes4(masters=["Skyrim.esm"], recs=_grup(b"MISC", r1)))
             put(new_add_d / "Test.esp", _tes4(masters=["Skyrim.esm"], recs=_grup(b"MISC", r1 + r2 + r3)))
-            save = {"path": root / "dummy.ess", "key": ["dummy.ess", 1], "plugins": {"test.esp"}}
-            active = msaves.Files([old_d])
-            ae((['test.esp'], []), (msaves.unsafe(save, [old_d], [new_drop_d], active), msaves.unsafe(save, [old_d], [new_add_d], active)))
+            ae((['test.esp'], []), (msaves.unsafe(
+                    (save := {"path": root / "dummy.ess", "key": ["dummy.ess", 1], "plugins": {"test.esp"}}), [old_d], [new_drop_d], 
+                    (active := msaves.Files([old_d]))), msaves.unsafe(save, [old_d], [new_add_d], active)))
 
     def test_w17_w35_owner_click_and_url_security_invariants(self):
         bad_urls = _jl(
@@ -632,14 +617,12 @@ class PropertyRegressionTests(unittest.TestCase):
             ain("verdict", madd.parse_url(u), f"bad URL unexpectedly accepted: {u}")
 
         # owner_click_plan: duplicate (modid, fileid) never emits duplicate cards
-        items = [
+        plan = moc.owner_click_plan(required=[
             _jl('{"name":"ModA","modid":100,"fileid":200,"url":"https://www.nexusmods.com/skyrimspecialedition/mods/100?tab=files&file_id=200"}'),
             _jl('{"name":"ModA dup","modid":100,"fileid":200,"url":"https://www.nexusmods.com/skyrimspecialedition/mods/100?tab=files&file_id=200"}'),
             _jl('{"name":"ModB","modid":101,"fileid":201,"url":"https://www.nexusmods.com/skyrimspecialedition/mods/101?tab=files&file_id=201"}'),
-        ]
-        plan = moc.owner_click_plan(required=items)
-        keys = [(r.get("modid"), r.get("fileid")) for r in plan["groups"]["required"]]
-        ae(len(set(keys)), len(keys), f"duplicate click cards emitted: {keys}")
+        ])
+        ae(len(set((keys := [(r.get("modid"), r.get("fileid")) for r in plan["groups"]["required"]]))), len(keys), f"duplicate click cards emitted: {keys}")
 
     def test_w22_topological_and_sort_mod_priority_random_dags_and_cycles(self):
         def gen_dag(rng):
@@ -656,8 +639,7 @@ class PropertyRegressionTests(unittest.TestCase):
 
         def prop_dag(sample):
             nodes, deps = sample
-            out = msort.topological(nodes, deps)
-            if set(out) != set(nodes) or len(out) != len(nodes):
+            if set((out := msort.topological(nodes, deps))) != set(nodes) or len(out) != len(nodes):
                 return False, "not a permutation"
             pos = {n: i for i, n in enumerate(out)}
             for node, preds in deps.items():
@@ -719,19 +701,17 @@ class PropertyRegressionTests(unittest.TestCase):
 
         def prop(sample):
             full, light = sample
-            cat = _jl(
+            _res, _adds, _untr, got = modops.grow_plan(_jl(
                 '{"scale":{"size_base":1000,"size_unit":500,"size_max":5000,"size":1000},"entries":[{"name":"BaseMod"'
                 ',"tier":1000,"enabled":true,"plugins":["Base.esp"],"light":false}]}'
-            )
-            batch = {
+            ), {
                 "entries": [_jl(
                     '{"name":"NewMod","tier":1000,"plugins":["New.esp"],"light":false,"kind":"nexus","modid":12345,"filei'
                     'd":67890,"category":"Core","version":"1.0","file_name":"NewMod 1.0","file_version":"1.0","runtime_ev'
                     'idence":"verified","why":"test grow_plan","sources":["https://www.nexusmods.com/skyrimspecialedition'
                     '/mods/12345"],"requires":[],"archive":"","cht":null}'
                 )]
-            }
-            measured = {
+            }, measured={
                 "full": full,
                 "light": light,
                 "measured": 1,
@@ -740,8 +720,7 @@ class PropertyRegressionTests(unittest.TestCase):
                 "safe_esl_candidates": 0,
                 "projected_full": full,
                 "projected_light": light,
-            }
-            _res, _adds, _untr, got = modops.grow_plan(cat, batch, measured=measured)
+            })
             if got.get("full") != full or got.get("light") != light:
                 return False, f"measured ({full},{light}) not honored: {got}"
             return True, ""
@@ -884,8 +863,7 @@ class PropertyRegressionTests(unittest.TestCase):
                 return {}
             msrc._batch_mod_contents([(1000 + i, 5000 + i) for i in range(n)], query_fn=fake_q, contents_fn=None, calls=[0], cap=100)
             for q in queries:
-                chunk_n = q.count(":modFileContents(")
-                self.assertLessEqual(chunk_n, 40, f"batch chunk exceeded 20 pairs (40 aliases): {chunk_n}")
+                self.assertLessEqual((chunk_n := q.count(":modFileContents(")), 40, f"batch chunk exceeded 20 pairs (40 aliases): {chunk_n}")
 
         # 2. Randomized SPEL/ENCH/FLST FormID remapping & build_plugin determinism across shuffled master tables
         def gen(rng):
@@ -946,18 +924,16 @@ class PropertyRegressionTests(unittest.TestCase):
                         (b"ENCH", 0x801, "EFID", [(pick.casefold(), 0x901)]),
                         (b"FLST", 0x802, "LNAM", [("basea.esm", 0x900), (pick.casefold(), 0x902)]),
                     ]:
-                        plan = {
+                        rec_b = cp.build_record({
                             "rk": ("basea.esm", oid, rtype),
                             "winner": "winner.esp",
                             "later_gen": [],
                             "forwards": [{"sub": sub_k, "loser": "loser.esp", "base": "basea.esm", "class": cr.FORWARD_A, "tags": [], "reason": "A_ONLY"}],
-                        }
-                        rec_b = cp.build_record(plan, reader, meta, lambda pk, o: b"MGEF", pos)
+                        }, reader, meta, lambda pk, o: b"MGEF", pos)
                         if (got := [parts[0].key for tag, parts in rec_b["subs"] if tag == sub_k]) != want:
                             return False, f"{rtype} remap mismatch: got {got} != {want}"
                         built_all.append(("rec", rec_b))
-                order_names = [p.name for p, _ in files]
-                b1, _ = cp.build_plugin(built_all, order_names, meta)
+                b1, _ = cp.build_plugin(built_all, (order_names := [p.name for p, _ in files]), meta)
                 b2, _ = cp.build_plugin(list(reversed(built_all)) if flip_order else built_all, order_names, meta)
                 if b1 != b2:
                     return False, "build_plugin not permutation-deterministic"
@@ -982,8 +958,7 @@ class PropertyRegressionTests(unittest.TestCase):
             put((owner_save := prof / "saves/Autosave1_Owner.ess"), b"OWNER_DATA_V1")
             md((bak_copy := bak / "saves-20260101/profile/Autosave1_Owner.ess").parent)
             put(bak_copy, b"OWNER_DATA_V1")
-            st = owner_save.stat()
-            os.utime(bak_copy, ns=(st.st_atime_ns, st.st_mtime_ns))
+            os.utime(bak_copy, ns=((st := owner_save.stat()).st_atime_ns, st.st_mtime_ns))
             ctx = SimpleNamespace(profile_dir=prof, ini=ini, backup=bak)
             note = {}
             with po(mstab, "skyrim_pids", []):
@@ -1045,8 +1020,7 @@ class PropertyRegressionTests(unittest.TestCase):
                         "tier": 1000,
                     })
                     ml_lines.append(f"+{hn}")
-                cat_doc = {"scale": _jl('{"size_base":1000,"size_unit":500,"size_max":5000,"size":1000}'), "entries": entries}
-                modops.write_json(cat_path, cat_doc)
+                modops.write_json(cat_path, (cat_doc := {"scale": _jl('{"size_base":1000,"size_unit":500,"size_max":5000,"size":1000}'), "entries": entries}))
                 put((ml := prof / "modlist.txt"), (orig_ml := "\n".join(ml_lines) + "\n"))
                 ctx = SimpleNamespace(
                     mo2=mo2,
@@ -1200,12 +1174,11 @@ class PropertyRegressionTests(unittest.TestCase):
 
         _forall(self, "w36_5_translate_timeout_tol", 3605, 8, gen, prop)
         # R2-CE-3A: default workers=None (runner -> 1) tolerates 2 timeouts, halts on 3 consecutive
-        r_ok = _run_case(None, 3, (0, 1))
-        at((r_ok.get("breaker")) is None and (1) == (r_ok.get("accepted_batches")))
+        at(((r_ok := _run_case(None, 3, (0, 1))).get("breaker")) is None and (1) == (r_ok.get("accepted_batches")))
         ae("TIMEOUT", _run_case(None, 4, (0, 1, 2)).get("breaker"))
         # R2-CE-3B: 10-worker single-wave burst (3 timeouts finish BEFORE 7 siblings + 4 wave-2 batches)
-        r_wave = _run_case(10, 14, (0, 1, 2), gate=threading.Event())
-        self.assertIsNone(r_wave.get("breaker"), f"R2-CE-3B 10-worker wave tripped breaker: {r_wave}")
+        self.assertIsNone(
+                (r_wave := _run_case(10, 14, (0, 1, 2), gate=threading.Event())).get("breaker"), f"R2-CE-3B 10-worker wave tripped breaker: {r_wave}")
         ae(11, r_wave.get("accepted_batches"))
 
     def test_w36_6_lod_effective_load_order_and_xlodgen_permutations(self):
@@ -1243,8 +1216,8 @@ class PropertyRegressionTests(unittest.TestCase):
 
             def prop_lod(sample):
                 names, mf, ms = sample
-                placed = mlod.place_lod_plugins(names, lambda n: mf[n], masters_of=lambda n: ms[n])
-                probs = mlod.placement_problems(placed, lambda n: mf[n], masters_of=lambda n: ms[n])
+                probs = mlod.placement_problems(
+                        (placed := mlod.place_lod_plugins(names, lambda n: mf[n], masters_of=lambda n: ms[n])), lambda n: mf[n], masters_of=lambda n: ms[n])
                 eff = vfs.effective_load_order(placed, {n.casefold(): {"path": _plugin(n, 1 if mf[n] else 0, ms[n])} for n in placed}, implicit=())
                 idx = {n.casefold(): i for i, n in enumerate(eff)}
                 for n in placed:
@@ -1264,8 +1237,7 @@ class PropertyRegressionTests(unittest.TestCase):
 
         # 2. Randomized xlodgen XXXX (>64KB OFST) + zlib-compressed WRLD 0x3C stub permutations
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            mo2 = root / "mo2"
+            mo2 = (root := Path(td)) / "mo2"
             gd = root / "game/Data"
             md((prof := root / "mo2/profiles/P"))
             md(gd)
@@ -1277,21 +1249,18 @@ class PropertyRegressionTests(unittest.TestCase):
                 child = _rec(b"REFR", refr_fid, _sub(b"NAME", U32(0x10)))
                 if land_fid is not None:
                     child += _rec(b"LAND", land_fid, _sub(b"VHGT", land_b * 8))
-                blk = _grup(b"\0\0\0\0", _grup(b"\0\0\0\0", cell + _grup(cell_fid, _grup(cell_fid, child, 9), 6), 5), 4)
-                return _tes4(flags=0x200, masters=["Skyrim.esm"], recs=_grup(b"WRLD", wrld + _grup(0x3C, blk, 1)))
+                return _tes4(flags=0x200, masters=["Skyrim.esm"], recs=_grup(b"WRLD", wrld + _grup(0x3C, 
+                        _grup(b"\0\0\0\0", _grup(b"\0\0\0\0", cell + _grup(cell_fid, _grup(cell_fid, child, 9), 6), 5), 4), 1)))
 
             edid = _sub(b"EDID", b"Tamriel\0")
-            big_ofst = b"\x55" * 70000
-            xxxx_body = edid + b"XXXX" + struct.pack("<HI", 4, len(big_ofst)) + b"OFST" + struct.pack("<H", 0) + big_ofst
-            raw_c = edid + _sub(b"OFST", b"\x01\x02\x03\x04")
-            comp_body = U32(len(raw_c)) + zlib.compress(raw_c)
-            esls = [
+            xxxx_body = edid + b"XXXX" + struct.pack("<HI", 4, len((big_ofst := b"\x55" * 70000))) + b"OFST" + struct.pack("<H", 0) + big_ofst
+            comp_body = U32(len((raw_c := edid + _sub(b"OFST", b"\x01\x02\x03\x04")))) + zlib.compress(raw_c)
+            for nm, plg, data in (esls := [
                 ("Plain", "Plain.esl", _make_esl(edid, 0, 0x01000800, 0x01000801)),
                 ("Mhdt", "Mhdt.esl", _make_esl(edid + _sub(b"MHDT", b"\x02" * 16), 0, 0x01000810, 0x01000811)),
                 ("Xxxx", "Xxxx.esl", _make_esl(xxxx_body, 0, 0x01000820, 0x01000821)),
                 ("Comp", "Comp.esl", _make_esl(comp_body, 0x40000, 0x01000830, 0x01000831)),
-            ]
-            for nm, plg, data in esls:
+            ]):
                 md(mo2 / "mods" / nm)
                 put(mo2 / "mods" / nm / plg, data)
             for nm, plg, lb in [("Land1", "Land1.esp", b"\x01"), ("Land2", "Land2.esp", b"\x02")]:

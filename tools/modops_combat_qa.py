@@ -16,6 +16,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     from modops_worldqa import qa_at_spot, qa_input_ready
     started = clock()
     pause = perf_pause or contextlib.nullcontext
+    _sk, _sb = sender.key, sender.button
     dummy = False
     def ck(k, f='key'): return sub2(COMBAT_KEYS, k, f)
     def dd(s): return _T(s, 'dummy_dead')
@@ -56,10 +57,9 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             if _T(r := state(), "weapon_drawn"): return r
             _must_rt(wait_f("ready_weapon_input_enabled", 3.5)[1], "READY_WEAPON_PERMISSION_UNVERIFIED")
             settle_input()
-            sender.key(ck("ready_weapon"))
+            _sk(ck("ready_weapon"))
             if (d := wdr(5.0))[1]: return d[0]
-        c = quiet().get("in_combat")
-        for _ in range(2 if c is True else 0):
+        for _ in range(2 if (c := quiet().get("in_combat")) is True else 0):
             sleep(0.4)
             if (c := quiet().get("in_combat")) is False: break
         if c is False and _T(ask0("draw"), "ok") and (d := wdr(2.5))[1]: return d[0]
@@ -79,7 +79,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
     def eq1h(): return equip('combat_weapon_1h', flag('right_is_sword'))
     def swing(hold_ms=300, first_ms=120, on_tick=None):
         out = []
-        sender.button("left", hold_ms, during=lambda: (out.append((s := state()).get("attack_state")), on_tick and on_tick(s)), first_ms=first_ms)
+        _sb("left", hold_ms, during=lambda: (out.append((s := state()).get("attack_state")), on_tick and on_tick(s)), first_ms=first_ms)
         return out
     def spawn_ready(s, far=DUMMY_REACH[1]):
         return _T(s, *_SPAWN_FLAGS) and _num(d := s.get("dummy_distance")) and DUMMY_REACH[0] <= d <= far and gfl(s, "dummy_dead")
@@ -192,7 +192,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                     hold_dummy(DUMMY_MELEE_REACH)
                     steps.clear()
                 _, h0, r, _ = damage_probe(
-                    4, lambda: (steps and sender.key("W", min(180, 60 + 40 * len(steps))), steps.append(1), samples.extend(swing())), 1.8,
+                    4, lambda: (steps and _sk("W", min(180, 60 + 40 * len(steps))), steps.append(1), samples.extend(swing())), 1.8,
                 )
                 if dropped := hurt(r, h0): break
             return verdict(dropped, "LIGHT_ATTACK_TARGET_HEALTH_DROPPED", "LIGHT_ATTACK_NO_HEALTH_DROP",
@@ -204,7 +204,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                     recenter_spot()
                     hold_dummy(DUMMY_MELEE_REACH)
                 before, h0, r, landed = damage_probe(
-                    3, lambda: sender.button("left", 1400, during=lambda: (state(), shot_angle("midswing")), first_ms=500), 3.0,
+                    3, lambda: _sb("left", 1400, during=lambda: (state(), shot_angle("midswing")), first_ms=500), 3.0,
                 )
                 if landed: break
             if landed: shot_angle("midswing", extra=True)
@@ -223,11 +223,11 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                 if attempt: hold_dummy()
                 if not _T(first := settle_input(), "tdm_lock_known"): return _unverified("TDM_GRAPH_VARIABLE_UNREADABLE", signal=sig)
                 if _T(first, "tdm_target_lock"):
-                    sender.button(btn, 80)
+                    _sb(btn, 80)
                     wait_f("tdm_target_lock", 2.0, False)
-                sender.button(btn, 80)
+                _sb(btn, 80)
                 if locked := wait_f("tdm_target_lock", 4.0)[1]:
-                    sender.button(btn, 80)
+                    _sb(btn, 80)
                     released = wait_f("tdm_target_lock", 2.0, False)[1]
                     break
             return verdict(locked, "TDM_LOCK_ON_GRAPH_VARIABLE_TRUE", "TDM_LOCK_ON_NOT_OBSERVED", signal=sig, released=released)
@@ -236,8 +236,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                 if attempt:
                     sleep(0.5)
                     ensure_drawn()
-                before = settle_input()
-                st0 = before.get("stamina_current")
+                st0 = (before := settle_input()).get("stamina_current")
                 ev0 = gnum(before, "tk_dodge_events")
                 pos0 = gg(before, 'pos_x pos_y')
                 accepted = _T((sent := ask0("combat_dodge")), "ok") and geq(sent, "dodge_notify", 1)
@@ -267,14 +266,14 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             recenter_spot()
             heal()
             ev0 = gnum(before := state(), "dummy_stagger_events")
-            cd0 = before.get("shout_recovery")
             def cast_of(s): return _num(v := s.get("shout_recovery")) and v > 0.0
             def stag_of(s): return any(_T(s, k) for k in _QT3) or gnum(s, "dummy_stagger_events") > ev0
-            r, ev = engage(3, lambda: sender.key(ck("shout"), 1200, during=lambda: (state(), shot_angle("shout"))),
+            r, ev = engage(3, lambda: _sk(ck("shout"), 1200, during=lambda: (state(), shot_angle("shout"))),
                            lambda s: cast_of(s) or stag_of(s), 1.5)
             shot_angle("shout", extra=True)
             return verdict(ev, "SHOUT_CAST_EVIDENCE_COOLDOWN_OR_STAGGER", "SHOUT_NOT_CAST_NO_EVIDENCE",
-                           cooldown_before=cd0, cooldown_after=r.get("shout_recovery"), cooldown_set=bool(cast_of(r)), target_staggered=bool(stag_of(r)))
+                           cooldown_before=
+                    before.get("shout_recovery"), cooldown_after=r.get("shout_recovery"), cooldown_set=bool(cast_of(r)), target_staggered=bool(stag_of(r)))
         if name == "kill":
             eq1h()
             ensure_drawn()
@@ -335,9 +334,8 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                     if not dd(r): r, _ = engage_dead()
                 rr = r or {}
                 same = r is not None and geq(rr, "dummy_ref", ref)
-                dead = r is not None and dd(rr)
                 return verdict(
-                    dead and same, "DUMMY_KILLED_SAME_ACTOR", "DUMMY_ACTOR_CHANGED" if dead else "DUMMY_NOT_DEAD",
+                    (dead := r is not None and dd(rr)) and same, "DUMMY_KILLED_SAME_ACTOR", "DUMMY_ACTOR_CHANGED" if dead else "DUMMY_NOT_DEAD",
                     **pick_g(rr, _QT2), **mk('dummy_ref health_start health_after swings attack_states fresh_dummy killmove_observed killmove_screenshot',
                                              ref, dh(low) if low else None, dh(rr), swings, samples, stuck, km_seen, km_shot),
                 )
@@ -363,7 +361,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
             mounted = False
             if gfl(pre := quiet(), "sitting") and _T(pre, "weapon_drawn"):
                 settle_input()
-                sender.key(ck("ready_weapon"))
+                _sk(ck("ready_weapon"))
                 wdr(2.5, False)
             for placement in range(2):
                 with pause():
@@ -398,12 +396,12 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                 if n:
                     if n == 3 and callable(ga(sender, "mouse")): sender.mouse(900, 0)
                     if n == 4:
-                        sender.key("Space", 150)
+                        _sk("Space", 150)
                         sleep(0.9)
-                    sender.key("S" if n == 2 else "W", 850 if n == 3 else 750)
+                    _sk("S" if n == 2 else "W", 850 if n == 3 else 750)
                     sleep(0.45)
                 settle_input()
-                sender.key(ck("activate"), 360 if n else 120)
+                _sk(ck("activate"), 360 if n else 120)
                 if wait_f("mounted", 3.5, False)[1]:
                     dismounted = True
                     break
@@ -476,7 +474,7 @@ def run_combat(sender, native, capture, *, health_check, window_state, clock=tim
                 try:
                     r = req(c)
                     if c == "combat_remove" and is_dict(r) and _T(r, "mounted"):
-                        sender.key(ck("activate"), 360)
+                        _sk(ck("activate"), 360)
                         cleanup["dismount"] = any((sleep(0.3), gfl(req("state"), "mounted"))[1] for _ in range(12))
                         r = req(c)
                     cleanup[c] = is_dict(r) and _T(r, "ok")
@@ -640,8 +638,8 @@ def face_dark_ratio(png_path, head_xy, neck_xy):
                           (0.43395, 0.37621, 0.18984), (0.21267, 0.71515, 0.07218), (0.01776, 0.10947, 0.87277))))
         return 116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)
     de = math.dist((hl := _sm(head_xy)), (nl := _sm(neck_xy)))
-    return mk('dark_face delta_e luma_ratio head_l neck_l', (rat := hl[0] / max(nl[0], 1.0)) < 0.55 or (de >= 22 and vlt(hl, 0, nl[0] - 18)), r2(de),
-            r2(rat), r2(hl[0]), r2(nl[0]))
+    return mk('dark_face delta_e luma_ratio head_l neck_l', (rat := hl[0] / max(nl[0], 1.0)) < 0.55 or (de >= 22 and vlt(hl, 0, nl[0] - 18)),
+              *map(r2, (de, rat, hl[0], nl[0])))
 def world_gate(res, *, combat_vision=None):
     combat, perf, fix = gg(res, 'combat_qa perf face_discoloration_fix')
     vision = combat_vision if is_dict(combat_vision) else gmap(res, "combat_vision")

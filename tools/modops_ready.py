@@ -110,7 +110,7 @@ def _newest_save(ctx, s):
         if nisf(sk): return False
         try:
             if not (sz := len(raw := sk.read_bytes())): return True
-            if sz >= 20 or raw[:4] in (b"SKSE", b"ESKS"): parse_skse_cosave(raw)
+            if sz >= 20 or raw[:4] in {b"SKSE", b"ESKS"}: parse_skse_cosave(raw)
         except (SaveFormatError, OSError): return True
         return False
     bad = ""
@@ -173,11 +173,10 @@ def due(ctx, *, count=True):
     if nisf(pf(ctx, "plugins.txt")): return say("WAIT", "NOT_INSTALLED")
     s = {"processes": modops_stability._toolhelp_processes(strict=True)}
     if count and not _pids(s, "skyrimse.exe") and not (isf(lock.lock_path()) and lock._dead_record(lock.lock_path()) is False): ended = saves.catch_up(ctx)
-    _c0 = s["processes"]
     done = _receipt(ctx, "modops-done.json")
     now = inputs(ctx)
     memo = _receipt(ctx, "modops-due.json")
-    result = gate(ctx, deep=False, processes=_c0)
+    result = gate(ctx, deep=False, processes=(_c0 := s["processes"]))
     def store(**new): return count and write_json(_at(ctx, "modops-due.json"), {**memo, **new})
     new, missing, growing = __import__("modops_audit").arrived(ctx, done.get("go_started") or _mtime(_at(ctx, "modops-done.json")))
     import modops_tour as tour

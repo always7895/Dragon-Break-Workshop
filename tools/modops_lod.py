@@ -18,7 +18,7 @@ def prune_orphan_underside_nifs(output_dir, ctx=None, *, extra_roots=(), dry_run
         if has_ml: roots += [mods_dir / ln[1:].strip() for ln in rtext_s(ml).splitlines() if ln.startswith("+") and ln[1:].strip()]
         if isd(mods_dir):
             roots += [d for d in mods_dir.iterdir() if isd(d) and (dn := ncf(d))
-                      and ("xlodgen" in dn and "output" in dn if has_ml else not dn.endswith("_separator"))]
+                      and ("xlodgen" in dn and "output" in dn if has_ml else new(dn, "_separator"))]
         if isd(ov := m2(ctx, "overwrite")): roots.append(ov)
         if (g := ga(ctx, "game")) and isd(gd := Path(g, "Data")): roots.append(gd)
     have_dds = set()
@@ -185,7 +185,7 @@ _CELL_WT = ("XCWT", "XCLW", "LTMP", "XCAS", "XCMO")
 def build_lod_patch(ctx, order, visible, *, out_dir=None):
     import modops_conflict_patch as cp, modops_leveled as lv
     from modops_conflicts import stat_sha256
-    clean = [n for n in order if cfne(n, cf(LOD_PATCH_ESP)) and cfin(n, visible)]
+    clean = [n for n in order if cfnin(n, (cf(LOD_PATCH_ESP), "modops_cht_overrides.esp")) and not cf_start(n, "modops - ") and cfin(n, visible)]
     esp_p = (folder := Path(out_dir) if out_dir else mp(ctx, LOD_PATCH_MOD)) / LOD_PATCH_ESP
     rec_p = folder / '.modops-generate.json'
     def res(st, fp, nr=0, nm=0): return mk('status fingerprint plugin records masters path', st, fp, LOD_PATCH_ESP, nr, nm, str(esp_p))
@@ -212,20 +212,25 @@ def build_lod_patch(ctx, order, visible, *, out_dir=None):
             if vin(rk, 2, (b'CELL', b'WRLD')): push(by_r, rk, pk)
     with cp.Reader(meta) as rdr:
         worlds = cp.Worlds(meta, pos, rdr, ot)
-        rof, dec_a, rep_s = rdr.record, cp._decode_all, cp._replace_subs
+        rof = rdr.record
+        dec_a = cp._decode_all
+        rep_s = cp._replace_subs
         for rk, hs in by_r.items():
             lh = [p for p in hs if p in _LOD_OV]
             ph = [p for p in hs if p not in LOD_PLUGIN_KEYS and p != rk[0]]
             if not lh or not (ph or lgt(lh, 1)) or rk not in g2(meta, rk[0], "recs", ()): continue
-            pw = max(ph, key=pos.get) if ph else rk[0]
-            if ((lr := rof((lw := max(lh, key=pos.get)), rk))["flags"] | (pr := rof(pw, rk))["flags"]) & 32: continue
+            if ((lr := rof((lw := max(lh, key=pos.get)), rk))["flags"] | (pr := rof(
+                    (pw := max(ph, key=pos.get) if ph else rk[0]), rk))["flags"]) & 32: continue
             try:
                 if is_w := ((rt := rk[2].decode()) == "WRLD"):
-                    ds, ol = (dec_a({**r, "subs": [s for s in r["subs"] if vne(s, 0, b"OFST")]}, ot) for r in (pr, lr))
-                    if sub2(meta, pw, "flags") & 0x80 and not (sub2(meta, lw, "flags") & 0x80) and (fl_ := dec_a(lr, ot, {"FULL"})):
-                        ds = rep_s(ds, rt, {"FULL"}, fl_)
+                    loc_w = bool(sub2(meta, pw, "flags") & 0x80 and not (sub2(meta, lw, "flags") & 0x80))
+                    ds = dec_a({**pr, "subs": [s for s in pr["subs"] if vne(s, 0, b"OFST") and not (loc_w and veq(s, 0, b"FULL"))]}, ot)
+                    ol = dec_a({**lr, "subs": [s for s in lr["subs"] if vne(s, 0, b"OFST")]}, ot)
+                    if loc_w and (fl_ := dec_a(lr, ot, {"FULL"})): ds = rep_s(ds, rt, {"FULL"}, fl_)
                     for s, tg in ((OCCLUSION, "MHDT"), (LOD_ESP, "RNAM")):
                         if s in lh: ds = rep_s(ds, rt, {tg}, dec_a(rof(s, rk), ot, {tg}))
+                    if OCCLUSION not in lh and nany(veq(x, 0, "MHDT") for x in ds) and (mh := dec_a(lr, ot, {"MHDT"})):
+                        ds = rep_s(ds, rt, {"MHDT"}, mh)
                 else:
                     ls = dict(lr["subs"])
                     if lw not in worlds.cells: worlds.cells[lw] = cp.world_cells(sub2(meta, lw, "path"), sub2(meta, lw, "name"))
