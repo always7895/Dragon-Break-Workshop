@@ -31,7 +31,7 @@ _SKSE_INI, _SKYRIM_INI, _CS_C1 = (manifest(n, "settings-surface") for n in _QT35
 from modops_hardware import GIB, TUNE_FG_MIN_HZ, build_hardware_report, vrr_frame_cap
 LOOT_PIN, LOOT_MASTERLIST_PIN, LOOT_PRELUDE_PIN = toolpins.SOURCES["loot"], *toolpins.LISTS.values()
 _plugin_list = active_plugins_list
-_HEADER_MEMO = StatMemo(8192, copy_on_return=False, racy_window_ns=0, small_sha_bytes=0)
+_HEADER_MEMO = StatMemo(8192, copy_on_return=False)
 _HEADER_CACHE = _HEADER_MEMO
 def _read_header(path):
     def _parse(p):
