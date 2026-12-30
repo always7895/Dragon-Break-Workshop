@@ -38,6 +38,24 @@
       "sha256": "d1259eddbd6dcbceee3ec848373bbd22dffc49961807fea1912e2da29ce61e74",
       "filename": "dotnet-runtime-10.0.16-win-x64.zip"
     },
+    "dotnet8_desktop": {
+      "version": "8.0.34",
+      "url": "https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/8.0.34/windowsdesktop-runtime-8.0.34-win-x64.zip",
+      "sha256": "a0775f2ea6fc20a17d873e0f274fe8e5beb72066a30037d3a9b8a3c4f4dde567",
+      "filename": "windowsdesktop-runtime-8.0.34-win-x64.zip"
+    },
+    "dotnet10_desktop": {
+      "version": "10.0.16",
+      "url": "https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/10.0.16/windowsdesktop-runtime-10.0.16-win-x64.zip",
+      "sha256": "a9cd791a6f2439f13042effa8ac18904910510ac923d30771b5fed16d58c3df2",
+      "filename": "windowsdesktop-runtime-10.0.16-win-x64.zip"
+    },
+    "texconv": {
+      "version": "dec2026",
+      "url": "https://github.com/microsoft/DirectXTex/releases/download/dec2026/texconv.exe",
+      "sha256": "0b45ededa2cd2ef99e90bdbbc4c201ed96e1cf6497ce188c8a6aedca91f7fa3c",
+      "filename": "texconv.exe"
+    },
     "vcredist": {
       "version": "14.52.37025.0",
       "url": "https://download.visualstudio.microsoft.com/download/pr/c5d455ba-0384-409f-a5c4-c8faba4b0205/7ACA0477C32519E54D888102ECF02495C8C05F83D61858A73BF75958DDC29835/VC_redist.x64.exe",
