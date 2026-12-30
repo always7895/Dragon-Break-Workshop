@@ -4559,7 +4559,8 @@
     "787": "More Useful Ingots - malformed HEDR 2.00",
     "133758": "DX - Enhanced urn - clamped duplicate FormID",
     "89414": "Unresolved FormID [FE193811] in mihailwatcheronly.esp (breaks DynDOLOD)",
-    "70591": "InitTESThread ucrtbase.dll null-deref crash on BGSKeyword ConjureMagicChest.esp"
+    "70591": "InitTESThread ucrtbase.dll null-deref crash on BGSKeyword ConjureMagicChest.esp",
+    "173841": "Unresolved internal HDPT TextureSet FormIDs 0x801..0x805 in Contundris - WeelBones Ria Overhaul.esp (crashes EasyNPC)"
   },
   "blocked_names": {
     "Map Marker Framework": "2.2.2 hook CTD",

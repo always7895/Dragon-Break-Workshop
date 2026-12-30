@@ -601,6 +601,77 @@ class TrackBCoordTests(FakeMO2, unittest.TestCase):
         wrlds_no = [i for k, i in res_no["items"] if k == "rec" and i["type"] == "WRLD"]
         at(len(wrlds_no) == 1 and "OFST" not in wrlds_no[0]["changed"])
 
+    def test_hotfix3_static_v1113_and_go_gates_pgpatcher_self_heal(self):
+        import modops
+        # 1. Blocked modid 173841 (Contundris - WeelBones Ria Overhaul) rejected with exact BLOCKED_MOD reason
+        ae("BLOCKED_MOD", src.screen_candidate_quality({"name": "Contundris - Weelbones' Ria Overhaul", "modid": 173841}, set()))
+        # 2. _prune_pgpatcher_purple accepts precomputed rep, prunes unreferenced purple NIF, spares PGPatcher.esp-referenced NIF
+        pg = self.mp("PGPatcher Output")
+        bad_nif = pg / "meshes/clutter/upperclass/upperbeddouble01.nif"
+        ref_nif = pg / "meshes/clutter/upperclass/kept.nif"
+        put(bad_nif, b"NIF")
+        put(ref_nif, b"NIF")
+        put(pg / "PGPatcher.esp", _esp([], b""))
+        put(pg / ".modops-generate.json", json.dumps({"generator": "PGPatcher", "output_sha256": "stale"}))
+        rep_fail = {
+            "status": "COMPLETE", "scanned_meshes": 50000, "purple_pgpatcher": 2,
+            "rows": [
+                {"mod": "PGPatcher Output", "severity": "PURPLE", "mesh": "meshes/clutter/upperclass/upperbeddouble01.nif"},
+                {"mod": "PGPatcher Output", "severity": "PURPLE", "mesh": "meshes/clutter/upperclass/kept.nif"},
+            ],
+        }
+        with po(vfs, "named_models", {vfs._model_key("meshes/clutter/upperclass/kept.nif")}):
+            ae(1, modops._prune_pgpatcher_purple(self.ctx, pg, [], rep=rep_fail))
+        at((not bad_nif.exists()) and ref_nif.exists())
+        # 3. go_gates runs run_v1113_static_gates(emit_seq=False) without polluting go.open on advisory findings & auto-prunes PGPatcher purple
+        put(bad_nif, b"NIF")
+        put(self.pf("modlist.txt"), "+PGPatcher Output\n")
+        put(self.pf("plugins.txt"), "*PGPatcher.esp\n")
+        put(self.pf("loadorder.txt"), "PGPatcher.esp\n")
+        self.ctx._go_report = {}
+        sg_calls = []
+        qa_calls = []
+        def _fake_sg(ctx, eff, vis, *a, **kw):
+            sg_calls.append((list(eff), kw.get("emit_seq")))
+            return {"ok": False, "findings": [{"code": "FUZ_ZERO_LIP"}]}
+        def _fake_qa(ctx, entries, changed_mods=()):
+            qa_calls.append(list(changed_mods))
+            return rep_fail if len(qa_calls) == 1 else {"status": "COMPLETE", "scanned_meshes": 50000, "purple_pgpatcher": 0, "rows": []}
+        go_obj = SimpleNamespace(ctx=self.ctx, entries=[], payload=[], lod=False, retexture=True, open=[])
+        with po(modops, "go_asset_pack", None), \
+                po(modops.modops_stability, "baseline_status", {"ready": True, "unverified": [], "blockers": []}), \
+                po(modops, "plugin_gate", None), \
+                po(modops, "repair_active_masters", None), \
+                po(modops.modops_saves, "lost", []), \
+                po(modops, "require_generator_ownership", None), \
+                po(modops, "require_valid_load_order", None), \
+                po(modops.modops_sort, "problems", []), \
+                po(modops, "go_refcount_report", None), \
+                po(modops, "post_cht_capacity_gate", {}), \
+                po(vfs, "compat", {"mods": []}), \
+                po(vfs, "compat_summary", "ok"), \
+                po(modops, "require_compatible_plugins", None), \
+                po(modops, "run_texture_qa", se=_fake_qa), \
+                po(vfs, "run_v1113_static_gates", se=_fake_sg), \
+                po(vfs, "named_models", {vfs._model_key("meshes/clutter/upperclass/kept.nif")}), \
+                mock.patch("modops_audit.static_findings", return_value=[]):
+            modops.go_gates(go_obj)
+        ae((1, False, [], 2, False, True), (len(sg_calls), sg_calls[0][1], go_obj.open, len(qa_calls), bad_nif.exists(), ref_nif.exists()))
+        at("v1113_static_gates" in self.ctx._go_report and rjson(pg / ".modops-generate.json")["output_sha256"] != "stale")
+        # 4. emit_seq=False and dry-run never create MO2/mods/ModOps_SEQ_Overrides
+        q_esp = self.mp("QuestMod/QuestMod.esp")
+        put(q_esp, _esp([], _grup(b"QUST", 0, _rec(b"QUST", 0, 0x800, _sub(b"DNAM", struct.pack("<H", 1))))))
+        vis_q = {"questmod.esp": {"name": "QuestMod.esp", "path": q_esp}}
+        g_no_seq = vfs.run_v1113_static_gates(self.ctx, ["QuestMod.esp"], vis_q, set(), set(), emit_seq=False)
+        ae(None, g_no_seq["seq"])
+        af((self.mo2 / "mods" / vfs.SEQ_MOD).exists())
+        self.ctx.dry = True
+        try:
+            sr_dry = vfs.build_seq_overrides(self.ctx, ["QuestMod.esp"], vis_q, have_assets=set())
+            at("QuestMod.seq" in sr_dry["seq_files"] and not (self.mo2 / "mods" / vfs.SEQ_MOD).exists())
+        finally:
+            self.ctx.dry = False
+
 
 if __name__ == "__main__":
     unittest.main()

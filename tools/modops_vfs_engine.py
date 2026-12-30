@@ -3545,8 +3545,10 @@ def build_seq_overrides(ctx, order, visible, *, out_dir=None, have_assets=None):
         if (sf := sorted({f for rk, f in gt(pk_q, pk) if win_q.get(rk)})):
             wr[(sn := st + '.seq')] = sf
             by_stem[sk_] = (pk, sn)
-            arb_p(folder / sn, _pk('<%sI' % len(sf), *sf))
-    _sweep(folder, '*.seq', wr)
+            if not gaf(ctx, 'dry'):
+                arb_p(folder / sn, _pk('<%sI' % len(sf), *sf))
+    if not gaf(ctx, 'dry'):
+        _sweep(folder, '*.seq', wr)
     hcf = smap(slcf, have_assets) if have_assets is not None else None
     return mk('mod seq_files voices_missing', SEQ_MOD, wr, [sn for pk, sn in by_stem.values() if hcf is not None and pk in has_info
         and nany((wraps(a, 'sound/voice/%s/' % pk, _AUD_EXTS) for a in hcf))])
@@ -3712,7 +3714,7 @@ def _collect_vfs_exts(ctx, ord_mods, bsas, exts):
             if cf_end(e['name'], exts): out.add(slcf(e['name']).lstrip('/'))
     return out
 
-def run_v1113_static_gates(ctx, eff_order, visible, have_nifs=None, have_dds=None, *, dr_report=None, deleted_refs=None):
+def run_v1113_static_gates(ctx, eff_order, visible, have_nifs=None, have_dds=None, *, dr_report=None, deleted_refs=None, emit_seq=True):
     mods_dir = mp(ctx)
     ord_mods = ordered_mods(ctx.profile_dir) if ga(ctx, 'profile_dir') and isf(pf(ctx, 'modlist.txt')) else []
     p_rank = {stcf(n): k for k, n in enumerate(eff_order)}
@@ -3755,7 +3757,7 @@ def run_v1113_static_gates(ctx, eff_order, visible, have_nifs=None, have_dds=Non
     return mk('schema ok udr seq bos_missing pbr_issues xtel_issues land_seams fuz_issues quest_alias_issues ui_viewport mirror_pins findings',
         'modops.v1113-static-gates.v1', not findings,
         build_udr_undelete_patch(ctx, dr_report, eff_order, visible) if dr_report is not None else None,
-        build_seq_overrides(ctx, eff_order, visible),
+        build_seq_overrides(ctx, eff_order, visible) if emit_seq and not gaf(ctx, 'dry') else None,
         bos, pbr, xt, sm, fuz, al, ui_vp, mpins, findings)
 
 def watched(ctx, entries):

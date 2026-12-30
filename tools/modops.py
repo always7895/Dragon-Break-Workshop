@@ -4114,10 +4114,14 @@ def generate(ctx, entries):
     if touched:
         write_profile(ctx, entries, keep_plugin_order=True)
     return bool(touched or early)
-def _prune_pgpatcher_purple(ctx, output, entries):
+def _prune_pgpatcher_purple(ctx, output, entries, rep=None):
     if _dry(ctx) or nisd(output / 'meshes'):
         return 0
-    if _X249((vfs := modops_vfs_engine).purple_gate((rep := vfs.texture_qa(ctx, entries, changed_mods=(output.name,))))) or (esp_refs := (vfs.named_models(pg_esps) if (pg_esps := [p for p in _X229(output) if isf(p)
+    if rep is None:
+        rep = (vfs := modops_vfs_engine).texture_qa(ctx, entries, changed_mods=(output.name,))
+    else:
+        vfs = modops_vfs_engine
+    if _X249(vfs.purple_gate(rep)) or (esp_refs := (vfs.named_models(pg_esps) if (pg_esps := [p for p in _X229(output) if isf(p)
         and _suf(p) in _PLUGIN_EXTS]) else set())) is None:
         return 0
     root = output.resolve()
@@ -6788,21 +6792,14 @@ def go_gates(go):
         try:
             ord_m = conflicts.ordered_mods(ctx.profile_dir)
             vis_g = conflicts.plugin_paths(ctx.mo2, ctx.game, ord_m)
-            eff_g = conflicts.effective_load_order([*BASE_MASTERS, *tr.active_plugins(ctx.profile_dir)], vis_g, implicit=tr._implicit_plugins(ctx))
-            sets_g = {'.nif': (h_nifs := set()), '.dds': (h_dds := set())}
-            for rt_g in [*(p for p in (gm_data(ctx), *(_mod(ctx, m) for m in reversed(ord_m)), _ow(ctx)) if p and isd(p))]:
-                for rel_q, ent_q in scan_tree(rt_g):
-                    if (ex_q := os.path.splitext(rel_q)[1]) in sets_g:
-                        vadd(sets_g, ex_q, rel_q)
-                    elif ex_q == '.bsa':
-                        for b_p in modops_vfs_engine.bsa_paths(Path(ent_q.path)):
-                            if (b_ex := os.path.splitext(b_p)[1]) in sets_g:
-                                vadd(sets_g, b_ex, b_p)
-            ctx._go_report['v1113_static_gates'] = (sg_res := sg_fn(ctx, eff_g, vis_g, h_nifs, h_dds))
+            eff_g = conflicts.effective_load_order([*BASE_MASTERS, *active_plugins_list(ctx.profile_dir)], vis_g, implicit=implicit_game_plugins(ctx))
+            ctx._go_report['v1113_static_gates'] = (sg_res := sg_fn(ctx, eff_g, vis_g, emit_seq=False))
             if is_dict(sg_res):
-                go.open += [_log_ret('[static-v1113] ' + str(fd), str(fd)) for fd in _X380(sg_res)[:20]]
-                _ban(_X265(sg_res) or bool(sg_res.get('blocking')), 'v1113 static gates FAIL: ' + jc(map(str, (gseq(sg_res, 'blocking')
-    or _X380(sg_res))[:4])))
+                for fd in _X380(sg_res)[:20]:
+                    pfm('[static-v1113] {}', fd)
+                if (blk_g := gseq(sg_res, 'blocking')):
+                    go.open += [str(fd) for fd in blk_g[:20]]
+                _ban(_X265(sg_res) or bool(blk_g), 'v1113 static gates FAIL: ' + jc(map(str, (blk_g or _X380(sg_res))[:4])))
         except ModopsError:
             raise
         except Exception as exc:
@@ -6810,8 +6807,14 @@ def go_gates(go):
     if go.retexture:
         lod_mods = lflt(is_text, gseq(autogen.lod_chain_state(ctx), 'present')) if _X134(ctx) else []
         pack_mods = ['ModOps - Asset Packs'] if ctx._go_report.get('asset_packs') else []
-        run_texture_qa(ctx, entries, changed_mods=[*(e['name'] for e in entries if _X272(e)), *lod_mods, *pack_mods,
+        tex_rep = run_texture_qa(ctx, entries, changed_mods=[*(e['name'] for e in entries if _X272(e)), *lod_mods, *pack_mods,
     'ModOps - Conflict Patch', 'ModOps - CHT Fill'])
+        if (not _dry(ctx)) and gi0(tex_rep, 'purple_pgpatcher') > 0 and isd((pg_out := _mod(ctx, 'PGPatcher Output'))) and (pruned := _prune_pgpatcher_purple(ctx,
+            pg_out, entries, rep=tex_rep)):
+            pfm('[textures] pruned {} PGPatcher Output mesh(es) with missing diffuse textures', pruned)
+            if isf((pg_st := pg_out / '.modops-generate.json')) and (pg_rec := _json_dict(pg_st)):
+                write_json(pg_st, {**pg_rec, 'output_sha256': folder_digest(pg_out, _PLUGIN_EXTS)})
+            run_texture_qa(ctx, entries, changed_mods=(pg_out.name,))
 def go_lod_gate(ctx, cap):
     is_master, tail, masters_of = _lod_order_inputs(ctx)
     is_light, where = _esl_lookup(ctx)
