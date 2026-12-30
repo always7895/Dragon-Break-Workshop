@@ -240,7 +240,7 @@ class StatMemo:
             chg_ns = mft_ns if mft_ns is not None else (st.st_ctime_ns if os.name != "nt" and st.st_ino else None)
             if st.st_size <= self._small_sha_bytes or not st.st_ino or chg_ns is None or abs(now_ns - st.st_mtime_ns) < self._racy_window_ns or (mft_ns is not None and abs(now_ns - mft_ns) < self._racy_window_ns):
                 if st.st_size > max(self._small_sha_bytes, 4 << 20): return
-                sha = hash_file(path)
+                sha = sha256_bytes(Path(path).read_bytes())
             else: sha = None
             return (os.path.normcase(os.path.abspath(path)), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, chg_ns, sha)
         except OSError: return
