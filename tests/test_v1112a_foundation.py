@@ -1,19 +1,15 @@
 """v1112a foundation tests: v1107..v1109 regressions, modops_win32, LZ4, StatMemo, iter_tes4_headers."""
-import ctypes, gc, os, socket, struct, tempfile, threading, time, unittest, weakref, zlib
+import ctypes, gc, json, os, socket, struct, tempfile, threading, time, unittest, weakref, zlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from fixture import FakeMO2, ae, af, at, modops, pn, put
 from _helpers import plugin_bytes, sub, weaps
-import modops_elevate as el
-import modops_hardware as hw
-import modops_model_translate as mt
-import modops_shared as sh
-import modops_translate as tr
-import modops_win32 as w32
-import modops_worldqa as wq
-import modops_worldqa_startup as wqs
+import modops_elevate as el, modops_hardware as hw, modops_model_translate as mt, modops_shared as sh
+import modops_translate as tr, modops_win32 as w32, modops_worldqa as wq, modops_worldqa_startup as wqs
+
+jl, _NS = json.loads, SimpleNamespace
 
 
 def _lz4_raw_frame(blocks, *, content_size=None, indep=True, b_cksum=False, c_cksum=False, raw_payload=None):
@@ -37,35 +33,22 @@ def _lz4_raw_frame(blocks, *, content_size=None, indep=True, b_cksum=False, c_ck
 
 class V1107ToV1109RegressionTests(FakeMO2, unittest.TestCase):
     def test_v1107_startup_msgbox_recovery_and_persistent_block(self):
-        base = {"ok": True, "ready": True, "protected": True, "menu_blocked": True, "messagebox_open": True, "open_menus": ["MessageBoxMenu"]}
+        base = jl('{"ok":true,"ready":true,"protected":true,"menu_blocked":true,"messagebox_open":true,"open_menus":["MessageBoxMenu"]}')
         at(wqs._is_msgbox_block(base))
         af(wqs._is_msgbox_block({**base, "inventory_menu_open": True}))
         af(wqs._is_msgbox_block({**base, "open_menus": ["InventoryMenu"]}))
+        run_q = lambda clk, **kw: wqs.await_action_startup_quiet(
+            read_log_stamp=lambda: (1, 100), valid_state=lambda r: bool(r and r.get("menu_blocked") is False),
+            guard=lambda: None, health_check=lambda: False, clock=lambda: clk[0], sleep=lambda dt: clk.__setitem__(0, clk[0] + dt),
+            fast_samples=2, sample_interval_s=0.5, **kw)
         t, cleared, calls = [0.0], [False], []
-        def probe():
-            return {"ok": True, "ready": True, "protected": True, "menu_blocked": False, "open_menus": []} if cleared[0] else dict(base)
-        def rec(n):
-            calls.append(n)
-            cleared[0] = True
-        res = wqs.await_action_startup_quiet(
-            read_log_stamp=lambda: (1, 100), probe_state=probe,
-            valid_state=lambda r: bool(r and r.get("menu_blocked") is False),
-            guard=lambda: None, health_check=lambda: False,
-            clock=lambda: t[0], sleep=lambda dt: t.__setitem__(0, t[0] + dt),
-            min_settle_s=2.0, quiet_s=2.0, max_wait_s=20.0, fast_samples=2, sample_interval_s=0.5,
-            recover_menu=rec, menu_recovery_cooldown_s=5.0, max_menu_recoveries=2,
-        )
+        res = run_q(t, probe_state=lambda: {**base, "menu_blocked": False, "open_menus": []} if cleared[0] else dict(base),
+                    min_settle_s=2.0, quiet_s=2.0, max_wait_s=20.0, recover_menu=lambda n: (calls.append(n), cleared.__setitem__(0, True)),
+                    menu_recovery_cooldown_s=5.0, max_menu_recoveries=2)
         ae(("PASS", [1], 1), (res["status"], calls, len(res.get("menu_recoveries", []))))
         t2, calls2 = [0.0], []
-        res2 = wqs.await_action_startup_quiet(
-            read_log_stamp=lambda: (1, 100), probe_state=lambda: dict(base),
-            valid_state=lambda r: bool(r and r.get("menu_blocked") is False),
-            guard=lambda: None, health_check=lambda: False,
-            clock=lambda: t2[0], sleep=lambda dt: t2.__setitem__(0, t2[0] + dt),
-            min_settle_s=1.0, quiet_s=1.0, max_wait_s=25.0, fast_samples=2, sample_interval_s=0.5,
-            recover_menu=lambda n: calls2.append((n, round(t2[0], 1))),
-            menu_recovery_cooldown_s=5.0, max_menu_recoveries=2,
-        )
+        res2 = run_q(t2, probe_state=lambda: dict(base), min_settle_s=1.0, quiet_s=1.0, max_wait_s=25.0,
+                     recover_menu=lambda n: calls2.append((n, round(t2[0], 1))), menu_recovery_cooldown_s=5.0, max_menu_recoveries=2)
         ae(("UNVERIFIED", "MENU_QUIET_NOT_VERIFIED", 2), (res2["status"], res2["reason"], len(calls2)))
         at(calls2[1][1] - calls2[0][1] >= 5.0)
         t3, fg_once, fixed = [0.0], [True], [False]
@@ -74,51 +57,34 @@ class V1107ToV1109RegressionTests(FakeMO2, unittest.TestCase):
                 fg_once[0] = False
                 raise wq.ForegroundLost("lost", owner_input_at_loss=False)
             fixed[0] = True
-        res3 = wqs.await_action_startup_quiet(
-            read_log_stamp=lambda: (1, 100),
-            probe_state=lambda: {"ok": True, "ready": True, "protected": True, "menu_blocked": not fixed[0], "messagebox_open": not fixed[0],
-                                 "open_menus": [] if fixed[0] else ["MessageBoxMenu"]},
-            valid_state=lambda r: bool(r and r.get("menu_blocked") is False),
-            guard=lambda: None, health_check=lambda: False,
-            clock=lambda: t3[0], sleep=lambda dt: t3.__setitem__(0, t3[0] + dt),
-            min_settle_s=2.0, quiet_s=2.0, max_wait_s=25.0, fast_samples=2, sample_interval_s=0.5,
-            passive_focus_return_s=2.0, recover_menu=rec_fg, menu_recovery_cooldown_s=1.0, max_menu_recoveries=3,
-        )
+        res3 = run_q(t3, probe_state=lambda: {**base, "menu_blocked": not fixed[0], "messagebox_open": not fixed[0], "open_menus": [] if fixed[0] else ["MessageBoxMenu"]},
+                     min_settle_s=2.0, quiet_s=2.0, max_wait_s=25.0, passive_focus_return_s=2.0,
+                     recover_menu=rec_fg, menu_recovery_cooldown_s=1.0, max_menu_recoveries=3)
         ae(("PASS", 1), (res3["status"], len(res3["focus_pauses"])))
 
     def test_v1107_translate_profile_partial_batch_reject_vs_fail_closed(self):
-        scan = SimpleNamespace(
-            gaps=[
-                {"text": "Iron Blade", "class": "EN", "mod": "M", "parsed": 0, "record": "WEAP", "subrecord": "FULL", "origin": "M.esp", "object_id": 1},
-                {"text": "Steel Axe", "class": "EN", "mod": "M", "parsed": 0, "record": "WEAP", "subrecord": "FULL", "origin": "M.esp", "object_id": 2},
-            ],
-            parsed=[{"record": {"localized": False}}], winners={}, harvested={},
-        )
-        def fake_tb(_batch, **_kw): return {"Iron Blade": "鐵刃", "Steel Axe": "鋼斧"}, {}, 1, None
+        scan = _NS(gaps=jl('[{"text":"Iron Blade","class":"EN","mod":"M","parsed":0,"record":"WEAP","subrecord":"FULL","origin":"M.esp","object_id":1},'
+                           '{"text":"Steel Axe","class":"EN","mod":"M","parsed":0,"record":"WEAP","subrecord":"FULL","origin":"M.esp","object_id":2}]'),
+                   parsed=jl('[{"record":{"localized":false}}]'), winners={}, harvested={})
         def partial_merge(_rows, acc, dst):
             dst["Iron Blade"] = acc["Iron Blade"]
-            return {"problems": [{"en": "Steel Axe", "reason": "BAD_TERM"}], "added": 1}
-        def global_fail(_rows, _acc, _dst): return {"problems": ["GLOBAL_FAILURE"], "added": 0}
-        sel = {"available": [{"backend": "claude-cli", "model": "opus", "rank": 0}], "jobs": {"translate": [{"backend": "claude-cli", "model": "opus"}]}}
-        with pn(mt, "_translate_batch", fake_tb), pn(mt, "_choices", lambda _s: [("claude-cli", "opus")]), \
-             pn(mt, "_propose_recurring", lambda *_a: 0), pn(mt, "_queue_plan", lambda _c, _p, **_k: {
-                 "learned": {}, "stale": set(), "completed": {}, "rules_id": "r1", "deferred": [], "skipped_large": [],
-                 "batches": [[{"en": "Iron Blade", "class": "EN", "mod": "M", "where": "WEAP.FULL M.esp"},
-                              {"en": "Steel Axe", "class": "EN", "mod": "M", "where": "WEAP.FULL M.esp"}]],
-                 "todo": [{"en": "Iron Blade"}, {"en": "Steel Axe"}], "fixed": {}, "rejection_runs": {}, "ambiguous": set(),
-                 "enforced_terms": {}, "enforced_forms": {}, "enforced_index": {}, "books": {}, "scan": scan,
-                 "taiwan": {}, "s2t": set(), "lowercase_words": set(), "ambiguous_keys": set(),
-                 "dictionary": {}, "hand": {}, "official_entries": {}, "overrides": {}, "target": self.base / "st_dict.json",
-                 "state_path": self.base / "st_state.json", "state": {"completed": {}, "rejection_runs": {}},
-             }), pn(mt, "_persist_plan", lambda *_a, **_k: None):
-            with pn(tr, "merge_batch", partial_merge):
-                r1 = mt.translate_profile(self.ctx, scan=scan, listing=sel, runner=lambda *_a, **_k: {"ok": True},
-                                          state_dir=self.base / "st1", report=lambda *_: None)
-            ae((1, 1), (r1["accepted_strings"], r1["rejected"]))
-            with pn(tr, "merge_batch", global_fail):
-                r2 = mt.translate_profile(self.ctx, scan=scan, listing=sel, runner=lambda *_a, **_k: {"ok": True},
-                                          state_dir=self.base / "st2", report=lambda *_: None)
-            ae((0, 2), (r2["accepted_strings"], r2["rejected"]))
+            return jl('{"problems":[{"en":"Steel Axe","reason":"BAD_TERM"}],"added":1}')
+        sel = jl('{"available":[{"backend":"claude-cli","model":"opus","rank":0}],"jobs":{"translate":[{"backend":"claude-cli","model":"opus"}]}}')
+        qp = lambda _c, _p, **_k: {
+            **jl('{"learned":{},"completed":{},"rules_id":"r1","deferred":[],"skipped_large":[],"batches":[[{"en":"Iron Blade","class":"EN","mod":"M","where":"WEAP.FULL M.esp"},'
+                 '{"en":"Steel Axe","class":"EN","mod":"M","where":"WEAP.FULL M.esp"}]],"todo":[{"en":"Iron Blade"},{"en":"Steel Axe"}],"fixed":{},"rejection_runs":{},'
+                 '"enforced_terms":{},"enforced_forms":{},"enforced_index":{},"books":{},"taiwan":{},"dictionary":{},"hand":{},"official_entries":{},"overrides":{},'
+                 '"state":{"completed":{},"rejection_runs":{}}}'),
+            "stale": set(), "ambiguous": set(), "s2t": set(), "lowercase_words": set(), "ambiguous_keys": set(),
+            "scan": scan, "target": self.base / "st_dict.json", "state_path": self.base / "st_state.json",
+        }
+        with pn(mt, "_translate_batch", lambda _b, **_k: ({"Iron Blade": "鐵刃", "Steel Axe": "鋼斧"}, {}, 1, None)), \
+             pn(mt, "_choices", lambda _s: [("claude-cli", "opus")]), pn(mt, "_propose_recurring", lambda *_a: 0), \
+             pn(mt, "_queue_plan", qp), pn(mt, "_persist_plan", lambda *_a, **_k: None):
+            for fn, sd, want in ((partial_merge, "st1", (1, 1)), (lambda *_a: jl('{"problems":["GLOBAL_FAILURE"],"added":0}'), "st2", (0, 2))):
+                with pn(tr, "merge_batch", fn):
+                    r = mt.translate_profile(self.ctx, scan=scan, listing=sel, runner=lambda *_a, **_k: {"ok": True}, state_dir=self.base / sd, report=lambda *_: None)
+                ae(want, (r["accepted_strings"], r["rejected"]))
 
     def test_v1108_raw_ambig_en_exact_dict_hit_and_non_en_reject(self):
         esp = self.mp("AmbigMod/Ambig.esp")
@@ -136,8 +102,8 @@ class V1107ToV1109RegressionTests(FakeMO2, unittest.TestCase):
         ae(1, rep["strings"])
 
     def test_v1108_new_game_stage_dismisses_up_to_three_msgboxes(self):
-        msg = {"ok": True, "ready": True, "protected": True, "menu_blocked": True, "messagebox_open": True, "open_menus": ["MessageBoxMenu"]}
-        clr = {"ok": True, "ready": True, "protected": True, "menu_blocked": False, "messagebox_open": False, "open_menus": []}
+        msg = jl('{"ok":true,"ready":true,"protected":true,"menu_blocked":true,"messagebox_open":true,"open_menus":["MessageBoxMenu"]}')
+        clr = jl('{"ok":true,"ready":true,"protected":true,"menu_blocked":false,"messagebox_open":false,"open_menus":[]}')
         saves = self.base / "saves"
         saves.mkdir()
         import modops_newgame as ng
@@ -213,23 +179,14 @@ class Win32UnitTests(unittest.TestCase):
     def test_mft_change_time_ns_invalid_handle_and_error_cleanup(self):
         closed = []
         def make_k32(handle, ok, val):
-            def cf_w(*_a): return handle
             def gfi(_h, _cls, ptr, _sz):
                 if ok: ctypes.cast(ptr, ctypes.POINTER(w32.FILE_BASIC_INFO)).contents.ChangeTime = val
                 return ok
-            def ch(h): closed.append(h); return 1
-            return SimpleNamespace(CreateFileW=cf_w, GetFileInformationByHandleEx=gfi, CloseHandle=ch)
-        with pn(w32.os, "name", "nt"), pn(w32, "dll", lambda _n: make_k32(77, 1, 123456)):
-            ae((12345600, [77]), (w32.mft_change_time_ns("x.esp"), closed))
-        closed.clear()
-        with pn(w32.os, "name", "nt"), pn(w32, "dll", lambda _n: make_k32(77, 1, 0)):
-            ae((None, [77]), (w32.mft_change_time_ns("x.esp"), closed))
-        closed.clear()
-        with pn(w32.os, "name", "nt"), pn(w32, "dll", lambda _n: make_k32(77, 0, 123)):
-            ae((None, [77]), (w32.mft_change_time_ns("x.esp"), closed))
-        closed.clear()
-        with pn(w32.os, "name", "nt"), pn(w32, "dll", lambda _n: make_k32(w32._INVALID, 1, 123)):
-            ae((None, []), (w32.mft_change_time_ns("x.esp"), closed))
+            return _NS(CreateFileW=lambda *_a: handle, GetFileInformationByHandleEx=gfi, CloseHandle=lambda h: (closed.append(h), 1)[1])
+        for h, ok, val, want in ((77, 1, 123456, (12345600, [77])), (77, 1, 0, (None, [77])), (77, 0, 123, (None, [77])), (w32._INVALID, 1, 123, (None, []))):
+            closed.clear()
+            with pn(w32.os, "name", "nt"), pn(w32, "dll", lambda _n, _k=make_k32(h, ok, val): _k):
+                ae(want, (w32.mft_change_time_ns("x.esp"), closed))
 
     def test_known_folder_documents_frees_cotaskmem_on_success_and_error(self):
         freed, buf = [], ctypes.create_unicode_buffer(r"D:\Docs")
@@ -247,31 +204,16 @@ class Win32UnitTests(unittest.TestCase):
             ae((Path.home() / "Documents", [addr]), (w32.known_folder_documents(), freed))
 
     def test_tcp_listening_pids_dual_stack_dirty_port_state_and_retry(self):
-        p4_lo = socket.htons(11434) | 0x80010000
-        p4_lo2 = socket.htons(11435) | 0xBEEF0000
-        p4_any, p4_ext = socket.htons(8080), socket.htons(8081)
-        p6_lo = socket.htons(1234) | 0xDEAD0000
-        p6_v4m = socket.htons(1235) | 0xCAFE0000
-        p6_any, p6_ext = socket.htons(9000), socket.htons(9001)
-        v4_rows = [
-            struct.pack("<6I", 2, int.from_bytes(bytes([127, 0, 0, 1]), "little"), p4_lo, 0, 0, 101),
-            struct.pack("<6I", 2, int.from_bytes(bytes([127, 0, 0, 2]), "little"), p4_lo2, 0, 0, 105),
-            struct.pack("<6I", 2, 0, p4_any, 0, 0, 102),
-            struct.pack("<6I", 2, int.from_bytes(bytes([192, 168, 1, 2]), "little"), p4_ext, 0, 0, 103),
-            struct.pack("<6I", 6, int.from_bytes(bytes([127, 0, 0, 1]), "little"), socket.htons(7777), 0, 0, 104),  # non-LISTEN
-            struct.pack("<6I", 2, int.from_bytes(bytes([127, 0, 0, 1]), "little"), socket.htons(7778), 0, 0, 0),    # pid == 0
-        ]
-        v6_rows = [
-            struct.pack("<16sII16sIIII", b"\x00" * 15 + b"\x01", 0, p6_lo, b"\x00" * 16, 0, 0, 2, 201),
-            struct.pack("<16sII16sIIII", b"\x00" * 10 + b"\xff\xff\x7f\x00\x00\x01", 0, p6_v4m, b"\x00" * 16, 0, 0, 2, 205),
-            struct.pack("<16sII16sIIII", b"\x00" * 16, 0, p6_any, b"\x00" * 16, 0, 0, 2, 202),
-            struct.pack("<16sII16sIIII", b"\x20\x01" + b"\x00" * 14, 0, p6_ext, b"\x00" * 16, 0, 0, 2, 203),
-            struct.pack("<16sII16sIIII", b"\x00" * 15 + b"\x01", 0, socket.htons(7779), b"\x00" * 16, 0, 0, 6, 204),
-            struct.pack("<16sII16sIIII", b"\x00" * 15 + b"\x01", 0, socket.htons(7780), b"\x00" * 16, 0, 0, 2, 0),
-        ]
-        v4 = struct.pack("<I", len(v4_rows)) + b"".join(v4_rows)
-        v6 = struct.pack("<I", len(v6_rows)) + b"".join(v6_rows)
-        calls = {}
+        ht = socket.htons
+        r4 = lambda st, ip, pt, pid: struct.pack("<6I", st, int.from_bytes(bytes(ip), "little"), pt, 0, 0, pid)
+        r6 = lambda ip, pt, st, pid: struct.pack("<16sII16sIIII", ip, 0, pt, b"\0" * 16, 0, 0, st, pid)
+        v4_rows = [r4(st, ip, ht(p) | m, pid) for st, ip, p, m, pid in jl(
+            '[[2,[127,0,0,1],11434,2147549184,101],[2,[127,0,0,2],11435,3203334144,105],[2,[0,0,0,0],8080,0,102],[2,[192,168,1,2],8081,0,103],[6,[127,0,0,1],7777,0,104],[2,[127,0,0,1],7778,0,0]]')]
+        lo6 = b"\0" * 15 + b"\x01"
+        v6_rows = [r6(ip, ht(p) | m, st, pid) for ip, p, m, st, pid in (
+            (lo6, 1234, 0xDEAD0000, 2, 201), (b"\0" * 10 + b"\xff\xff\x7f\0\0\x01", 1235, 0xCAFE0000, 2, 205),
+            (b"\0" * 16, 9000, 0, 2, 202), (b"\x20\x01" + b"\0" * 14, 9001, 0, 2, 203), (lo6, 7779, 0, 6, 204), (lo6, 7780, 0, 2, 0))]
+        v4, v6, calls = struct.pack("<I", len(v4_rows)) + b"".join(v4_rows), struct.pack("<I", len(v6_rows)) + b"".join(v6_rows), {}
         def get_tbl(buf, psz, _ord, fam, _cls, _res):
             blob = v4 if fam == int(socket.AF_INET) else v6
             szp = ctypes.cast(psz, ctypes.POINTER(w32._DW)).contents
@@ -284,12 +226,10 @@ class Win32UnitTests(unittest.TestCase):
                 return 122
             ctypes.memmove(buf, blob, len(blob))
             return 0
-        ip_dll = SimpleNamespace(GetExtendedTcpTable=get_tbl)
-        with pn(w32.os, "name", "nt"), pn(w32, "dll", lambda _n: ip_dll):
-            ae({11434: {101}, 11435: {105}, 8080: {102}, 8081: {103}, 1234: {201}, 1235: {205}, 9000: {202}, 9001: {203}},
-               w32.tcp_listening_pids())
+        with pn(w32.os, "name", "nt"), pn(w32, "dll", lambda _n: _NS(GetExtendedTcpTable=get_tbl)):
+            ae({int(k): {v} for k, v in jl('{"11434":101,"11435":105,"8080":102,"8081":103,"1234":201,"1235":205,"9000":202,"9001":203}').items()}, w32.tcp_listening_pids())
             calls.clear()
-            ae({11434: {101}, 11435: {105}, 1234: {201}, 1235: {205}}, w32.tcp_listening_pids(loopback_only=True))
+            ae({int(k): {v} for k, v in jl('{"11434":101,"11435":105,"1234":201,"1235":205}').items()}, w32.tcp_listening_pids(loopback_only=True))
 
     def test_split_cmdline_pdh_new_data_luid_elevate_and_hardware(self):
         # Wrapper processes must NOT be rejoined into target .exe
@@ -498,21 +438,15 @@ class SharedPrimitivesUnitTests(unittest.TestCase):
             ae((["Skyrim.esm", "Update.esm"], True, True, True), (info["masters"], info["esm"], info["esl"], info["localized"]))
             at(bytes_read[0] == info["header_bytes"] and bytes_read[0] < 4096)
             # CP1252 MAST + compressed TES4 header (0x00040000)
+            h4 = lambda b, fl=0: b"TES4" + struct.pack("<IIIIHH", len(b), fl, 0, 0, 44, 0) + b
             cp_raw = sub("HEDR", struct.pack("<fII", 1.7, 1, 0x800)) + sub("MAST", "Café.esm".encode("cp1252") + b"\x00")
-            comp_body = struct.pack("<I", len(cp_raw)) + zlib.compress(cp_raw)
             comp_esp = Path(d) / "Comp.esp"
-            comp_esp.write_bytes(b"TES4" + struct.pack("<IIIIHH", len(comp_body), 0x00040000, 0, 0, 44, 0) + comp_body)
+            comp_esp.write_bytes(h4(struct.pack("<I", len(cp_raw)) + zlib.compress(cp_raw), 0x00040000))
             ae(["Café.esm"], list(sh.iter_tes4_headers([comp_esp], strict=True))[0][1]["masters"])
             # Rejections under strict=True: zeroed 24B stub (no HEDR), trailing bytes, dangling XXXX, empty MAST
-            cases = [
-                b"TES4" + b"\x00" * 20,
-                b"TES4" + struct.pack("<IIIIHH", len(cp_raw) + 2, 0, 0, 0, 44, 0) + cp_raw + b"\xAA\xBB",
-                b"TES4" + struct.pack("<IIIIHH", len(cp_raw) + 10, 0, 0, 0, 44, 0) + cp_raw + sub("XXXX", struct.pack("<I", 4)),
-                b"TES4" + struct.pack("<IIIIHH", 18 + 7, 0, 0, 0, 44, 0) + sub("HEDR", struct.pack("<fII", 1.7, 0, 0x800)) + sub("MAST", b"\x00"),
-            ]
+            cases = [b"TES4" + b"\0" * 20, h4(cp_raw + b"\xAA\xBB"), h4(cp_raw + sub("XXXX", struct.pack("<I", 4))),
+                     h4(sub("HEDR", struct.pack("<fII", 1.7, 0, 0x800)) + sub("MAST", b"\0"))]
             for idx, blob in enumerate(cases):
-                bp = Path(d) / f"bad_{idx}.esp"
-                bp.write_bytes(blob)
+                (bp := Path(d) / f"bad_{idx}.esp").write_bytes(blob)
                 ae([None], [v for _, v in sh.iter_tes4_headers([bp])])
-                with self.assertRaises(ValueError):
-                    list(sh.iter_tes4_headers([bp], strict=True))
+                with self.assertRaises(ValueError): list(sh.iter_tes4_headers([bp], strict=True))

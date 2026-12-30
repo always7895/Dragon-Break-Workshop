@@ -1,4 +1,4 @@
-from fixture import pm, pn, po, rbytes, rjson, wjson, ae, at
+from fixture import pm, pn, po, put, rbytes, rjson, wjson, ae, at
 import itertools, json, os, random, struct, tempfile, unittest, zlib
 from collections import Counter
 from pathlib import Path
@@ -109,33 +109,29 @@ class DeletedAndDirty(F.DeletedRecordsBase):
         vetted, refused = ({r["plugin"].casefold() for r in data[k]} for k in ("plugins", "refused"))
         at(vetted and refused and not vetted & refused and vetted <= v.qac_allowlist() and not any(n.startswith("cc") for n in vetted))
     def test_overwrite_menu_settings_that_beat_ours_are_moved_out(self):
-        put = lambda rel, text: ((p := self.mo2 / rel).parent.mkdir(parents=True, exist_ok=True), p.write_text(text, "utf-8"))
-        presets = {"__policy__": {"required": ["Need"], "intentional_owners": {}, "defaults_ok": {"Vetted": "why"}}, "Need": {}, "Ours": {}}
-        for menu in ("Need", "Ours", "Vetted", "Free"): put(f"mods/Pack/MCM/Config/{menu}/settings.ini", "[A]\nb=1\nc=2.0\n")
-        put("mods/Pack/MCM/Settings/Ours.ini", "[A]\nb=5\n")
-        want = {"Gone.ini": ("b=1", "SETTINGS_OF_NO_INSTALLED_MOD"), "Vetted.ini": ("b=0", "SETTINGS_BEAT_MANAGED_VALUE"), "Ours.ini": ("b=1", "SETTINGS_BEAT_MANAGED_VALUE"),
-                "Free.ini": ("b=0", None), "Need.ini": ("b=0", None), "States.json": ("{}", None)}  # an unmanaged menu, one the MCM step adopts, player data
-        for name, (line, _why) in want.items(): put(f"overwrite/MCM/Settings/{name}", f"[A]\n{line}\nc=2\n")
-        put("overwrite/Saves/a.ess", "save")
+        wp = lambda rel, text: put(self.mo2 / rel, text)
+        presets = json.loads('{"__policy__":{"required":["Need"],"intentional_owners":{},"defaults_ok":{"Vetted":"why"}},"Need":{},"Ours":{}}')
+        for menu in "Need Ours Vetted Free".split(): wp(f"mods/Pack/MCM/Config/{menu}/settings.ini", "[A]\nb=1\nc=2.0\n")
+        wp("mods/Pack/MCM/Settings/Ours.ini", "[A]\nb=5\n")
+        want = json.loads('{"Gone.ini":["b=1","SETTINGS_OF_NO_INSTALLED_MOD"],"Vetted.ini":["b=0","SETTINGS_BEAT_MANAGED_VALUE"],"Ours.ini":["b=1","SETTINGS_BEAT_MANAGED_VALUE"],"Free.ini":["b=0",null],"Need.ini":["b=0",null],"States.json":["{}",null]}')
+        for name, (line, _why) in want.items(): wp(f"overwrite/MCM/Settings/{name}", f"[A]\n{line}\nc=2\n")
+        wp("overwrite/Saves/a.ess", "save")
         import modops_mcm
         ours = lambda: [modops_mcm.player_choice(self.ctx, p, ours=True) for p in (self.mo2 / "overwrite/MCM/Settings").glob("*.ini")]  # left by our own game session
         ours()
         with pm("modops_mcm._load_presets", presets):
             ae(({k: why for k, (_l, why) in want.items() if why}, (3, [])),
-                ({r['path'].rsplit('/', 1)[1]: r['reason'] for r in v.scan(self.ctx, [])}, (len(v.quarantine(self.ctx, [])['moved']), v.scan(self.ctx, []))
-                ))
-        at(
-            ({"Free.ini", "Need.ini", "States.json", "a.ess"}) == ({p.name for p in (self.mo2 / "overwrite").rglob("*") if p.is_file()})
-            and ((self.mo2 / "mods" / v.OW_QUARANTINE_MOD / "MCM/Settings/Gone.ini").is_file())
-        )  # kept 30 days with its receipt
-        put("overwrite/MCM/Settings/Vetted.ini", "[A]\nb=1\nc=2\n")
+                ({r['path'].rsplit('/', 1)[1]: r['reason'] for r in v.scan(self.ctx, [])}, (len(v.quarantine(self.ctx, [])['moved']), v.scan(self.ctx, []))))
+        at({"Free.ini", "Need.ini", "States.json", "a.ess"} == {p.name for p in (self.mo2 / "overwrite").rglob("*") if p.is_file()}
+           and (self.mo2 / "mods" / v.OW_QUARANTINE_MOD / "MCM/Settings/Gone.ini").is_file())
+        wp("overwrite/MCM/Settings/Vetted.ini", "[A]\nb=1\nc=2\n")
         ours()
         with pm("modops_mcm._load_presets", presets):
             ae([], v.scan(self.ctx, []))
-            put("overwrite/MCM/Settings/Ours.ini", "[A]\nb=1\n")
+            wp("overwrite/MCM/Settings/Ours.ini", "[A]\nb=1\n")
             ours()
             for line, want in (("b=1", ["SETTINGS_BEAT_MANAGED_VALUE"]), ("b=2", []), ("b=1", [])):  # what our own game session left; the owner's change; his choice stays
-                put("overwrite/MCM/Settings/Ours.ini", f"[A]\n{line}\n")
+                wp("overwrite/MCM/Settings/Ours.ini", f"[A]\n{line}\n")
                 ae(want, [r["reason"] for r in v.scan(self.ctx, [])])
     def test_a_plugin_is_scanned_once_while_its_bytes_stay(self):
         path = self.mod / "Base.esm"
@@ -303,31 +299,26 @@ class Outdoors(P.T12ConflictPatchEnv, unittest.TestCase):
 
 class AnimationOrder(unittest.TestCase):
     def test_unconditional_means_no_condition_that_is_switched_on(self):
-        on = {"condition": "IsFemale"}
-        off = {"condition": "IsMale", "disabled": True}
-        for conditions, free in (([], True), ([off], True), ([off, off], True), ([on], False), ([off, on], False), (None, True)):
+        for conditions, free in json.loads('[[[],true],[[{"condition":"IsMale","disabled":true}],true],[[{"condition":"IsMale","disabled":true},{"condition":"IsMale","disabled":true}],true],[[{"condition":"IsFemale"}],false],[[{"condition":"IsMale","disabled":true},{"condition":"IsFemale"}],false],[null,true]]'):
             with tempfile.TemporaryDirectory() as d:
-                (p := Path(d) / "config.json").write_text(json.dumps({"name": "s", "priority": 5, "conditions": conditions}), "utf-8")
+                p = put(Path(d) / "config.json", json.dumps({"name": "s", "priority": 5, "conditions": conditions}))
                 folder = "meshes/actors/character/animations/openanimationreplacer/m/s/"
                 ae([free], [r["open"] for r in oar.submods([("Mod", [(folder + "config.json", str(p), 1, 1), (folder + "idle.hkx", "", 1, 1)])])], conditions)
     def test_no_silent_submods_and_no_foreign_file_touched(self):
-        rnd = random.Random(16)
+        rnd, conds = random.Random(16), json.loads('[[],[],[{"condition":"IsFemale"}],[{"condition":"IsFemale","disabled":true}]]')
         for round_ in range(15):
             with tempfile.TemporaryDirectory() as d:
-                base = "meshes/actors/character/animations/"
-                trees = []
+                base, trees = "meshes/actors/character/animations/", []
                 for n in range(rnd.randint(2, 6)):
-                    rows = []
-                    mod = f"Mod {n}"
+                    rows, mod = [], f"Mod {n}"
                     for i in range(rnd.randint(1, 3)):
                         folder = f"{base}openanimationreplacer/m{n}/s{i}/"
-                        doc = {"name": "s", "priority": rnd.choice((3, 100, 100, 500, 900, 68000)), "conditions": rnd.choice(([], [], [{"condition": "IsFemale"}], [{"condition": "IsFemale", "disabled": True}]))}
+                        doc = {"name": "s", "priority": rnd.choice((3, 100, 100, 500, 900, 68000)), "conditions": rnd.choice(conds)}
                         (p := Path(d) / "mods" / mod / folder / "config.json").parent.mkdir(parents=True)
                         wjson(p, doc)
                         rows += [(folder + "config.json", str(p), 1, 1)] + [(folder + clip, "", 1, 1) for clip in ("idle.hkx", "run.hkx", "_variants_walk/1.hkx") if rnd.random() < .7]
                     trees.append((mod, rows))
-                before = {p: rbytes(p) for p in Path(d).rglob("*.json")}
-                ctx = SimpleNamespace(mo2=Path(d))
+                before, ctx = {p: rbytes(p) for p in Path(d).rglob("*.json")}, SimpleNamespace(mo2=Path(d))
                 rows = oar.submods(trees)
                 (moved, _silent), result = oar.order(rows), oar.apply(ctx, trees)
                 now = lambda r: moved.get(r["folder"], r["priority"])
@@ -336,7 +327,7 @@ class AnimationOrder(unittest.TestCase):
                     with self.subTest(round_=round_, a=a, b=b):
                         if a["open"] and not b["open"] and a["owner"] != b["owner"] and b["priority"] >= oar.FALLBACK: self.assertLess(now(a), now(b))
                         if a["open"] and b["open"] and a["priority"] > b["priority"]: self.assertGreater(now(a), now(b))
-                self.assertTrue(all(r["open"] for r in rows if r["folder"] in moved) and before == {p: p.read_bytes() for p in before} and result["changed"] == len(moved) and oar.apply(ctx, trees)["changed"] == 0)
+                at(all(r["open"] for r in rows if r["folder"] in moved) and before == {p: p.read_bytes() for p in before} and result["changed"] == len(moved) and oar.apply(ctx, trees)["changed"] == 0)
                 made = Path(d) / "mods" / oar.MOD_NAME
                 ae(moved, {p.parent.relative_to(made).as_posix(): json.loads(rbytes(p))["priority"] for p in made.rglob("user.json")})
                 for p in (yours := list(made.rglob("user.json"))[:1]): p.write_text('{"priority": 5}', "utf-8")  # the player saved in game

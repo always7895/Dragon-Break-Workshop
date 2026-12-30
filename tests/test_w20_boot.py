@@ -4,12 +4,11 @@ from unittest import mock
 
 from fixture import ROOT, pn, po, put, rjson, rtxt, wjson, md, ae, af, ain, at
 import modops_bootstrap as boot, modops_elevate as el, modops_hardware as hw, modops_hostlock as hl, test_fresh_bootstrap as fresh
-GIB = 2 ** 30
+GIB, jl = 2 ** 30, json.loads
 SCALE = rjson(ROOT / "config/modlist-catalog.json")["scale"]
 SMALL = rjson(ROOT / "config/smoke-tier.json")["entries"]
-CARDS = [(v, d, g) for (v, d), sizes in {
-    (0x10DE, 0x2B85): (8, 12, 16, 24, 32), (0x10DE, 0x1F82): (4, 6), (0x1002, 0x744C): (8, 16, 24), (0x8086, 0xE20B): (0, 6, 12)}.items() for g in sizes]
-SCREENS = [(1280, 720, 60), (1920, 1080, 60), (2560, 1440, 144), (3440, 1440, 165), (3840, 2160, 240), (5120, 1440, 240), (7680, 4320, 360)]
+CARDS = [(v, d, g) for v, d, sizes in jl('[[4318,11141,[8,12,16,24,32]],[4318,8066,[4,6]],[4098,29772,[8,16,24]],[32902,57867,[0,6,12]]]') for g in sizes]
+SCREENS = jl('[[1280,720,60],[1920,1080,60],[2560,1440,144],[3440,1440,165],[3840,2160,240],[5120,1440,240],[7680,4320,360]]')
 def pc(ram=64, card=CARDS[4], screen=SCREENS[4], drives=(("C:", 900, False),), build=26100, arm64=False, hdr=False, on_battery=False):
     vendor, device, vram = card
     raw = {"width": screen[0], "height": screen[1], "refresh_hz": screen[2], "color_space": 12 if hdr else 0}
@@ -46,7 +45,7 @@ class EveryPc(unittest.TestCase):
             "只剩 20 GB")): ain(why, plan(facts)["refuse"])
         ain("請接上電源", plan(pc(on_battery=True))["text"])
     def test_the_largest_fast_drive_wins(self):
-        for drives, want in (((("C:", 100, False), ("D:", 900, False)), "D:"), ((("C:", 300, False), ("D:", 4000, True)), "C:"), ((("C:", 60, False), ("D:", 4000, True)), "D:"), ((("C:", 60, None),), "C:")):
+        for drives, want in jl('[[[["C:",100,false],["D:",900,false]],"D:"],[[["C:",300,false],["D:",4000,true]],"C:"],[[["C:",60,false],["D:",4000,true]],"D:"],[[["C:",60,null]],"C:"]]'):
             ae(want, hw.best_drive(pc(drives=drives)["drives"])["drive"], drives)
         self.assertIsNone(hw.best_drive([]))
     def test_driver_age_and_reasons_to_wait(self):
@@ -150,7 +149,7 @@ class FirstRun(unittest.TestCase):
         at((self.ops.fast / "DBW/MO2/ModOrganizer.exe").is_file())
         lines = [l for l in self.ops.said if l.startswith("[bootstrap]")]
         ae([], [l for l in lines if not re.search("[\u4e00-\u9fff]|Owner download required", l)])
-        order = [next(i for i, l in enumerate(lines) if word in l) for word in ("顯示卡驅動程式", "智慧型", "1500 模組清單", "第一步：基本清單", "網路中斷", "Owner download", "正在開啟 Steam", "登入", "40%", "主控台", "已找到")]
+        order = [next(i for i, l in enumerate(lines) if word in l) for word in jl('["顯示卡驅動程式","智慧型","1500 模組清單","第一步：基本清單","網路中斷","Owner download","正在開啟 Steam","登入","40%","主控台","已找到"]')]
         ae(sorted(order), order)
         self.ops.user, self.ops.events[:] = None, []
         ae("PROVISIONED", self.run_once()[0]["status"])
@@ -176,7 +175,7 @@ class FirstRun(unittest.TestCase):
         md(self.ops.library / "steamapps")
         self.ops.said.append("40%")
         self.ops.later(0)  # the game with its manifest
-        for name, result, age in (("a/tools of mine/MO2", "VERIFY_PASS", 200), ("b/x", "VERIFY_PASS", 900), ("c/y", "VERIFY_UNVERIFIED", 10)):
+        for name, result, age in jl('[["a/tools of mine/MO2","VERIFY_PASS",200],["b/x","VERIFY_PASS",900],["c/y","VERIFY_UNVERIFIED",10]]'):
             (prof := self.ops.fast / name / 'profiles/ModOps-Main').mkdir(parents=True)
             for rel, body in (("ModOrganizer.exe", "x"), ("mods/A/a.esp", "x"), ("modops/modlist-catalog-4000.json", "{}"),
                               ("profiles/ModOps-Main/modlist.txt", "+A"), ("profiles/ModOps-Main/modops-size.json", '{"size": 4000}'),

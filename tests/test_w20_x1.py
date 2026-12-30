@@ -2,7 +2,8 @@ import contextlib, io, itertools, os, random, re, unittest
 from pathlib import Path
 from unittest import mock
 
-from fixture import FakeMO2, modops, put, quiet, zip_file, pn, po, rbytes, rtxt, ae, af, ain
+from json import loads as jl
+from fixture import FakeMO2, modops, put, quiet, zip_file, pn, po, rbytes, rtxt, ae, af, ain, at
 import modops_vfs_engine as lean, modops_nexus_api, modops_owner_click as owner_click, modops_shared as shared, modops_size as size
 
 def clean(ctx, rows): return lean.lean_run(ctx, entries=rows, temp_dir=ctx.backup.parent / "tmp", runner_dir=None)  # never the host's temp folder
@@ -28,7 +29,7 @@ class ArchivesGoOnceTheirModIsInstalled(FakeMO2, unittest.TestCase):
         return [("required" if int(f) in {r["fileid"] for r in asked.get("required") or ()} else "4k", int(f)) for f in re.findall(r"file_id=(\d+)",
             rtxt(page) if page.is_file() else "")]
     def test_only_what_nothing_waits_for_goes(self):
-        gone = {"installed": True, "disabled": True, "no row": True, "superseded": True, "github": True, "not installed": False, "renewal": False, "newer, asked for": False, "unknown": False}
+        gone = jl('{"installed":true,"disabled":true,"no row":true,"superseded":true,"github":true,"not installed":false,"renewal":false,"newer, asked for":false,"unknown":false}')
         for (what, goes), where in zip(gone.items(), itertools.cycle(("MO2/downloads", "BrowserDownloads", "DBW-Cache", "MO2/downloads"))):
             self.setUp()
             self.ctx.download_cache = self.base / "DBW-Cache"
@@ -51,10 +52,10 @@ class ArchivesGoOnceTheirModIsInstalled(FakeMO2, unittest.TestCase):
     def test_the_last_copy_stays(self):  # one file of a page that is empty, or no longer lists it, or marks it removed
         row = self.nexus("Mod")
         api = modops_nexus_api.update_cache(self.ctx)
-        for at, (page, stays) in enumerate((([], 1), ([{"fileId": 61}], 1), ([{"fileId": 60, "category": "REMOVED"}], 1), ([{"fileId": 60, "category": "ARCHIVED"}], 0), (None, 0)), 1):
+        for at_, (page, stays) in enumerate(jl('[[[],1],[[{"fileId":61}],1],[[{"fileId":60,"category":"REMOVED"}],1],[[{"fileId":60,"category":"ARCHIVED"}],0],[null,0]]'), 1):
             api.rows = {} if page is None else {"update:50": [1, 1, page]}  # the check may be old
-            api.save(), (arc := zip_file(self.mo2 / "downloads/Mod.zip", {"Mod.esp": b"TES4"})), [os.utime(put(self.mo2 / "downloads" / n, rbytes(arc)), (at,
-                at)) for n in ("Mod.zip", "Mod (1).zip")], modops._rmtree(self.mo2 / "mods"), (self.mo2 / "mods").mkdir()
+            api.save(), (arc := zip_file(self.mo2 / "downloads/Mod.zip", {"Mod.esp": b"TES4"})), [os.utime(put(self.mo2 / "downloads" / n, rbytes(arc)), (at_,
+                at_)) for n in ("Mod.zip", "Mod (1).zip")], modops._rmtree(self.mo2 / "mods"), (self.mo2 / "mods").mkdir()
             self.go([row], [(self.mo2 / "downloads/Mod.zip", 50, 60)]), self.catalog([row])
             with self.subTest(page=page), contextlib.redirect_stdout(out := io.StringIO()): clean(self.ctx, [row]), ae((stays, bool(stays)),
                 (len([*(self.mo2 / "downloads").glob("*.zip")]), "已無法再下載" in out.getvalue()))
@@ -67,7 +68,7 @@ class ArchivesGoOnceTheirModIsInstalled(FakeMO2, unittest.TestCase):
             (arc.exists(), {k: v for k, v in modops.provenance_rows(modops.prov_path(self.ctx))[0].items() if k in facts})))
         af(modops.requires_install(self.ctx, row) or self.go([row]))
         found = modops.detect_updates(self.ctx, [row], nexus_lookup=lambda m: [{"fileId": 70, "name": "Mod", "version": "2.0", "category": "MAIN"}], github_lookup=lambda r: "0")
-        self.assertTrue(
+        at(
             ([70]) == ([f["fileid"] for f in found if f["source"] == "nexus"])
             and (size.dir_matches_cand(self.mp('Mod'), {"id": "nx-50", "modid": 50, "fileid": 60}))
         )  # how a renewal knows the installed file
@@ -89,7 +90,7 @@ class ArchivesGoOnceTheirModIsInstalled(FakeMO2, unittest.TestCase):
         with mock.patch.dict(os.environ, {"MODOPS_ENGINE_PART2_ARCHIVE": str(tool)}), contextlib.redirect_stdout(out := io.StringIO()):
             self.catalog([row]), modops.acquire(self.ctx, [row], wait_seconds=0, on_ready=lambda e, a: modops.install_one(self.ctx, e, a))
             [os.utime(p, (1, 1)) for p in (arc, tool)], clean(self.ctx, [row])
-        self.assertTrue((self.mp('Own/Own.esp')).is_file() and arc.is_file() and tool.is_file() and f"已保留在 {arc}" in out.getvalue())
+        at((self.mp('Own/Own.esp')).is_file() and arc.is_file() and tool.is_file() and f"已保留在 {arc}" in out.getvalue())
     def test_a_failed_go_keeps_the_repair_its_archive_paid_for(self):
         row = self.nexus("Mod")
         data = zip_file(self.base / "Mod.zip", {"Mod.esp": b"TES4"}).read_bytes()
@@ -97,7 +98,7 @@ class ArchivesGoOnceTheirModIsInstalled(FakeMO2, unittest.TestCase):
         (self.mp('Mod/Mod.esp')).unlink()
         snap = quiet(modops.snapshot, self.ctx, mods=["Mod"])
         quiet(modops.restore_go_failure, self.ctx, None, snap)
-        self.assertTrue(quiet(modops.requires_install, self.ctx, row))  # counterexample: nothing was repaired, nothing is claimed
+        at(quiet(modops.requires_install, self.ctx, row))  # counterexample: nothing was repaired, nothing is claimed
         self.go([row], [(put(self.mo2 / "downloads/Mod.zip", data), 50, 60)]), quiet(modops.restore_go_failure, self.ctx, None, snap)
         ae((False, True, False), ((self.mo2 / "downloads/Mod.zip").exists(), (self.mp('Mod/Mod.esp')).is_file(), quiet(modops.requires_install,
             self.ctx, row)))
@@ -149,7 +150,7 @@ class RestoreFinishesItsJob(FakeMO2, unittest.TestCase):
             with self.subTest(at=at): ae(saves[:2], here())  # the owner deleted it: it stays deleted
 
 class PowerCut(FakeMO2, unittest.TestCase):
-    LISTS = {"modlist.txt", "plugins.txt", "loadorder.txt", ".modops-minimal-profile.json", "modops-quarantine.json"}
+    LISTS = set("modlist.txt plugins.txt loadorder.txt .modops-minimal-profile.json modops-quarantine.json".split())
     def test_profile_files_are_flushed_before_the_rename(self):
         put(self.mp('A/A.esp'), b"TES4" + bytes(20)), modops.write_json(self.pf("modops-quarantine.json"), {"A": "stale digest"})
         seen = {}
@@ -206,7 +207,7 @@ class FomodSeesTheModsOfThisRun(FakeMO2, unittest.TestCase):
         self.assertLessEqual(len(asked), 4 * 40)  # it was 40 times 40, each over every mod folder: an installer with 200 patches took an hour
     def test_a_new_question_keeps_the_working_install(self):
         self.go(self.rows("A"), steps := [patch_step("B.esp"), question_step("B.esp")])
-        self.assertTrue(([]) == (self.go(self.rows("AB")[::-1], steps)) and not ((self.mp('A/patch.esp')).is_file()))
+        at(([]) == (self.go(self.rows("AB")[::-1], steps)) and not ((self.mp('A/patch.esp')).is_file()))
         modops._rmtree(self.mp('A'))
         with self.assertRaises(modops.FomodEscalation): self.go(self.rows("AB", listed=True), steps)  # counterexample: a first install still asks
     def test_random_nested_conditions(self):  # direct checks beside a nested block all count
@@ -283,9 +284,9 @@ class PayloadAndUpdates(FakeMO2, unittest.TestCase):
         quiet(modops.install_one, self.ctx, row, arc)
         ae((False, True), tuple(modops.requires_install(self.ctx, r) for r in (row, {**row, "sha256": "0" * 64})))
         self.assertRaisesRegex(modops.ModopsError, "SHA256 mismatch", modops.install_one, self.ctx, row, zip_file(self.base / "b.zip", {"b.esp": b"TES4"}), expected_sha256=row["sha256"], replace=True)  # Pandora's repair path
-        self.assertTrue((self.mp('A/a.esp')).is_file())
+        at((self.mp('A/a.esp')).is_file())
     def test_local_rows_with_a_nexus_id_are_checked_and_sizes_are_numbers(self):
-        reply = {"modFiles": [{"fileId": 9, "name": "Main", "version": "2.0", "category": "MAIN", "date": 5, "sizeInBytes": "1234"}]}
+        reply = jl('{"modFiles":[{"fileId":9,"name":"Main","version":"2.0","category":"MAIN","date":5,"sizeInBytes":"1234"}]}')
         with po(modops, "nexus_query", reply): files = modops.nexus_files(64339)
         ae(1234, files[0]["sizeInBytes"])
         found = modops.detect_updates(self.ctx, [self.entry("Local", modid=64339), self.entry("Plain")], nexus_lookup=lambda m: files, github_lookup=lambda r: "0")
@@ -295,7 +296,7 @@ class PayloadAndUpdates(FakeMO2, unittest.TestCase):
         cases = {"mo2": (ini(), {}, True), "quoted": (ini(mod='"64339"'), {}, True), "no version yet": (ini(), {"version": ""}, True),
                  "already newest": (ini(version="2.0"), {}, False), "zero id": (ini(mod="0"), {}, False), "older game": (ini(game="Skyrim"), {}, False),
                  "category only": ("[General]\ncategory=0\n", {}, False), "no meta.ini": (None, {}, False), "translation": (ini(), {"kind": "translation"}, False)}
-        asked, files = [], [{"fileId": 9, "name": "Main", "version": "2.0", "category": "MAIN", "date": 5}, {"fileId": 8, "name": "Main", "version": "1.0", "category": "OLD_VERSION", "date": 4}]
+        asked, files = [], jl('[{"fileId":9,"name":"Main","version":"2.0","category":"MAIN","date":5},{"fileId":8,"name":"Main","version":"1.0","category":"OLD_VERSION","date":4}]')
         rows = [self.entry(name, **extra) for name, (_, extra, _) in cases.items()]
         for name, (text, _, _) in cases.items(): put(self.mp(name) / ("meta.ini" if text else "a.esp"), text or "x", newline="")
         before = [dict(r) for r in rows]
@@ -317,7 +318,7 @@ class PayloadAndUpdates(FakeMO2, unittest.TestCase):
                 os.rename(folder / "A.esp", folder / "A.esp.mohidden"), ae((False, ["COMPLETE"]), needs())  # the owner switched it off
                 (folder / "A.esp.mohidden").unlink(), ae((True, ["INCOMPLETE"]), needs())  # it is gone
     def test_new_nexus_names_pass_the_browser_filter(self):  # S5 4
-        names = {"TK Dodge AE 15309 3.2 2026-12-19T18-01Z abc.7z": True, "TK Dodge-15309-3-2-1700000000.7z": True, "(15309) Dodge.7z": True, "My photos 2026.7z": False, "Dodge 153090.7z": False}
+        names = jl('{"TK Dodge AE 15309 3.2 2026-12-19T18-01Z abc.7z":true,"TK Dodge-15309-3-2-1700000000.7z":true,"(15309) Dodge.7z":true,"My photos 2026.7z":false,"Dodge 153090.7z":false}')
         browser = [put(self.base / "Browser" / n, n.encode()) for n in names][0].parent
         row, hashed, real = self.entry("Dodge", kind="nexus", modid=15309, fileid=1), [], modops.md5
         with mock.patch.dict(os.environ, {"MODOPS_BROWSER_DOWNLOADS": ""}), po(modops, "_browser_download_dirs", [browser]), pn(modops, "md5",

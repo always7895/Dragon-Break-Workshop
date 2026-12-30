@@ -5,10 +5,9 @@ from fixture import CHILD_LIMIT, FakeMO2, modops, put, pn, po, rjson, ae, af, at
 import modops_audit as audit, modops_bootstrap as boot, modops_build_pipeline as build, modops_elevate as elevate, modops_hardware as hw
 import modops_requirements as reqs, modops_stability as st, modops_tool_engine as te, modops_toolpins as pins, modops_uiqa as uiqa, modops_worldqa as wq
 import test_m2_bootstrap_hw as _hw, test_t20_qa as _flow
-SHA = "ab" * 32
-ARGV = ["--auto", "-o", "{output}", "-d", "{data}", "-p", "{profile}"]
-STAGES = ["loot", "conflict_patch", "compat_patch", "easynpc", "bodyslide", "pandora", "pgpatcher", "grass_cache", "texgen", "dyndolod", "cht_translate",
-          "classic_mcm", "texture_qa", "bsa_pack", "shader_prewarm", "skse_audit"]
+SHA, jl = "ab" * 32, json.loads
+ARGV = "--auto -o {output} -d {data} -p {profile}".split()
+STAGES = "loot conflict_patch compat_patch easynpc bodyslide pandora pgpatcher grass_cache texgen dyndolod cht_translate classic_mcm texture_qa bsa_pack shader_prewarm skse_audit".split()
 def entry(**over):
     return {"label": "Demo", "enabled": True, "exe": "Demo Tool.exe", "source": {"kind": "github", "repo": "owner/demo"}, "run": {"argv": list(ARGV), "output_mod": "Demo Output"},
             "pin": {"label": "Demo", "version": "1.0", "source": "https://github.com/owner/demo", "sha256": {SHA: "Demo Tool.exe 1.0"}}, **over}
@@ -35,11 +34,10 @@ class RegistrySecurity(unittest.TestCase):
             with self.subTest(top=top), self.assertRaises(ValueError): self.load(tools, **top)
         for url in ("http://example.com/a.zip", "https://www.nexusmods.com/f.zip"): self.rejects(entry(source={"kind": "direct", "url": url, "sha256": SHA}))
     def test_shell_traversal_and_non_exe_are_rejected(self):
-        for exe in ("cmd.exe", "CMD.EXE", "powershell.exe", "python.exe", "pythonw.exe", "python3.13.exe", "pwsh.exe", "mshta.exe", "wscript.exe", "rundll32.exe", "bash.exe", "cmd .exe",
-                    "../x.exe", "..\\x.exe", "sub/x.exe", "sub\\x.exe", "C:\\x.exe", "x.bat", "x.exe.cmd", "x", "", "x.exe\n", "x.exe:ads", "x..exe"): self.rejects(entry(exe=exe))
+        for exe in jl('["cmd.exe","CMD.EXE","powershell.exe","python.exe","pythonw.exe","python3.13.exe","pwsh.exe","mshta.exe","wscript.exe","rundll32.exe","bash.exe","cmd .exe","../x.exe","..\\\\x.exe","sub/x.exe","sub\\\\x.exe","C:\\\\x.exe","x.bat","x.exe.cmd","x","","x.exe\\n","x.exe:ads","x..exe"]'): self.rejects(entry(exe=exe))
         for out in ("../Mods", "a/b", "C:\\x"): self.rejects(entry(run={**entry()["run"], "output_mod": out}))
     def test_argv_tokens_are_whole_and_never_shell_text(self):
-        for tok in ("a;b", "a|b", "a&b", "%PATH%", '"x"', "'x'", "a b", "", "{output}/sub", "x{data}", "{evil}", "{output}{data}", "$(x)", "`x`", ">out", "a^b", "a\nb", "-o\n", 7):
+        for tok in jl('["a;b","a|b","a&b","%PATH%","\\"x\\"","\'x\'","a b","","{output}/sub","x{data}","{evil}","{output}{data}","$(x)","`x`",">out","a^b","a\\nb","-o\\n",7]'):
             self.rejects(entry(run={**entry()["run"], "argv": [tok]}))
             with self.assertRaises(ValueError): te.render_tool_argv({"run": {"argv": [tok]}}, output="o", data="d", profile="p")
         paths = {"output": Path("C:/My Mods/Out & Co"), "data": Path("C:/Game/Data"), "profile": Path("C:/MO2/profiles/A;B")}
@@ -66,7 +64,7 @@ class RegistrySecurity(unittest.TestCase):
             with self.subTest(name), self.assertRaises(ValueError): merge(**reg)
         with self.assertRaises(ValueError): build.topo_order({"a": (("b",), ()), "b": (("a",), ())})
     def test_supersedes_is_modid_only(self):
-        for bad in (["Nemesis"], ["3038"], [True], [0], [-1], 3038): self.rejects(entry(supersedes=bad))
+        for bad in jl('[["Nemesis"],["3038"],[true],[0],[-1],3038]'): self.rejects(entry(supersedes=bad))
         group = next(g for g in reqs._KNOWN_ALTERNATIVES if 60033 in g["modids"])
         name = "Nemesis Creature Behaviour Compatibility"
         ae([3038, 60033], group["modids"])
@@ -82,7 +80,7 @@ class ZeroToPlay(FakeMO2, unittest.TestCase):
         ae("10.0.16", pin["version"])
         self.assertRegex(pin["sha256"], r"\A[0-9a-f]{64}\Z")
         at(pin["url"].startswith("https://builds.dotnet.microsoft.com/") and pin["url"].endswith(pin["filename"]) and "10.0.16" in pin["filename"])
-        for ver, ok in (("10.0.16", True), ("8.0.1", False), ("11.0.0", False), ("10.0.0-rc.1", False), ("100.0.1", False)):
+        for ver, ok in jl('[["10.0.16",true],["8.0.1",false],["11.0.0",false],["10.0.0-rc.1",false],["100.0.1",false]]'):
             root = self.base / ver
             (root / 'shared/Microsoft.NETCore.App' / ver).mkdir(parents=True), (root / "dotnet.exe").write_bytes(b"x")
             run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, f"Microsoft.NETCore.App {ver} [{root}\\shared\\Microsoft.NETCore.App]\n"))
@@ -94,14 +92,14 @@ class ZeroToPlay(FakeMO2, unittest.TestCase):
         plugins.mkdir(parents=True), self.ctx.profile_dir.mkdir()
         (plugins / "EngineFixes.toml").write_text("[Patches]\nbMaxStdIO = false\n"), (plugins / "SSEDisplayTweaks.ini").write_text("[Render]\nFramerateLimit=60\n")
         modops.write_text(self.pf("modlist.txt"), "+Display\n"), modops.write_json(self.ctx.catalogue, {"scale": {"vrr": True}})
-        for hz, cli, want in ((60, None, (None, 60)), (60, "on", (True, 57)), (60, "off", (False, 60)), (75, None, (None, 75)), (75, "on", (True, 72)), (76, None, (None, 76)), (76, "on", (True, 73))):
-            gpu = {"width": 1920, "height": 1080, "refresh_hz": hz, "vrr": None, "gpu": "AMD Radeon RX 6600", "vram_mib": 8192, "cpu_cores": 8, "ram_bytes": 32 * 2**30}
+        for hz, cli, want in jl('[[60,null,[null,60]],[60,"on",[true,57]],[60,"off",[false,60]],[75,null,[null,75]],[75,"on",[true,72]],[76,null,[null,76]],[76,"on",[true,73]]]'):
+            gpu = {**jl('{"width":1920,"height":1080,"vrr":null,"gpu":"AMD Radeon RX 6600","vram_mib":8192,"cpu_cores":8}'), "refresh_hz": hz, "ram_bytes": 32 * 2**30}
             with self.subTest(hz=hz, cli=cli):
                 r = st.tune(self.ctx, dry_run=True, hardware=gpu, vrr=cli)
-                ae(want, (r["policy"]["vrr"], r["framerate_limit"]))
+                ae(tuple(want), (r["policy"]["vrr"], r["framerate_limit"]))
     def test_hardware_report_names_driver_and_official_page(self):
         modops.write_json(self.ctx.catalogue, {"scale": _hw.SCALE})
-        for vid, dev, host in ((0x10DE, 0x2B85, "www.nvidia.com"), (0x1002, 0x744C, "www.amd.com"), (0x8086, 0xE20B, "www.intel.com")):
+        for vid, dev, host in jl('[[4318,11141,"www.nvidia.com"],[4098,29772,"www.amd.com"],[32902,57867,"www.intel.com"]]'):
             backend = _hw.FakeBackend([{**_hw.adapter(vid, dev, 16, "GPU"), "driver_version": "32.0.15.1"}], {"width": 1920, "height": 1080, "refresh_hz": 60})
             driver = hw.build_hardware_report(self.ctx, backend=backend, write=False)["driver"]
             ae(("32.0.15.1", True), (driver["version"], driver["url"].startswith(f"https://{host}/")), host)
@@ -109,7 +107,7 @@ class ZeroToPlay(FakeMO2, unittest.TestCase):
         rows = lambda raw: te.tool_registry_status(self.ctx) if put(self.mo2 / "modops/tool-updates.json", raw) else None
         for raw in (b"[]", b'{"updates":[null,5]}', b'{"updates":"bad"}', b"null", b"\xff\x00{bad"):
             with self.subTest(raw=raw): ae((16, set()), (len(got := rows(raw)), {r["available"] for r in got} - {None}))
-        for repo, want in (("nexus/30379", {"skse": "9"}), (30379, {"skse": "9"}), ("nexus/3037", {}), ("nexus/303790", {})):
+        for repo, want in jl('[["nexus/30379",{"skse":"9"}],[30379,{"skse":"9"}],["nexus/3037",{}],["nexus/303790",{}]]'):
             with self.subTest(repo=repo): ae(want, {r["id"]: r["available"] for r in rows(json.dumps({"updates": [{"name": "x", "repo": repo,
                 "available": "9"}]}).encode()) if r["available"]})
     def test_r6_fomod_none_may_lack_its_folder_but_a_real_option_may_not(self):
@@ -126,7 +124,7 @@ class ZeroToPlay(FakeMO2, unittest.TestCase):
         with self.assertRaisesRegex(modops.ModopsError, "missing or linked payload 02 B"): install("B")
 class QaResilience(FakeMO2, unittest.TestCase):
     def test_whereabouts_warning_needs_the_enabled_dll(self):
-        for mark, dll, warn in (("+", "WHEREABOUTS.DLL", True), ("-", "Whereabouts.dll", False), ("+", "WhereaboutsLite.dll", False), ("+", "whereabouts.dll.disabled", False)):
+        for mark, dll, warn in jl('[["+","WHEREABOUTS.DLL",true],["-","Whereabouts.dll",false],["+","WhereaboutsLite.dll",false],["+","whereabouts.dll.disabled",false]]'):
             mod = f"W{mark}{dll}"
             put(self.mp(mod) / "SKSE/Plugins" / dll, b"MZ"), self.profile_files(modlist=f"{mark}{mod}\n")
             with self.subTest(mark=mark, dll=dll): self.assertIs(warn, "KNOWN_CTD_DLL_WHEREABOUTS" in audit.holistic_qa(self.ctx)["dimensions"]["patches"].get("warnings", ()))

@@ -3,10 +3,7 @@ from unittest import mock
 import contextlib, hashlib, io, json, re, unittest, zipfile
 from fixture import FakeMO2, ROOT, github_release, modops, put, searches, pm, pn, po, rbytes, rtxt, wjson, ae
 import modops_size as size, modops_sort as sort, modops_sources as src
-REAL = ROOT / "config/renewal-slots.json"
-OLD = 1_300_000_000
-NEW = 4_000_000_000
-TEX = sort.CATEGORIES[3]
+REAL, OLD, NEW, TEX, jl = ROOT / "config/renewal-slots.json", 1_300_000_000, 4_000_000_000, sort.CATEGORIES[3], json.loads
 NEW_SLOTS = set("""weather-overhaul water-overhaul mountain-textures landscape-textures snow-shader grass-overhaul female-skin male-skin perk-overhaul magic-overhaul combat-ai creature-bears creature-wolves city-overhaul town-overhaul music-soundtrack""".split())
 class Renewal(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -165,10 +162,10 @@ class Renewal(FakeMO2, unittest.TestCase):
             modops.write_json(tp := self.mo2 / "modops/tool-updates.json", {"updates": [{"name": "PGPatcher"}]})
             ae((0, ["PGPatcher"]), (self.update(apply=False, renew=True, include_tools=True)[0], [u["name"] for u in modops.load_json(tp)["updates"]]))
     def test_r4_glued_and_pixel_resolutions_respect_the_host_ceiling(self):
-        for tex, name, ok in (("2K", "4KTextures", False), ("2K", "Rocks4KParallax", False), ("2K", "Rocks 4096", False), ("2K", "14Kills", True), ("2K", "4 Kings", True), ("2K", "Rocks 2K", True), ("4K", "16K Dragon", False)):
+        for tex, name, ok in jl('[["2K","4KTextures",false],["2K","Rocks4KParallax",false],["2K","Rocks 4096",false],["2K","14Kills",true],["2K","4 Kings",true],["2K","Rocks 2K",true],["4K","16K Dragon",false]]'):
             with self.subTest(tex=tex, name=name): self.assertIs(ok, size.res_fits(tex, "Rocks", name))
     def test_g8_promotion_keeps_slots_and_puts_masters_before_esps(self):
-        for old, new, want in (("Old.esp", "OLD.esp", "A.esm Old.esp Z.esp"), ("Old.esp", "New.esp", "A.esm Z.esp New.esp"), ("Old.esm", "New.esm", "A.esm New.esm Z.esp"), ("Old.esp", "New.esl", "A.esm New.esl Z.esp"), ("Old.esp", "Z.esp", "A.esm Z.esp")):
+        for old, new, want in jl('[["Old.esp","OLD.esp","A.esm Old.esp Z.esp"],["Old.esp","New.esp","A.esm Z.esp New.esp"],["Old.esm","New.esm","A.esm New.esm Z.esp"],["Old.esp","New.esl","A.esm New.esl Z.esp"],["Old.esp","Z.esp","A.esm Z.esp"]]'):
             for fn, pfx in (("plugins.txt", "*"), ("loadorder.txt", "")): put(self.prof / fn, "".join(f"{pfx}{n}\n" for n in ("A.esm", old, "Z.esp")))
             put(self.prof / "modlist.txt", "+Top\n+Old\n+Base\n")
             size._promote_profile_files(self.prof, ["Old"], ["New"], [old], [new])
@@ -183,14 +180,14 @@ class Renewal(FakeMO2, unittest.TestCase):
         real = src._slots_cfg(REAL)
         modops.write_json(self.slots, {**real, "slots": [], "tier_expansion_categories": [{"nexus_category": "Alpha", "category": "Core", "quota": 1}]})
         self.catalog([self.entry("Shared Thing", kind="github", repo="auth/SharedThing"), self.entry("Nexus Owned", modid=77, fileid=770)])
-        names = ["OpenShield", "WireClaw", "MO2Plugin Sorter", "MO2 Plugin Sorter", "OneClickPowerAttack", "One Click Power Attack", "SharedThing", "Good Mod"]
+        names = jl('["OpenShield","WireClaw","MO2Plugin Sorter","MO2 Plugin Sorter","OneClickPowerAttack","One Click Power Attack","SharedThing","Good Mod"]')
         pages = iter([[{"modId": 5000 + i, "name": n, "summary": "SE", "version": "1.0"} for i, n in enumerate(names)]])
-        repos = ("auth/OpenShield", "auth/wireclaw", "auth/MO2Plugin-Sorter", "auth/OneClickPowerAttack", "auth/NexusOwned", "auth/GoodRepo")
+        repos = jl('["auth/OpenShield","auth/wireclaw","auth/MO2Plugin-Sorter","auth/OneClickPowerAttack","auth/NexusOwned","auth/GoodRepo"]')
         glob = wjson(self.base / "global.json", {"schema": "modops.global-sources.v1", "curated_entries": [{"name": r.split("/")[1], "kind": "github",
             "repo": r, "category": "Core", "plugins": []} for r in repos]})
         rep = src.curate_tier_batch(self.ctx, 2000, target_count=20, max_calls=9, slots_path=self.slots, global_sources_path=glob, github_fn=github_release, author_repos_fn=lambda _a: [],
                                     query_fn=lambda *_a: {"mods": {"nodes": next(pages, [])}}, files_fn=lambda m: [{"fileId": m, "name": "Main", "version": "1", "category": "MAIN"}], contents_fn=lambda _m, _f: [])
         ae(["Good Mod", "GoodRepo"], sorted(e["name"] for e in rep["entries"]))
     def test_audit2_light_plugins_need_a_positive_statement(self):
-        for file, summary, light in (("Main ESPFE", "", True), ("Main ESL-flagged", "", True), ("Main", "This mod is ESL flagged.", True), ("Main", "Flagged as ESL", True), ("Main (not ESL)", "", False), ("Main", "not ESL flagged", False), ("Main", "An ESL version is available", False)):
+        for file, summary, light in jl('[["Main ESPFE","",true],["Main ESL-flagged","",true],["Main","This mod is ESL flagged.",true],["Main","Flagged as ESL",true],["Main (not ESL)","",false],["Main","not ESL flagged",false],["Main","An ESL version is available",false]]'):
             with self.subTest(file=file, summary=summary): self.assertIs(light, src._is_light({"name": "Mod", "file_name": file, "summary": summary, "plugins": ["A.esp"]}))

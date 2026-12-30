@@ -3,6 +3,7 @@ from unittest import mock
 from fixture import FakeMO2, ROOT, put, po, rjson, rtxt, wjson, ae, at
 import modops_mcm as mcm, modops_stability as st
 
+jl = json.loads
 def cfg(name): return rjson(ROOT / "config" / name)
 
 class DataTests(unittest.TestCase):
@@ -32,8 +33,8 @@ class DataTests(unittest.TestCase):
             ([p['name'] for p in presets[:2]], [m['Light Limit Fix', 'EnableLocalShadows'] for m in merged],
             {(m['Exponential Height Fog', 'enabled'], m['Exponential Height Fog', 'volumetricFogEnabled']) for m in merged},
             {m['Upscaling', 'presetDLSS'] for m in merged if m['Upscaling', 'qualityMode'] < 3}))
-        for key in (("Screen Space GI", "NumSlices"), ("Screen Space GI", "NumSteps"), ("Screen Space Shadows", "SampleCount")):
-            self.assertGreater(merged[0][key], merged[1][key])
+        for key in jl('[["Screen Space GI","NumSlices"],["Screen Space GI","NumSteps"],["Screen Space Shadows","SampleCount"]]'):
+            self.assertGreater(merged[0][tuple(key)], merged[1][tuple(key)])
 
 class LiveShapeTests(FakeMO2, unittest.TestCase):
     def setUp(self):
@@ -49,7 +50,7 @@ class LiveShapeTests(FakeMO2, unittest.TestCase):
         ae(["Low: NewMod", "Low: New_MCM.pex"], sorted(mcm.undecided_menus(self.ctx)))
     def test_conditional_value_follows_the_mod_it_is_for(self):
         put(self.mods / "Low/MCM/Config/X/settings.ini", "[S]\na=1\nb=1\n")
-        presets, run = {"X": {"S": {"a": {"when": "SKSE/Plugins/Other.dll", "value": 0}, "b": 2}}}, lambda: mcm._resolve_defaults(self.mods, ["Top", "Low"], "X", presets["X"])[2]
+        presets, run = jl('{"X":{"S":{"a":{"when":"SKSE/Plugins/Other.dll","value":0},"b":2}}}'), lambda: mcm._resolve_defaults(self.mods, ["Top", "Low"], "X", presets["X"])[2]
         mcm._validate(presets)
         ae([("S", "b", "2")], run())
         put(self.mods / "Top/SKSE/Plugins/Other.dll", b"")
@@ -89,8 +90,7 @@ class LiveShapeTests(FakeMO2, unittest.TestCase):
         )
     def test_a_plugin_ini_loses_only_the_skyrim_ini_keys_we_tuned(self):
         put(self.pf("plugins.txt"), "*Big.esp\n")
-        wjson(self.pf("modops-tune.json"), {"files": [{"path": "X/Skyrim.ini", "settings": [{"section": "General", "key": "uGridsToLoad",
-            "new": "5"}]}, {"path": "X/SkyrimPrefs.ini", "settings": [{"section": "Particles", "key": "iMaxDesired", "new": "2000"}]}]})
+        wjson(self.pf("modops-tune.json"), jl('{"files":[{"path":"X/Skyrim.ini","settings":[{"section":"General","key":"uGridsToLoad","new":"5"}]},{"path":"X/SkyrimPrefs.ini","settings":[{"section":"Particles","key":"iMaxDesired","new":"2000"}]}]}'))
         self.rel, copy = "Big.ini", self.mods / mcm.MOD_NAME / "Big.ini"
         self.put_overlay(mod="[General]\nuGridsToLoad=9\n[Display]\nfOwn=1\n[Particles]\niMaxDesired=9750\n")
         ae(('PASS', {('general', 'ugridstoload'): ['5'], ('display', 'fown'): ['1'], ('particles', 'imaxdesired'): ['9750']}),

@@ -3,6 +3,7 @@ clock and file times, letter case, order of mods and plugins, a cut at any step,
 import contextlib, errno, io, json, os, random, re, shutil, unittest
 from unittest import mock
 from _helpers import group, plugin_bytes, record, sub, z
+from json import loads as jl
 from fixture import FakeMO2, modops, put, pn, po, rbytes, rtxt, md, ae, ain, at
 import modops_autodebug as autodebug, modops_fastpath as fastpath, modops_hostlock as hostlock, modops_newgame, modops_ready, modops_rules as rules, modops_stability as stability
 import test_smoke_tune as smoke, test_w20_go as w20
@@ -145,9 +146,7 @@ class Inputs(FakeMO2, unittest.TestCase):
         def rule(tool, node=None):
             node = json.loads((modops.ROOT / "config/tools" / f"{tool}.json").read_text("utf-8")) if node is None else node
             return next(filter(None, [node.get("failure_regex"), *(rule(tool, v) for v in node.values() if isinstance(v, dict))]), None)
-        pairs = {"xlodgen": ("[00:10] Background Loader: [REFR:1] \\ NAME - Name -> [1] <Error: Could not be resolved>", ("[00:10] <Error: Could not be resolved>", "LODGen process error, exit code 2", "Error creating textures for Tamriel")),
-                 "texgen": ("[00:01] Error: File not found textures\\x.dds", ("[00:01] Error: Access violation", "Fatal: x")), "dyndolod": ("Error: File not found meshes\\x.nif", ("Error: Unresolved Form ID", "A fatal error")),
-                 "easynpc": ("2026 [ERR] Analysis failed for x.esp", ("2026 [ERR] Build stopped", "2026 [FTL] x"))}
+        pairs = jl('{"xlodgen":["[00:10] Background Loader: [REFR:1] \\\\ NAME - Name -> [1] <Error: Could not be resolved>",["[00:10] <Error: Could not be resolved>","LODGen process error, exit code 2","Error creating textures for Tamriel"]],"texgen":["[00:01] Error: File not found textures\\\\x.dds",["[00:01] Error: Access violation","Fatal: x"]],"dyndolod":["Error: File not found meshes\\\\x.nif",["Error: Unresolved Form ID","A fatal error"]],"easynpc":["2026 [ERR] Analysis failed for x.esp",["2026 [ERR] Build stopped","2026 [FTL] x"]]}')
         for (tool, (note, faults)), end in ((p, e) for p in pairs.items() for e in ("\n", "\r\n")):
             log = lambda line: end.join(("Started", line, "Done", ""))  # noqa: B023
             self.assertIsNone(re.search(rule(tool), log(note), re.M), tool)
@@ -204,12 +203,12 @@ class Settings(smoke._TuneSmokeMix, unittest.TestCase):
             ae(
                 ((once, kept), [["1"], ["0"], ["0"], [str((day - dt.date(1899, 12, 30)).days)]],),
                 ((twice, {k: now[k] for k in kept}),
-                 [now[k] for k in (("init", "firststart"), ("init", "first64start"), ("options", "showtip"), ("developermessage", "lastshownon"))],),
+                 [now[tuple(k)] for k in jl('[["init","firststart"],["init","first64start"],["options","showtip"],["developermessage","lastshownon"]]')],),
             )
         with mock.patch.dict(os.environ, {"LOCALAPPDATA": ""}), po(stability, "write_ini_values") as write: stability.prepare_xedit()
         write.assert_not_called()  # an account without the folder: nothing lands in the working directory
 class Keeps(FakeMO2, unittest.TestCase):
-    OURS = ("ModOps - CHT Sources", "ModOps - CHT Fill", "ModOps - CHT Fonts", "ModOps - Face Forward", "ModOps - Conflict Patch", "ModOps - Classic MCM Globals", "ModOps - CHT Lstring Repair", "ModOps - Cleaned Vanilla Masters", "ModOps - First Run")
+    OURS = tuple(jl('["ModOps - CHT Sources","ModOps - CHT Fill","ModOps - CHT Fonts","ModOps - Face Forward","ModOps - Conflict Patch","ModOps - Classic MCM Globals","ModOps - CHT Lstring Repair","ModOps - Cleaned Vanilla Masters","ModOps - First Run"]'))
     def test_prune_takes_only_our_own_folders_that_no_list_names(self):
         for seed in range(12):
             rng = random.Random(seed)

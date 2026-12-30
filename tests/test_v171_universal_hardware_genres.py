@@ -10,13 +10,9 @@ from fixture import FakeCuration, ROOT, github_release, put, tier_batch, pm, pn,
 
 import modops
 import modops_sources as src
+jl = json.loads
 
-NEW = {"BluishCat/free-menu-cursor": [], "ApocryphaRealm/DynamicSimpleKnockSystemSKSE": [],
-       "saruzoru/InteractivePlants": [], "sayngwyn/followers-follow": [], "Alduin-Thuri/UniversalCraftingFramework": [],
-       "DeadOnKeyboard1/BehaviorNodeIdLimitFix": [], "xBoraNas/Dynamic-Music-Framework": [],
-       "Blackshield-Company/barrow-iron-pact": ["BarrowIronPact.esp"], "Blackshield-Company/oathbreakers-price": ["OathbreakersPrice.esp"],
-       "Blackshield-Company/the-ledger-of-ash": ["LedgerOfAsh.esp"], "Blackshield-Company/the-turncoat-contract": ["TurncoatContract.esp"],
-       "Blackshield-Company/roadwarden": ["Roadwarden.esp"], "Blackshield-Company/contract-hunter": ["ContractHunter.esp"]}
+NEW = jl('{"BluishCat/free-menu-cursor":[],"ApocryphaRealm/DynamicSimpleKnockSystemSKSE":[],"saruzoru/InteractivePlants":[],"sayngwyn/followers-follow":[],"Alduin-Thuri/UniversalCraftingFramework":[],"DeadOnKeyboard1/BehaviorNodeIdLimitFix":[],"xBoraNas/Dynamic-Music-Framework":[],"Blackshield-Company/barrow-iron-pact":["BarrowIronPact.esp"],"Blackshield-Company/oathbreakers-price":["OathbreakersPrice.esp"],"Blackshield-Company/the-ledger-of-ash":["LedgerOfAsh.esp"],"Blackshield-Company/the-turncoat-contract":["TurncoatContract.esp"],"Blackshield-Company/roadwarden":["Roadwarden.esp"],"Blackshield-Company/contract-hunter":["ContractHunter.esp"]}')
 
 def expand_args(**over):
     return SimpleNamespace(**{**dict.fromkeys(("size", "curate_to", "click_output", "cache", "global_sources", "output", "evidence", "texture_tier")),
@@ -53,21 +49,19 @@ class Config(unittest.TestCase):
             hit("Scrolling Speed 2026"), blocked({"name": "SmoothCam"}), blocked({"name": "True Directional Movement"})))
 
 class PickMain(unittest.TestCase):
-    TEX = [{"fileId": 1, "name": "Tex 1K Performance", "category": "MAIN"}, {"fileId": 2, "name": "Tex 2K", "category": "MAIN"},
-           {"fileId": 3, "name": "Tex 4K PBR", "category": "MAIN"}, {"fileId": 9, "name": "Tex 8K VR only", "category": "MAIN"}]
+    TEX = jl('[{"fileId":1,"name":"Tex 1K Performance","category":"MAIN"},{"fileId":2,"name":"Tex 2K","category":"MAIN"},{"fileId":3,"name":"Tex 4K PBR","category":"MAIN"},{"fileId":9,"name":"Tex 8K VR only","category":"MAIN"}]')
 
     def test_hardware_tier_picks_matching_main(self):
         ae(([1, 2, 3], 3), ([src._pick_main(self.TEX, t)["fileId"] for t in ("1K", "2K", "4K")],
             src._pick_main(self.TEX)["fileId"]))  # no tier: the old highest non-bad fileId fallback
-        one = [{"fileId": 4, "name": "Only", "category": "MAIN"}, {"fileId": 8, "name": "Opt", "category": "OPTIONAL"}]
+        one = jl('[{"fileId":4,"name":"Only","category":"MAIN"},{"fileId":8,"name":"Opt","category":"OPTIONAL"}]')
         ae((4, 4), (src._pick_main(one)["fileId"], src._pick_main(one, "4K")["fileId"]))
 
     def test_prefers_esl_and_pluginless(self):
-        esl = [{"fileId": 5, "name": "Mod ESP", "category": "MAIN"}, {"fileId": 4, "name": "Mod ESL", "category": "MAIN"}]
-        bare = [{"fileId": 7, "name": "Mod", "category": "MAIN"}, {"fileId": 6, "name": "Mod No ESP", "category": "MAIN"}]
+        esl = jl('[{"fileId":5,"name":"Mod ESP","category":"MAIN"},{"fileId":4,"name":"Mod ESL","category":"MAIN"}]')
+        bare = jl('[{"fileId":7,"name":"Mod","category":"MAIN"},{"fileId":6,"name":"Mod No ESP","category":"MAIN"}]')
         ae((4, 6, 2), (src._pick_main(esl, "2K")["fileId"], src._pick_main(bare, "1K")["fileId"],
-                                     src._pick_main([{"fileId": 2, "name": "Satellite 2K", "category": "MAIN"},
-                                                     {"fileId": 3, "name": "Satellite", "category": "MAIN"}], "1K")["fileId"]))
+                                     src._pick_main(jl('[{"fileId":2,"name":"Satellite 2K","category":"MAIN"},{"fileId":3,"name":"Satellite","category":"MAIN"}]'), "1K")["fileId"]))
 
     def test_resolve_texture_tier(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -168,30 +162,20 @@ class Curation(FakeCuration, unittest.TestCase):
 
     def test_r2_hardening_8k_desc_cliff_cache_xss_and_cli_conflicts(self):
         # P1-1: description pollution, 8K penalty, lexicographic tier > plugin, non-texture choose_file delegation
-        ae(1, src._pick_main([
-            {"fileId": 1, "name": "Trees 1K", "description": "Downscaled from 4K", "category": "MAIN"},
-            {"fileId": 2, "name": "Trees 2K", "description": "Standard", "category": "MAIN"},
-        ], "1K")["fileId"])
-        ae(1, src._pick_main([
-            {"fileId": 1, "name": "Tex 2K", "category": "MAIN"},
-            {"fileId": 2, "name": "Tex 4K", "category": "MAIN"},
-            {"fileId": 3, "name": "Tex 8K", "category": "MAIN"},
-        ], "2K")["fileId"])
-        ae(1, src._pick_main([
-            {"fileId": 1, "name": "Tex 4K", "category": "MAIN"},
-            {"fileId": 2, "name": "Tex 8K PBR", "category": "MAIN"},
-        ], "4K")["fileId"])
-        ae(1, src._pick_main([
-            {"fileId": 1, "name": "Tex 1K", "category": "MAIN"},
-            {"fileId": 2, "name": "Tex 2K (No ESP)", "category": "MAIN"},
-        ], "1K")["fileId"])
-        with pm("modops_add.choose_file", ({"fileId": 77, "name": "Mod AE"}, None)) as chf:
-            ae(77, src._pick_main([{"fileId": 77, "name": "Mod AE", "category": "MAIN"}, {"fileId": 88, "name": "Mod SE", "category": "MAIN"}], "4K")["fileId"])
+        for rows, tier in (
+            (jl('[{"fileId":1,"name":"Trees 1K","description":"Downscaled from 4K","category":"MAIN"},{"fileId":2,"name":"Trees 2K","description":"Standard","category":"MAIN"}]'), "1K"),
+            (jl('[{"fileId":1,"name":"Tex 2K","category":"MAIN"},{"fileId":2,"name":"Tex 4K","category":"MAIN"},{"fileId":3,"name":"Tex 8K","category":"MAIN"}]'), "2K"),
+            (jl('[{"fileId":1,"name":"Tex 4K","category":"MAIN"},{"fileId":2,"name":"Tex 8K PBR","category":"MAIN"}]'), "4K"),
+            (jl('[{"fileId":1,"name":"Tex 1K","category":"MAIN"},{"fileId":2,"name":"Tex 2K (No ESP)","category":"MAIN"}]'), "1K"),
+        ):
+            ae(1, src._pick_main(rows, tier)["fileId"])
+        with pm("modops_add.choose_file", (jl('{"fileId":77,"name":"Mod AE"}'), None)) as chf:
+            ae(77, src._pick_main(jl('[{"fileId":77,"name":"Mod AE","category":"MAIN"},{"fileId":88,"name":"Mod SE","category":"MAIN"}]'), "4K")["fileId"])
             chf.assert_called_once()
         # P1-2: monotonic 40-slot reserve cliff at full=203 on tier>=2500
-        wjson(self.pf("modops-hardware-report.json"), {"recommendations": {"texture_tier": "1K"}})
+        wjson(self.pf("modops-hardware-report.json"), jl('{"recommendations":{"texture_tier":"1K"}}'))
         self.assertIsNone(src._resolve_texture_tier(self.ctx, "8K"))
-        with pm("modops.plugin_budget", {"full": 203, "light": 0}):
+        with pm("modops.plugin_budget", jl('{"full":203,"light":0}')):
             rep = src.curate_tier_batch(
                 self.ctx, 2500, target_count=50, max_calls=20, global_first=False, slots_path=self.slots,
                 query_fn=lambda q, _v=None: {"mods": {"nodes": [{"modId": 9100 + i, "name": f"Full{i}", "summary": "SE", "version": "1.0"} for i in range(4)]}},
@@ -202,17 +186,14 @@ class Curation(FakeCuration, unittest.TestCase):
         # P1-3: cache invalidates fileid when texture_tier changes
         cfile = self.base / "tier-2000.cache.json"
         seen_files = []
-        fmap = lambda m: [{"fileId": 10, "name": "Rock 1K", "category": "MAIN"}, {"fileId": 40, "name": "Rock 4K", "category": "MAIN"}]
-        q1 = lambda q, _v=None: {"mods": {"nodes": [{"modId": 9201, "name": "Rock", "summary": "SE", "version": "1.0"}]}}
+        fmap = lambda m: jl('[{"fileId":10,"name":"Rock 1K","category":"MAIN"},{"fileId":40,"name":"Rock 4K","category":"MAIN"}]')
+        q1 = lambda q, _v=None: jl('{"mods":{"nodes":[{"modId":9201,"name":"Rock","summary":"SE","version":"1.0"}]}}')
         r4 = src.curate_tier_batch(self.ctx, 2000, target_count=1, max_calls=10, global_first=False, slots_path=self.slots, cache_path=cfile, texture_tier="4K", query_fn=q1, files_fn=fmap, contents_fn=lambda m, f: seen_files.append(f) or [])
         r1 = src.curate_tier_batch(self.ctx, 2000, target_count=1, max_calls=10, global_first=False, slots_path=self.slots, cache_path=cfile, texture_tier="1K", query_fn=q1, files_fn=fmap, contents_fn=lambda m, f: seen_files.append(f) or [])
         ae((40, 10), (r4["entries"][0]["fileid"], r1["entries"][0]["fileid"]))
         # P1-4: unverified extra .esp in global source cannot bypass zero_full_slots
         gpath = self.base / "g_esl.json"
-        wjson(gpath, {"schema": "modops.global-sources.v1", "curated_entries": [
-            {"name": "QuestA", "kind": "github", "platform": "github", "repo": "auth/QuestA", "category": "Core", "plugins": ["A.esp"], "esl": True,
-                "plugins_verified": True}
-        ]})
+        wjson(gpath, jl('{"schema":"modops.global-sources.v1","curated_entries":[{"name":"QuestA","kind":"github","platform":"github","repo":"auth/QuestA","category":"Core","plugins":["A.esp"],"esl":true,"plugins_verified":true}]}'))
         rg = src.curate_tier_batch(self.ctx, 2000, target_count=1, discover=False, zero_full_slots=True, global_sources_path=gpath, slots_path=self.slots, github_fn=github_release, inspect_plugins_fn=lambda _r, _p: ["A.esp", "UnexpectedFull.esp"])
         ae(0, rg["count"])
         # P2-2 & P2-3: --plan-ceiling + --include-4k/--texture-tier conflicts

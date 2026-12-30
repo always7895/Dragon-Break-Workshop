@@ -2,20 +2,12 @@ import contextlib, functools, io, json, time, unittest
 from pathlib import Path
 from unittest import mock
 from _helpers import group, plugin_bytes, record, sub, z
-from fixture import FakeMO2, go_stubs, modops, put, pm, pn, po, rbytes, rjson, rtxt, wjson, ae, ain, at
+from fixture import FakeMO2, go_stubs, modops, put, pm, pn, po, rbytes, rjson, rtxt, wjson, ae, af, ain, at
 import modops_autogen as autogen, modops_vfs_engine as vfs_cm, modops_fastpath as fastpath
 import modops_ready, modops_rules as rules, modops_stability as stability, modops_worldqa as worldqa
-TOOLS = ("loot", "pandora", "easynpc", "pgpatcher", "dyndolod", "conflict_patch", "cht_fill", "face_forward", "grass", "new_game")
-ORDER = ("SNAPSHOT", "PROFILE", "loot", "pandora", "easynpc", "pgpatcher", "conflict_patch", "FIRST", "grass", "dyndolod", "cht_fill", "face_forward", "GAME", "new_game")
-WIRED = ("require_job_breakaway", "go_bsod_preflight", "initialize_go_profile_marker", "require_owned_profile", "recover_interrupted_go", "modops_saves.fall_back", "modops_saves.repair", "modops_autogen.recover_killed_lod", "modops_autogen.load_pending_lod",
-    "modops_vfs_engine.lean_run", "enforce_install_budget", "file_version", "go_compat_patches",
-    "go_renewal", "adjust_installed", "snapshot", "retire_stale_owned_mods", "ensure_skse",
-    "ensure_engine_part2", "modops_first_run.install", "acquire", "repair_mod_acls",
-    "hide_stale_generator_copies", "hide_excluded_local_files", "modops_sort.write_purposes", "write_profile", "repair_active_masters", "modops_stability.tune", "modops_mcm.apply", "require_mcm_presets", "modops_mcm.apply_runtime_settings", "modops_oar.apply",
-    "go_clean_plugins", "plugin_gate", "go_loot", "lock_lod_order", "go_deleted_records_gate", "run_texture_qa", "go_lstring_repair", "generate", "go_e5_report", "go_classic_mcm", "go_conflict_patch", "modops_autogen.grass_after_verify",
-    "run_lod_chain", "enable_lod_outputs", "localize", "go_cht_fill", "modops_model_translate.go_model_translation", "go_face_forward", "modops_saves.lost", "require_generator_ownership", "require_valid_load_order", "go_refcount_report", "post_cht_capacity_gate",
-    "require_compatible_plugins", "go_lod_gate", "modops_audit.static_findings", "final_english_report", "require_critical_gates", "check_cht_fill_receipt", "game_launch_claim", "run_one_game_stage", "go_readback_failed", "modops_autogen.clear_pending_lod", "e3_last_step", "go_done_report",
-    "modops_fastpath.final_seal", "modops_add.settle")
+TOOLS = tuple("loot pandora easynpc pgpatcher dyndolod conflict_patch cht_fill face_forward grass new_game".split())
+ORDER = tuple("SNAPSHOT PROFILE loot pandora easynpc pgpatcher conflict_patch FIRST grass dyndolod cht_fill face_forward GAME new_game".split())
+WIRED = tuple("require_job_breakaway go_bsod_preflight initialize_go_profile_marker require_owned_profile recover_interrupted_go modops_saves.fall_back modops_saves.repair modops_autogen.recover_killed_lod modops_autogen.load_pending_lod modops_vfs_engine.lean_run enforce_install_budget file_version go_compat_patches go_renewal adjust_installed snapshot retire_stale_owned_mods ensure_skse ensure_engine_part2 modops_first_run.install acquire repair_mod_acls hide_stale_generator_copies hide_excluded_local_files modops_sort.write_purposes write_profile repair_active_masters modops_stability.tune modops_mcm.apply require_mcm_presets modops_mcm.apply_runtime_settings modops_oar.apply go_clean_plugins plugin_gate go_loot lock_lod_order go_deleted_records_gate run_texture_qa go_lstring_repair generate go_e5_report go_classic_mcm go_conflict_patch modops_autogen.grass_after_verify run_lod_chain enable_lod_outputs localize go_cht_fill modops_model_translate.go_model_translation go_face_forward modops_saves.lost require_generator_ownership require_valid_load_order go_refcount_report post_cht_capacity_gate require_compatible_plugins go_lod_gate modops_audit.static_findings final_english_report require_critical_gates check_cht_fill_receipt game_launch_claim run_one_game_stage go_readback_failed modops_autogen.clear_pending_lod e3_last_step go_done_report modops_fastpath.final_seal modops_add.settle".split())
 @functools.cache
 def _repo_digest(path): return modops.sha256(path)
 def repo_digest(path): return (_repo_digest if modops.ROOT in Path(path).parents else modops.sha256)(Path(path))  # the toolkit does not change while a test runs
@@ -142,7 +134,7 @@ class GoFlow(_GoFlowMix, unittest.TestCase):
         put(self.mp('World/World.esp'), plugin("STAT", "Boulder"))
         code, events, _ = self.go()
         ae((0, 1, 1), (code, events.count("GAME"), events.count("dyndolod")))
-        at({"loot", "dyndolod", "conflict_patch", "cht_fill", "grass", "new_game"} <= self.ran(events) and "pandora" not in events and "easynpc" not in events)
+        at(set("loot dyndolod conflict_patch cht_fill grass new_game".split()) <= self.ran(events) and "pandora" not in events and "easynpc" not in events)
         ae(([e for e in ORDER if e in events], (0, [])), ([e for e in events if e in ORDER], self.go()[:2]))
     def test_new_code_repeats_the_offline_part_and_new_qa_code_only_the_game(self):
         self.go()
@@ -168,7 +160,7 @@ class GoFlow(_GoFlowMix, unittest.TestCase):
         self.start_crash, world = [["Armour"]], self.pf("modops-world.json")
         code, events, out = self.go()
         ae((0, ["FIRST", "FIRST", "grass", "dyndolod", "GAME"]), (code, [e for e in events if e in ("FIRST", "grass", "dyndolod", "GAME")]), out[-2000:])
-        self.assertFalse(world.exists())  # not the evidence of a test
+        af(world.exists())  # not the evidence of a test
         ae((0, []), self.go()[:2])
         put(world, b"the last test")
         self.receipts.pop("grass"), (self.pf(fastpath.RECEIPT)).unlink()
@@ -255,8 +247,7 @@ class RestoreAndHardware(FakeMO2, unittest.TestCase):
             ((now['fileid'], rbytes(plug), rbytes(self.pf('saves/New.ess'))),
             [modops.is_held(self.ctx, row(n)) for n in (1, 3, 4)]))
     def test_a_changed_row_reaches_an_installed_mod_without_its_archive_also_when_cut_at_any_rename(self):
-        files, tree = ("Actors/character/a.hkx", "Actors/character/b.hkx", "meshes/actors/character/b.hkx", "textures/skin.dds", "textures/old.dds.mohidden",
-            "M.esp"), lambda: {p.relative_to(folder).as_posix(): rbytes(p) for p in folder.rglob("*") if p.is_file()}
+        files, tree = "Actors/character/a.hkx Actors/character/b.hkx meshes/actors/character/b.hkx textures/skin.dds textures/old.dds.mohidden M.esp".split(), lambda: {p.relative_to(folder).as_posix(): rbytes(p) for p in folder.rglob("*") if p.is_file()}
         row, folder, real, results = self.entry("M", kind="nexus", modid=1, fileid=2, exclude_files=["textures/skin.dds"],
             plugins=["M.esp"]), self.mp('M'), modops.os.replace, []
         for stop in range(8):
@@ -271,8 +262,7 @@ class RestoreAndHardware(FakeMO2, unittest.TestCase):
             with pn(modops.os, "replace", cut), contextlib.suppress(KeyboardInterrupt): modops.adjust_installed(self.ctx, [row])
             modops.adjust_installed(self.ctx, [row])
             results.append(tree())
-        ae({"meshes/actors/character/a.hkx", "meshes/actors/character/b.hkx", "meshes/actors/character/b.hkx.mohidden", "textures/skin.dds.mohidden",
-            "textures/old.dds", "M.esp", ".modops-install.json"}, set(results[0]))
+        ae(set("meshes/actors/character/a.hkx meshes/actors/character/b.hkx meshes/actors/character/b.hkx.mohidden textures/skin.dds.mohidden textures/old.dds M.esp .modops-install.json".split()), set(results[0]))
         at(all(r == results[0] for r in results) and results[0]["meshes/actors/character/b.hkx"] == b"meshes/actors/character/b.hkx")
         ae(["textures/skin.dds"], modops.installed_meta(self.ctx, row)["excluded"])
     def test_another_graphics_card_makes_the_measured_quality_stale(self):

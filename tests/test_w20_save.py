@@ -1,4 +1,4 @@
-from fixture import pn, po, rbytes, rjson, rtxt, md, ae, af
+from fixture import pn, po, rbytes, rjson, rtxt, md, ae, af, at
 import contextlib, io, json, os, random, struct, tempfile, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -104,7 +104,7 @@ class Runs(World):
     def test_a_playthrough_keeps_what_it_uses_and_everything_else_goes_on(self):
         got = self.hold([self.row("B", 2), self.row("Next", plugins=["Next.esp"]), self.row("Big", new_game=True)], [self.row("A", enabled=False, superseded_by=["Next"])])
         ae(({"A", "B"}, {"A": "remove", "Next": "add", "Big": "add"}), (set(got), self.waiting()))  # Look goes: only a texture
-        self.assertTrue(got["A"]["enabled"] and got["A"]["save_held"] and "2 項" not in saves.notice(self.ctx()) and "3 項更新要開新遊戲" in saves.notice(self.ctx()))
+        at(got["A"]["enabled"] and got["A"]["save_held"] and "2 項" not in saves.notice(self.ctx()) and "3 項更新要開新遊戲" in saves.notice(self.ctx()))
         for ids, held in (({0x801, 0x802}, False), ({0x802}, True)):
             staged = self.mod("B", "B.esp", (False, ids), folder=self.root / f"s{held}", on=False)
             entry = self.row("B", 2)
@@ -113,7 +113,7 @@ class Runs(World):
         ae(("等你開新遊戲時才會加入", ""), (saves.add_note(self.ctx(), True), saves.add_note(self.ctx(), False)))
     def test_who_is_playing_and_what_ends_it(self):
         play = lambda **kw: bool(saves.playthrough(self.ctx(**kw)))
-        self.assertTrue(play())
+        at(play())
         self.hold(self.rows("B"))
         self.done("DONE", NOW + 80)  # a later test does not end it
         self.on.remove("A")
@@ -133,27 +133,22 @@ class Runs(World):
         self.hold(self.rows("B"))
         ae(({"B"}, {"B"}), (set(self.hold(self.rows("B"), allow_save_loss=True)),
             set(self.hold(self.rows("B")))))  # a repeated run goes on with it
-        self.assertTrue(("請開始新遊戲") in (saves.notice(self.ctx())) and (" Many mods") == (saves.notice(self.ctx(lang="en"))[:10]))
+        at("請開始新遊戲" in saves.notice(self.ctx()) and " Many mods" == saves.notice(self.ctx(lang="en"))[:10])
     def test_after_play_backs_up_and_names_a_crash_the_second_time(self):
         for i in range(60): self.save(name=f"Q{i}", at=NOW - i * 43200)
         reason = lambda: (r := saves.after_play(self.ctx()))["reason"] + ("!" if not r["zh"] else "")
         ae("PLAYED", reason())
         kept = sorted((self.root / "backup/played").glob("*.ess"))
         index = rjson(self.root / "backup/played/index.json")
-        self.assertTrue(
-            (20 < len(kept) == len(index) <= 42 and all(modops.sha256(p) == index[p.stem][".ess"] and p.with_suffix(".skse").is_file() for p in kept))
-            and ("PLAYED!") == (reason())
-        )  # nothing new, nothing to say
+        at(20 < len(kept) == len(index) <= 42 and all(modops.sha256(p) == index[p.stem][".ess"] and p.with_suffix(".skse").is_file() for p in kept) and "PLAYED!" == reason())
         self.event = {"Message": "Event Name: AppHangB1 P1: SkyrimSE.exe"}
         ae("GAME_HUNG", reason())
-        for at, mods, want in ((10, "AB", "CRASH_UNCLEAR"), (20, ("B", "Look"), "CRASH_FOUND")):
-            self.put(self.root / "ini/SKSE/crash-1.log", "x", time.time() + at)
-            with po(modops_worldqa, "map_crash_to_mods", {"modules": {}, "plugins": dict.fromkeys(mods) | {m: m for m in mods}}): ae(want,
-                reason())
+        for at_, mods, want in ((10, "AB", "CRASH_UNCLEAR"), (20, ("B", "Look"), "CRASH_FOUND")):
+            self.put(self.root / "ini/SKSE/crash-1.log", "x", time.time() + at_)
+            with po(modops_worldqa, "map_crash_to_mods", {"modules": {}, "plugins": dict.fromkeys(mods) | {m: m for m in mods}}): ae(want, reason())
         with po(modops_autodebug, "quarantine", {"status": "QUARANTINED"}) as off: ae("B", saves.repair(self.ctx(), []))
-        self.assertTrue((("B", None)) == ((off.call_args.args[1], saves.repair(self.ctx(), []))) and ("「B」，已關閉並重新測試。存檔裡用到它") in (saves.notice(self.ctx())))
-        with po(saves.shutil, "copy2", se=OSError), pn(saves, "KEEP_LAST", 99): self.assertTrue(self.save(name="New",
-            at=NOW + 9) and reason() == "BACKUP_FAILED")
+        at(("B", None) == (off.call_args.args[1], saves.repair(self.ctx(), [])) and "「B」，已關閉並重新測試。存檔裡用到它" in saves.notice(self.ctx()))
+        with po(saves.shutil, "copy2", se=OSError), pn(saves, "KEEP_LAST", 99): at(self.save(name="New", at=NOW + 9) and reason() == "BACKUP_FAILED")
     def test_a_run_that_takes_a_plugin_of_the_save_is_named(self):
         ctx = self.ctx()
         ae([], saves.lost(ctx))
@@ -170,10 +165,10 @@ class Runs(World):
         for fileid in (2, 3):  # two failed runs, each with its own snapshot
             modops.snapshot(ctx, mods=["B", "C"])
             self.mod("B", "B.esp", (False, {0x801, fileid}), fileid=fileid), self.mod("C", "C.esp", (False, {1}))
-        self.assertTrue(saves.can_fall_back(ctx))
+        at(saves.can_fall_back(ctx))
         saves.plan_fall_back(ctx)
         self.save(["A.esp"], name="Later", at=NOW + 500)
-        self.assertTrue(saves.fall_back(ctx) and not saves.fall_back(ctx))
+        at(saves.fall_back(ctx) and not saves.fall_back(ctx))
         ae((before, lists, True, False), (files(), rbytes(self.prof / "plugins.txt"), (self.prof / "saves/Later.ess").is_file(),
             saves.can_fall_back(ctx)))
         self.on.remove("C")
@@ -183,7 +178,7 @@ class Runs(World):
             ((set(got), got["B"]["fileid"]), saves.notice(ctx), self.hold([self.row("A"), self.row("B", 4), self.row("Look")])["B"]["fileid"],),
         )  # another version is a new chance
         self.put(self.mo2 / "modops/last-good.json", {"at": NOW + 900})
-        self.assertTrue(modops.snapshot(ctx) and saves.can_fall_back(ctx))
+        at(modops.snapshot(ctx) and saves.can_fall_back(ctx))
 class Review(World):
     def test_going_back_loses_nothing_the_owner_clicked_added_or_set(self):
         ctx, add = self.ctx(), self.prof / "modops-add.json"
@@ -197,11 +192,11 @@ class Review(World):
         self.put(add, {"pending": [{"names": ["Mine"], "before": [old[2]]}]})
         self.mod("New", fileid=2), self.mod("Mine", fileid=3), self.mod("Never on", fileid=4, on=False), self.put(self.prof / "SkyrimPrefs.ini", "fGamma=2")
         for again in (False, True):  # the second time without the added mod: it may be the cause
-            self.assertTrue(saves.can_fall_back(ctx))
+            at(saves.can_fall_back(ctx))
             saves.plan_fall_back(ctx)
             if not again:  # a power cut after the restore: the next go goes on with what the plan holds
                 with po(modops, "write_catalogue", se=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt): saves.fall_back(ctx)
-            self.assertTrue(saves.fall_back(ctx))
+            at(saves.fall_back(ctx))
             on = {e["name"]: e.get("enabled") for e in rows()}
             ae({"Old": True, "New": True, "Replaced": again, **({} if again else {"Mine": True})}, on)
             ae((again, "fGamma=2", not again), ("Mine" in saves._held(ctx), rtxt(self.prof / "SkyrimPrefs.ini"),
@@ -258,7 +253,7 @@ class Due(World):
         due = lambda: ready.due(ctx)
         self.save(at=NOW - 30)
         with po(ready, "_pids", [1]): self.assertNotIn("已備份", due()["zh"])  # still playing
-        self.assertTrue((due()["zh"].startswith("已備份 1 個新存檔。") and "已備份" not in due()["zh"]) and ("可以從 MO2 直接玩了。有 1 項更新要開新遊戲才套用。") == (due()["zh"]))
+        at((due()["zh"].startswith("已備份 1 個新存檔。") and "已備份" not in due()["zh"]) and "可以從 MO2 直接玩了。有 1 項更新要開新遊戲才套用。" == due()["zh"])
         self.put(self.prof / "modops-saves.json", {})
         says.update(ready=False, blockers=["DONE_ROWS"])
         self.done("NOT_DONE", NOW)
@@ -268,6 +263,6 @@ class Due(World):
         while len(reasons) < 6 and "FALL_BACK" not in reasons:
             reasons.append(due()["reason"])
             self.done("NOT_DONE", time.time() + len(reasons))  # each try ended with a report
-        self.assertTrue((["DONE_ROWS", "DONE_ROWS", "FALL_BACK"]) == (reasons) and (saves.fall_back(ctx)))
+        at(["DONE_ROWS", "DONE_ROWS", "FALL_BACK"] == reasons and saves.fall_back(ctx))
         for play, want in ((None, "new_game"), ({"x": 1}, "active_save")):
             with po(saves, "playthrough", play): ae(want, saves.mode(ctx))

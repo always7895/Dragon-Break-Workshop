@@ -1,10 +1,10 @@
 import json, random, re, struct, types, unittest
 from pathlib import Path
 from unittest import mock
-from fixture import ROOT, FakeMO2, pm, pn, po, put, rjson, rtxt, md, ae, ain
+from fixture import ROOT, FakeMO2, pm, pn, po, put, rjson, rtxt, md, ae, af, ain, at
 import modops, modops_ready, modops_rules as rules, modops_tour as t, modops_vfs_engine as v, modops_worldqa as wq
 import test_smoke_worldqa as _sw
-ALL = sum(len(t.CFG[k]) for k in ("places", "states", "menus")) + 2  # with the two places of the test mod
+ALL, jl = sum(len(t.CFG[k]) for k in ("places", "states", "menus")) + 2, json.loads  # with the two places of the test mod
 CPP = rtxt(ROOT / "tools/qa_coc/ModOpsQACoc.cpp")
 def rec(tag, fid, *subs): return (body := b"".join(v.pack_subrecord(k, d) for k, d in subs)) and tag + struct.pack("<IIIIHH", len(body), 0, fid, 0, 0, 0) + body
 def kids(kind, fid, inner): return v.pack_grup(struct.pack("<I", fid).decode("latin-1"), inner, kind)
@@ -34,8 +34,7 @@ class Game:
         if command == "tour " + stop["go"]:
             self.now, self.memory, self.menus, self.flags = self.now + 6, self.memory + self.leak, [], {}
             self.here, self.dead = (0x05000000 | t._key(stop["cell"])[1], bool(stop.get("out"))), stop["id"] == self.crash_at
-        for text, menu in (("menu MapMenu", "MapMenu"), ("barter", "BarterMenu"), ("train", "Training Menu"), ("menu LevelUp Menu", "LevelUp Menu"), ("showracemenu", "RaceSex Menu"),
-                           ("@20673 activate", "Lockpicking Menu"), ("@3ac21 activate", "ContainerMenu"), ("@36ed3 activate", "Sleep/Wait Menu"), ("activate player", "Crafting Menu")):
+        for text, menu in jl('[["menu MapMenu","MapMenu"],["barter","BarterMenu"],["train","Training Menu"],["menu LevelUp Menu","LevelUp Menu"],["showracemenu","RaceSex Menu"],["@20673 activate","Lockpicking Menu"],["@3ac21 activate","ContainerMenu"],["@36ed3 activate","Sleep/Wait Menu"],["activate player","Crafting Menu"]]'):
             if text in command: self.menus = [menu]; break
         if command == "combat_mount": self.flags["mounted"] = True
         if command == "menus_close": self.menus = []
@@ -91,7 +90,7 @@ class Tour(FakeMO2, unittest.TestCase):
         receipt, game = self.tour(objects=lambda sid: [["0001", "ground.esp", "ground.esp", "Tower.nif"]] if sid == "riften" else [])
         ae({"CLEAN": ALL}, dict(t.Counter(r["status"] for r in receipt["stops"].values())), {i: r["why"] for i,
             r in receipt["stops"].items() if r["status"] != "CLEAN"})
-        self.assertTrue(
+        at(
             (("DONE", 0, "PASS", [])) == ((receipt["last"]["why"], receipt["left"], receipt["endurance"]["status"], list(self.shots.glob("*-0.png"))))
             and (receipt["last"]["seconds"]) >= (t.LIMITS["full_seconds"])
         )
@@ -109,13 +108,13 @@ class Tour(FakeMO2, unittest.TestCase):
             first, game = self.tour(owner_after=spoil)
             ae(("OWNER_BACK", spoil, ALL - spoil), (first["last"]["why"], len(game.visited), first["left"]))
             _, rest = self.tour()
-            self.assertFalse(set(game.visited) & set(rest.visited[:ALL - spoil]))
+            af(set(game.visited) & set(rest.visited[:ALL - spoil]))
         (self.pf(t.RECEIPT)).unlink()
         receipt, _ = self.tour(crash_at="riften")
         ae(("AGAIN", []), (receipt["stops"]["riften"]["status"], t.blockers(self.ctx)))  # once can be chance
         ain("・裂谷城：遊戲當機。只發生一次，下次再看一次。", receipt["report"])
         receipt, _ = self.tour(crash_at="riften")
-        self.assertTrue(
+        at(
             (("CRASH", ["裂谷城：遊戲當機"])) == ((receipt["stops"]["riften"]["status"], t.blockers(self.ctx)))
             and ("・裂谷城：遊戲當機。建議：可能的來源：Bad Mod。") in (receipt["report"])
         )
@@ -131,7 +130,7 @@ class Tour(FakeMO2, unittest.TestCase):
             receipt, _ = self.tour(box_at="ride")
         ae(("UNREACHED", "IN_GAME_MESSAGE_BOX"), (receipt["stops"]["ride"]["status"], receipt["stops"]["ride"]["why"]))
     def test_a_defect_needs_two_frames_or_a_fact_and_is_repaired_once(self):
-        row = {"frames": ["a", "b", "c"], "facts": {"purple": 0, "floating": 0, "luma": 80, "fps": 60, "flicker": 0}}
+        row = jl('{"frames":["a","b","c"],"facts":{"purple":0,"floating":0,"luma":80,"fps":60,"flicker":0}}')
         def verdict(*answers, **facts):
             seq = iter(answers)
             return (r := t.judge({**row, "facts": {**row["facts"], **facts}}, {"kind": "place", "zh": "x"}, lambda *_a: said(next(seq))))["status"], r["defects"]
@@ -149,9 +148,9 @@ class Tour(FakeMO2, unittest.TestCase):
         second, game = self.tour(**see)
         ae((["riften"], "DEFECT", "new", ["Ground"], []), (game.visited, second["stops"]["riften"]["status"], rjson(marks)["face_forward"],
             second["stops"]["riften"]["mods"]["black_face"], t.repairs_pending(self.ctx)))
-        self.assertTrue(any("裂谷城：黑臉或膚色不合。建議：Ground" in line for line in second["report"]) and t.blockers(self.ctx))
+        at(any("裂谷城：黑臉或膚色不合。建議：Ground" in line for line in second["report"]) and t.blockers(self.ctx))
         inst = t.Install(self.ctx)
-        stop = {"id": "riften", "kind": "place", "zh": "r", "cell": "Skyrim.esm:042247", "go": "coc riftenorigin"}
+        stop = jl('{"id":"riften","kind":"place","zh":"r","cell":"Skyrim.esm:042247","go":"coc riftenorigin"}')
         for by, want in (("Skyrim.esm", []), ("ground.esp", [["meshes/alphatest.nif", "ground.esp"]])):
             rec = {"stops": {"riften": {"status": "SEEN", "frames": [str(self.shots / "a.png")], "facts": row["facts"],
                                         "objects": [], "suspects": [["unloaded", ["1", by, by, "alphatest.nif"]]]}}, "tried": {}, "redo": []}
@@ -164,15 +163,15 @@ class Tour(FakeMO2, unittest.TestCase):
             (self.pf(t.RECEIPT)).unlink(missing_ok=True)
             self.tour(**spoil)
             ae({"UNREACHED"}, {r["status"] for r in self.tour(**spoil)[0]["stops"].values()}, spoil)
-        self.assertTrue(all(s.get("want") for s in t.CFG["states"] + t.CFG["menus"]))
+        at(all(s.get("want") for s in t.CFG["states"] + t.CFG["menus"]))
         (self.pf(t.RECEIPT)).unlink()
         for _ in range(2): receipt, _g = self.tour(refuse="setrace|equipitem")
-        ae({"torch", "dualwield", "werewolf", "vampirelord", "m-race"}, {i for i, r in receipt["stops"].items() if r["status"] == "UNREACHED"})
+        ae(set("torch dualwield werewolf vampirelord m-race".split()), {i for i, r in receipt["stops"].items() if r["status"] == "UNREACHED"})
     def test_the_gate_and_the_report_say_what_was_not_judged(self):
         gate = lambda: (s := {"live": True, "advice": {}}, modops_ready._world_tour(self.ctx, s), s["advice"]["world_tour"])[1:]
         ae(("", "還沒巡迴"), gate())
         receipt, _ = self.tour(look=lambda *_a: {"status": "UNVERIFIED", "reason": "VISION_NO_VERIFIED_BACKEND:none"})
-        self.assertTrue((("", f"{ALL} 處的畫面沒有經過判讀")) == (gate()) and (any(f"畫面沒有經過判讀：{ALL} 處" in line for line in receipt["report"])))
+        at((("", f"{ALL} 處的畫面沒有經過判讀")) == (gate()) and (any(f"畫面沒有經過判讀：{ALL} 處" in line for line in receipt["report"])))
         (self.pf(t.RECEIPT)).unlink()
         self.tour()
         ain(f"看過 {ALL} 處", gate()[1])
@@ -181,18 +180,18 @@ class Tour(FakeMO2, unittest.TestCase):
         def look(path, question, choices, _expected):
             name = re.sub(r"-\d$", "", Path(path).stem)[5:]
             asked[name] = question, choices
-            pick = {"riften": "error_notice", "solitude": "english_text", "windhelm": "wrong_animation", "markarth": "ui_overlap", "ride": "side_saddle"}.get(name, "clean")
+            pick = jl('{"riften":"error_notice","solitude":"english_text","windhelm":"wrong_animation","markarth":"ui_overlap","ride":"side_saddle"}').get(name, "clean")
             v = said("error_notice" if name == "falkreath" and path.endswith("-0.png") else pick)
             return {**v, "answer": {**v["answer"], **({"english_text": ["找不到設定檔"]} if v["answer"]["choice"] == "error_notice" else {})}}
         receipt, _ = self.tour(look=look, objects=lambda sid: [["1", "ground.esp", "ground.esp", "tower.nif"]])
-        self.assertTrue(all(2 <= len(c) <= 12 and "error_notice" in c for _q, c in asked.values()))
+        at(all(2 <= len(c) <= 12 and "error_notice" in c for _q, c in asked.values()))
         ae(
             (({"ride"}, True, True), [[]] * 5,),
             (({n for n, (_q, c) in asked.items() if "side_saddle" in c}, "The rider is a man" in asked["ride"][0], "exact words" in asked["riften"][0]),
-             [m for i in ("riften", "solitude", "windhelm", "markarth", "ride") for m in receipt["stops"][i]["mods"].values()],),
+             [m for i in "riften solitude windhelm markarth ride".split() for m in receipt["stops"][i]["mods"].values()],),
         )
         text = "\n".join(receipt["report"])
-        self.assertTrue(('Ground' not in text) and ('裂谷城：畫面出現錯誤訊息「找不到設定檔」' in text and '佛克瑞斯：畫面上可能有錯誤訊息「找不到設定檔」' in text and ('騎姿錯誤' in text)))
+        at(('Ground' not in text) and ('裂谷城：畫面出現錯誤訊息「找不到設定檔」' in text and '佛克瑞斯：畫面上可能有錯誤訊息「找不到設定檔」' in text and ('騎姿錯誤' in text)))
     def test_the_game_is_asked_for_three_settings_and_broken_borders_are_visited(self):
         put(self.pf("SkyrimPrefs.ini"), "[General]\nuLargeRefLODGridSize=11\n[Particles]\niMaxDesired=14000\n")
         held = {"uLargeRefLODGridSize:General": 11, "iMaxDesired:Particles": 14000}
@@ -217,10 +216,10 @@ class Tour(FakeMO2, unittest.TestCase):
             "reason": "VISION_NO_VERIFIED_BACKEND:none"})[1] is not None for _ in range(4)])
 class Contract(unittest.TestCase):
     def test_the_report_speaks_the_chosen_language(self):
-        for x in [*t.CFG["places"], *t.CFG["states"], *t.CFG["menus"], *t.DEFECTS.values()]: self.assertTrue(x["zh"] and x["en"] and x.get("fix", "").count("{}") == x.get("fix_en", "").count("{}"), x)
+        for x in [*t.CFG["places"], *t.CFG["states"], *t.CFG["menus"], *t.DEFECTS.values()]: at(x["zh"] and x["en"] and x.get("fix", "").count("{}") == x.get("fix_en", "").count("{}"), x)
         ae(*(set(w) for w in t.CFG["words"].values()))
-        rows = {x["id"]: {"status": s, "zh": x["zh"], "en": x["en"], "defects": [*t.DEFECTS], "doubts": ["error_notice"], "why": "NO_JUDGE"} for x, s in zip(t.CFG["places"], ("DEFECT", "REPAIRING", "AGAIN", "CRASH"))}
-        receipt = {"stops": rows, "settings": [["x", 1, 2]], "endurance": {"status": "FAIL", "bad": ["memory", "vram", "slower", "scripts"]}}
+        rows = {x["id"]: {"status": s, "zh": x["zh"], "en": x["en"], "defects": [*t.DEFECTS], "doubts": ["error_notice"], "why": "NO_JUDGE"} for x, s in zip(t.CFG["places"], "DEFECT REPAIRING AGAIN CRASH".split())}
+        receipt = {"stops": rows, "settings": [["x", 1, 2]], "endurance": {"status": "FAIL", "bad": "memory vram slower scripts".split()}}
         self.assertNotRegex("".join(t.report(receipt, "en")), "[\u3000-\u30ff\u4e00-\u9fff\uff00-\uffef]")
         ae(len(t.report(receipt)), len(t.report(receipt, "en")))
         with po(t, "load", receipt): ae(["Whiterun: Purple texture or missing model", "白漫城：紫色材質或缺少的模型"],
@@ -233,7 +232,7 @@ class Contract(unittest.TestCase):
                 elif line[0] == "!": ain(line[1:], wq.NativeQAControl.COMMANDS)
                 elif not line.startswith("wait "): self.assertRegex("tour " + line, wq.NativeQAControl.TOUR)
             if isinstance(s.get("want"), str): ain(f'"{s["want"]}"sv', CPP)
-        self.assertTrue(
+        at(
             (all((d['tool'] is None or d['tool'] in rules.RULES for d in t.DEFECTS.values())))
             and (all((re.search('[一-鿿]', d['zh']) for d in t.DEFECTS.values())))
         )
@@ -247,7 +246,7 @@ class Hook(_sw.WorldQaSmoke):
         with pn(wq, "live_world_probe", lambda *a, **k: real(*a, **k, tour=tour)), po(t, "run_stage", se=lambda tour, **game: seen.append(set(game))), \
              po(wq, "run_action_qa", se=AssertionError("action tests ran")):
             res = _sw.ProbeFlowSmoke.run_probe(self, pids=lambda: {4242}, calibrated=True)
-        self.assertTrue(
+        at(
             (("PASS", 1)) == ((res[0]["status"] if isinstance(res, tuple) else res["status"], len(seen)))
-            and ({"native", "sender", "view", "wait", "sample", "alive", "crash_probe", "stability", "mark"}) <= (seen[0])
+            and (set("native sender view wait sample alive crash_probe stability mark".split())) <= (seen[0])
         )
