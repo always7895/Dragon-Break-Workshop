@@ -40,7 +40,7 @@ class F:
         return hash(self.key)
 
     def __repr__(self):
-        return 'F(%s)' % self.key
+        return f'F({self.key!r})'
 
 def resolve(form_id, masters, own):
     if form_id in _QT101 and (not masters or cfne(masters[0], 'skyrim.esm')):
@@ -811,13 +811,13 @@ def build_record(plan, reader, meta, owner_type, positions, worlds=None):
             _sk(llt((xclc := _sub(ws, b'XCLC', b'')), 8), 'EXTERIOR_CELL_WITHOUT_GRID')
             grid = _upf('<ii', xclc)
             world = {'key': wkey, 'built': worlds.world(wkey)}
-    dsubs = _decode_all(wrec, owner_type)
+    dsubs = _decode_all({**wrec, 'subs': by_vne(ws, 0, b'OFST')} if rtype == 'WRLD' else wrec, owner_type)
     orig = _semantic(rtype, dsubs)
     by_family = {}
     by_single = {}
     notes = []
     applied = []
-    changed = set()
+    changed = {'OFST'} if rtype == 'WRLD' and any((t == b'OFST' for t, _ in ws)) else set()
 
     def _nt(g, r):
         ap_d(notes, 'group reason', g, r)
@@ -1113,26 +1113,38 @@ def build_plugin(items, order, visible, number=1, *, hedr_171=False):
             synth_count += kind == 'lvl' and gb(item, 'synthetic')
             ap(expanded, kind, item)
     for kind, item in expanded:
-        used |= _origins(kind, item)
+        if kind == 'rec' and veq(item, 'type', 'WRLD'):
+            worlds[item['rk'][:2]] = item
+    for kind, item in expanded:
         if kind == 'rec' and (w := item.get('world')):
-            worlds[w['key']] = w['built']
+            worlds.setdefault(w['key'], w['built'])
+            used |= ({sub2(item, 'rk', 0)} | origins_of(item['subs']) | (record_origins(item['land']) if item.get('land') else set()))
+        elif not (kind == 'rec' and veq(item, 'type', 'WRLD')):
+            used |= _origins(kind, item)
+    for witem in worlds.values():
+        used |= record_origins(witem)
     masters, fid = compact_masters(used, {cf(n): i for i, n in enumerate(order)})
     by_type = _dd(list)
     cells = _dd(list)
+    non_wrld = []
     for kind, item in expanded:
         if kind == 'rec' and (w := item.get('world')):
             vapp(cells, w['key'], (vt(item, 'grid'), record_data(item, fid)[1]))
+            non_wrld.append((kind, item))
+        elif kind == 'rec' and veq(item, 'type', 'WRLD'):
+            continue
         else:
             vapp(by_type, item['type'], record_data(item, fid) if kind == 'rec' else lv.row_record(item, fid, own_idx=len(masters)))
-    lands = plk(has_g((recs := plk_veq(expanded, 1, 0, 'rec')), 'land'), 'land')
+            non_wrld.append((kind, item))
+    lands = plk(has_g((recs := plk_veq(non_wrld, 1, 0, 'rec')), 'land'), 'land')
     return (_tes4_bytes(lmap(encode_master, (mnames := [sub2(visible, k, 'name') for k in masters])),
-        (records := len(expanded) + len(worlds) + len(lands)), description=b'ModOps conflict patch\x00')
+        (records := len(non_wrld) + len(worlds) + len(lands)), description=b'ModOps conflict patch\x00')
         + b''.join((_cell_group(by_type[rt]) if rt == 'CELL' else _grup(enc_u(rt), 0, b''.join(plki(sorted(by_type[rt]), 1)))
         for rt in sorted(by_type))) + (_grup(b'WRLD', 0, b''.join((wdata + (_grup(_pk('<I', wfid), 1, body) if (body := _nested_blocks(sk(gl(cells, wk),
         lambda c: ((g := c[0])[1] // 32, g[0] // 32, g[1], g[0])), exterior_labels, 4, 5)) else b'') for wk in sorted(worlds) for wfid,
         wdata in (record_data(worlds[wk], fid),)))) if worlds else b''),
         mkd('name records synthetic_records masters keys sources', (pname := part_name(number)), records, synth_count, mnames,
-        sorted([*((nn((ik := i['key'])[0], cf(pname)), ik[1]) if k == 'lvl' else i['rk'][:2] for k, i in expanded),
+        sorted([*((nn((ik := i['key'])[0], cf(pname)), ik[1]) if k == 'lvl' else i['rk'][:2] for k, i in non_wrld),
         *(b['rk'][:2] for b in (*worlds.values(), *lands))]),
         {i['rk']: {'plugin': i['source'], 'changed': i['changed']} for i in (*recs, *lands, *worlds.values())}))
 
@@ -1438,6 +1450,10 @@ def run(order, visible, generated, tagger, *, meta=None, vmad_fixes=None, split_
     lvl, lvl_skipped, lvl_tagged = leveled_rows(analysis['plans'], (t11 := lv.analyse(order, visible, exclude=(OUTPUT_NAME,),
         split_over_255=split_over_255)), meta, positions, split_over_255=split_over_255)
     items += (('lvl', row) for row in lvl)
+    if (fwd_w := {i['rk'][:2]: i for k, i in items if k == 'rec' and veq(i, 'type', 'WRLD')}):
+        for k, i in items:
+            if k == 'rec' and (w := i.get('world')) and w['key'] in fwd_w:
+                i['world'] = {**w, 'built': fwd_w[w['key']]}
     parts, dropped = partition(items, order, visible, max_masters=250 if jaccard else MAX_MASTERS, jaccard=jaccard)
     skipped += fix_skipped + [pick_k(s, _jl('["record","winner","reason"]')) for s in t11['skipped']] + lvl_skipped + dropped
     hidden, shown = shown_again(meta, positions, analysis['masters'], generated)

@@ -607,7 +607,7 @@ def autogen_lod(ctx, spec, hooks, *, snapshot, restore, free_ram_gb=None, execut
     dependents = lod_output_dependents(ctx)
     restamp = {}
     later = ['ModOps - CHT Fill', 'ModOps - Face Forward']
-    seen_d = cfs(dependents)
+    seen_d = {ncf(d) if isinstance(d, Path) else cf(d) for d in dependents}
     for name in later:
         if isd(mods / name):
             for p in _plugins(mods / name):

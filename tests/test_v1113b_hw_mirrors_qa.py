@@ -524,6 +524,83 @@ class TrackBCoordTests(FakeMO2, unittest.TestCase):
             live_capacity={"full": 180, "light": 3760})
         at(r_hi["steps_left"]["light_plugins"] >= 0)
 
+    def test_hotfix2_autogen_path_dependents_and_conflict_patch_wrld_dedup(self):
+        import modops_conflict_patch as cp
+        ae("F(('a.esp', 2048))", repr(cp.F(("a.esp", 2048))))
+        # 1. autogen_lod handles Path objects returned by lod_output_dependents without AttributeError
+        dep_p = self.mp("LodDep/LodDep.esp")
+        put(dep_p, _esp(["DynDOLOD.esm"], b""))
+        put(self.mp("ModOps - CHT Fill/ModOps - CHT Fill - LodDep.esp"), _esp(["DynDOLOD.esm"], b""))
+        put(self.pf("modlist.txt"), "+ModOps - CHT Fill\n+LodDep\n")
+        put(self.pf("plugins.txt"), "*LodDep.esp\n*ModOps - CHT Fill - LodDep.esp\n")
+        put(self.pf("loadorder.txt"), "LodDep.esp\nModOps - CHT Fill - LodDep.esp\n")
+        deps = autogen.lod_output_dependents(self.ctx)
+        at(all(isinstance(p, Path) for p in deps) and any(p.name == "LodDep.esp" for p in deps))
+        tdir = self.base / "tools"
+        for rel in ("texgen/TexGenx64.exe", "dyndolod/DynDOLODx64.exe", "xlodgen/xLODGenx64.exe"):
+            put(tdir / rel, b"MZ")
+        self.ctx.tools = tdir
+        spec = {"automation": {"enabled": True, "presets": {"high": {}}, "tools": {}}}
+        with po(autogen, "grass_lod_plan", False), \
+                po(autogen, "lod_fingerprint", "fp1"), \
+                po(autogen, "find_tool", tdir / "texgen/TexGenx64.exe"), \
+                po(autogen, "ensure_xlodgen", tdir / "xlodgen/xLODGenx64.exe"), \
+                po(autogen.toolpins, "require", tdir / "texgen/TexGenx64.exe"), \
+                po(autogen, "stage_standalone_tool", tdir / "texgen/TexGenx64.exe"), \
+                po(autogen, "write_grass_options", None), \
+                po(autogen, "build_lod_tools", [{"key": k, "output_mod": k} for k in autogen.LOD_TOOL_ORDER]), \
+                po(autogen, "resolve_output_mod", "TexGen Output"), \
+                po(autogen, "register_fresh_output", None), \
+                po(autogen, "lod_chain_state", {"complete": True}), \
+                po(autogen, "_tool_due", ("fp", "")):
+            res = autogen.autogen_lod(self.ctx, spec, autogen.default_hooks(self.ctx), snapshot=lambda *_: None, restore=lambda *_: None)
+        ae("CURRENT", res["status"])
+        # 2. conflict_patch: forwarded WRLD (with OFST) + exterior CELL in same worldspace deduplicates into 1 GRUP WRLD
+        w_fid, c_fid = 0x00000800, 0x00000801
+        w_base = _sub(b"EDID", b"TestWorld\x00") + _sub(b"FULL", b"Base\x00") + _sub(b"CNAM", struct.pack("<I", 0x810)) + _sub(b"NAM2", struct.pack("<I", 0x820)) + _sub(b"OFST", b"\x00" * 16)
+        w_mod1 = _sub(b"EDID", b"TestWorld\x00") + _sub(b"FULL", b"Base\x00") + _sub(b"CNAM", struct.pack("<I", 0x811)) + _sub(b"NAM2", struct.pack("<I", 0x820)) + _sub(b"OFST", b"\x00" * 16)
+        w_mod2 = _sub(b"EDID", b"TestWorld\x00") + _sub(b"FULL", b"Base\x00") + _sub(b"CNAM", struct.pack("<I", 0x810)) + _sub(b"NAM2", struct.pack("<I", 0x821)) + _sub(b"OFST", b"\x00" * 16)
+        c_base = _sub(b"DATA", b"\x02\x00") + _sub(b"XCLC", struct.pack("<iiI", 0, 0, 0)) + _sub(b"XCCM", struct.pack("<I", 0x810)) + _sub(b"XCWT", struct.pack("<I", 0x830))
+        c_mod1 = _sub(b"DATA", b"\x02\x00") + _sub(b"XCLC", struct.pack("<iiI", 0, 0, 0)) + _sub(b"XCCM", struct.pack("<I", 0x811)) + _sub(b"XCWT", struct.pack("<I", 0x830))
+        c_mod2 = _sub(b"DATA", b"\x02\x00") + _sub(b"XCLC", struct.pack("<iiI", 0, 0, 0)) + _sub(b"XCCM", struct.pack("<I", 0x810)) + _sub(b"XCWT", struct.pack("<I", 0x831))
+        def _wplug(masters, wbody, cbody, wf, cf_):
+            cell_g = _grup(struct.pack("<hh", 0, 0), 4, _grup(struct.pack("<hh", 0, 0), 5, _rec(b"CELL", 0, cf_, cbody)))
+            return _esp(masters, _grup(b"WRLD", 0, _rec(b"WRLD", 0, wf, wbody) + _grup(wf, 1, cell_g)))
+        pdir = self.base / "cp_wrld"
+        p_a, p_b, p_c = pdir / "Base.esm", pdir / "ModA.esp", pdir / "ModB.esp"
+        put(p_a, _wplug([], w_base, c_base, w_fid, c_fid))
+        put(p_b, _wplug(["Base.esm"], w_mod1, c_mod1, w_fid, c_fid))
+        put(p_c, _wplug(["Base.esm"], w_mod2, c_mod2, w_fid, c_fid))
+        vis = {n.casefold(): {"name": n, "path": p} for n, p in (("Base.esm", p_a), ("ModA.esp", p_b), ("ModB.esp", p_c))}
+        order = ["Base.esm", "ModA.esp", "ModB.esp"]
+        res_cp = cp.run(order, vis, set(), lambda _p: {"C.Climate"} if _p.casefold() == "moda.esp" else set())
+        wrlds = [i for k, i in res_cp["items"] if k == "rec" and i["type"] == "WRLD"]
+        cells = [i for k, i in res_cp["items"] if k == "rec" and i["type"] == "CELL"]
+        at(len(wrlds) == 1 and len(cells) == 1 and cells[0]["world"]["built"] is wrlds[0] and "OFST" in wrlds[0]["changed"])
+        raw, plan = cp.build_plugin(res_cp["parts"][0], order, vis, 1)
+        out_p = pdir / plan["name"]
+        put(out_p, raw)
+        val = cp.validate_plugin(out_p, plan, order, vis, meta=res_cp["analysis"]["meta"], owner_type=res_cp["owner_type"])
+        ae(2, val["records"])
+        at(struct.pack("<I", 0x811) in raw and struct.pack("<I", 0x821) in raw and b"OFST" not in raw)
+        # Cross-partition check: CELL-only part carries both forwarded WRLD CNAM (0x811) and NAM2 (0x821)
+        raw2, plan2 = cp.build_plugin([("rec", cells[0])], order, vis, 2)
+        out_p2 = pdir / plan2["name"]
+        put(out_p2, raw2)
+        val2 = cp.validate_plugin(out_p2, plan2, order, vis, meta=res_cp["analysis"]["meta"], owner_type=res_cp["owner_type"])
+        ae(2, val2["records"])
+        at(struct.pack("<I", 0x811) in raw2 and struct.pack("<I", 0x821) in raw2 and b"OFST" not in raw2)
+        # Negative check: WRLD without OFST must NOT mark OFST in changed
+        p_a2, p_b2, p_c2 = pdir / "Base2.esm", pdir / "ModA2.esp", pdir / "ModB2.esp"
+        strip_ofst = lambda b: b[:-22]
+        put(p_a2, _wplug([], strip_ofst(w_base), c_base, w_fid, c_fid))
+        put(p_b2, _wplug(["Base2.esm"], strip_ofst(w_mod1), c_mod1, w_fid, c_fid))
+        put(p_c2, _wplug(["Base2.esm"], strip_ofst(w_mod2), c_mod2, w_fid, c_fid))
+        vis2 = {n.casefold(): {"name": n, "path": p} for n, p in (("Base2.esm", p_a2), ("ModA2.esp", p_b2), ("ModB2.esp", p_c2))}
+        res_no = cp.run(["Base2.esm", "ModA2.esp", "ModB2.esp"], vis2, set(), lambda _p: {"C.Climate"} if _p.casefold() == "moda2.esp" else set())
+        wrlds_no = [i for k, i in res_no["items"] if k == "rec" and i["type"] == "WRLD"]
+        at(len(wrlds_no) == 1 and "OFST" not in wrlds_no[0]["changed"])
+
 
 if __name__ == "__main__":
     unittest.main()
