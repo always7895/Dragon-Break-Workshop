@@ -207,14 +207,16 @@ def _inspect_save_cached(path, mtime_ns, size, change_ns):
                                 _sv((ne := (o := o + 8) + dl) > lim, ts)
                                 if dt == 1001 and pap is None:
                                     _sv(dl < 4, ts)
-                                    pv, sc = _up("<HH", body, o)
-                                    p = o + 4
+                                    pv, p = _u16(body, o), o + 2
                                     def _u4():
                                         nonlocal p
                                         _sv(p + 4 > ne, ts)
                                         p += 4
                                         return _u32(body, p - 4)
-                                    if s32 := (sc == 0xFFFF): sc = _u4()
+                                    if s32 := (pv >= 6): sc = _u4()
+                                    else:
+                                        sc, p = _u16(body, p), p + 2
+                                        if s32 := (sc == 0xFFFF): sc = _u4()
                                     for _ in range(sc): _sv(p + 2 > ne or (p := p + 2 + _u16(body, p)) > ne, ts)
                                     ix = 4 if s32 else 2
                                     for _ in range(ns := _u4()): _sv(p + 2 * ix + 4 > ne or (p := p + 2 * ix + 4 + _u32(body, p + 2 * ix) * 2 * ix) > ne, ts)
