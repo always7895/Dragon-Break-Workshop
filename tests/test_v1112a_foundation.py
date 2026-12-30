@@ -322,9 +322,9 @@ class Win32UnitTests(unittest.TestCase):
         with pn(w32, "dll", lambda _n: SimpleNamespace(GetDriveTypeW=lambda r: 3 if r == "C:\\" else 1)):
             at(el.NativeHost(SimpleNamespace(vcredist_ok=lambda: True)).drive_fixed("C:"))
         def fail_api(*_a): raise OSError("missing")
-        with pn(hw, "_api", fail_api):
+        with pn(hw, "_apis", fail_api):
             ae((False, False, None), (hw.gamepad_used(), hw.screen_taken(), hw.session_of(1234)))
-        with pn(hw, "_api", lambda *_a: (lambda *_x: 0)):
+        with pn(hw, "_apis", lambda *_a: [lambda *_x: 0]):
             ae(None, hw.session_of(1234))
 
 
