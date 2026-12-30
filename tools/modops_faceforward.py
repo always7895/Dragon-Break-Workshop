@@ -137,6 +137,9 @@ def build_partitioned(model, flagged, *, max_masters=None, single_plugin=False):
         return all((cm[:_X567(p)] == p[7] and (not (_X568(p[8]) and lgt(cm, _X567(p)))) for p in items if p[8]))
     buckets = []
     for pl in sk(plans, lambda p: bool(p[8])):
+        if pl[8] and not _op_ok(pl[9], [pl]):
+            ap(skipped, pl[0], pl[8])
+            continue
         if (hit := nx((b for b in buckets if lle((u := (b[0] | pl[9])), limit) and (not (pl[8] or any((p[8] for p in b[1]))) or _op_ok(u, [*b[1], pl]))))):
             vupd(hit, 0, pl[9])
             vapp(hit, 1, pl)

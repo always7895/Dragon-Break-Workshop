@@ -485,6 +485,33 @@ class V1113aFaceForwardPartitionTests(_FFBase):
         with _po(ff, "_decode", side_effect=ff._con_Skip("BAD_FACE")), _po(ff, "_strings", return_value=False):
             vp = ff.validate(ff_dir / "ModOps - Face Forward.esp", m_load, [(fl_m[0][0], fl_m[0][1], fl_m[0][2])], fl_m)
         at(any(p.startswith("FACE_CHANGED ") for p in vp) and any(p.startswith("NON_FACE_CHANGED ") for p in vp))
+        # R3 a5-carbon regression: self-unsatisfiable opaque key_1 must not poison buckets[0] and drop fixable opaque key_2 in single_plugin=True
+        write_plugin(self.mods / "Early/Early.esm", ["Skyrim.esm"], {b"HDPT": {0x01000900: [(b"EDID", b"EarlyHair\x00"), (b"MODL", b"e.nif\x00"), (b"PNAM", struct.pack("<I", 1))]}})
+        write_plugin(self.mods / "DonorOp/DonorOp.esp", ["Skyrim.esm", "Early.esm"], {b"NPC_": {
+            NPC: npc(face_ftst=0x777, parts=(0x01000900,), edid="Op1"),
+            NPC + 1: npc(face_ftst=0x777, parts=(0x211,), edid="Op2"),
+        }})
+        for i, tag in ((0, b"EarlyHair"), (1, b"NIF")):
+            _puts(((self.mods / "DonorOp" / facegeom("skyrim.esm", NPC + i), tag),
+                   (self.mods / "DonorOp" / f"textures/actors/character/facegendata/facetint/skyrim.esm/{NPC + i:08x}.dds", b"DDS")))
+        write_plugin(self.mods / "WinOp/WinOp.esp", ["Skyrim.esm"], {b"NPC_": {
+            NPC: npc(face_ftst=768, edid="Op1") + [(b"ZZZZ", b"\x01\x02\x03\x04")],
+            NPC + 1: npc(face_ftst=768, edid="Op2") + [(b"ZZZZ", b"\x01\x02\x03\x04")],
+        }})
+        cl_op = dict(mods_dir=self.mods, mods_lowest_first=["Early", "DonorOp", "WinOp"], game_data=self.game,
+                     plugin_names=["Skyrim.esm", "Early.esm", "DonorOp.esp", "WinOp.esp"])
+        m_op = ff._load_order(cl_op)
+        fl_op = ff.detect(m_op)
+        blob_op, kept_op, sk_op = ff.build(m_op, fl_op)
+        k1, k2 = ("skyrim.esm", f"{NPC:08x}"), ("skyrim.esm", f"{NPC + 1:08x}")
+        at(bool(blob_op) and [k for k, _, _ in kept_op] == [k2] and any(k == k1 and "UNKNOWN_LAYOUT" in r for k, r in sk_op))
+        out_op = self.base / "op_single.esp"
+        put(out_op, blob_op)
+        ae([], ff.validate(out_op, m_op, kept_op, fl_op))
+        st_op = mo2 / "profiles/P/modops-ff-op.json"
+        rm_op = ff.run(cl_op, mo2, st_op, partition=False)
+        ae(("GENERATED", [f"skyrim.esm:{NPC + 1:08x}"], [ff.PLUGIN]), (rm_op["status"], rm_op["npcs"], rm_op["plugins"]))
+        at(any(k == f"skyrim.esm:{NPC:08x}" and r for k, r in rm_op["unfixed"]))
 
 
 if __name__ == "__main__":
