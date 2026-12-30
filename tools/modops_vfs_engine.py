@@ -145,7 +145,8 @@ def _bsa_name(raw):
         return _try(None, raw.decode, 'cp1252', err=UnicodeDecodeError) or dec_l(raw)
 _QII = struct.Struct('<QII').unpack_from
 _4SIII = struct.Struct('<4sIII').unpack_from
-_BSA_MEMO, _TES4_MEMO, _COUNT_MEMO, _REC_MEMO, _MODAL_MEMO = (StatMemo(cap, copy_on_return=False) for cap in _QT2000)
+_BSA_MEMO, _TES4_MEMO, _COUNT_MEMO, _REC_MEMO, _MODAL_MEMO = (StatMemo(cap, copy_on_return=False) if i in {0, 4} else StatMemo(cap, copy_on_return=False,
+    racy_window_ns=0, small_sha_bytes=0) for i, cap in enumerate(_QT2000))
 
 def _memo(cache, path, compute):
     return cache.get(path, lambda _p: compute())

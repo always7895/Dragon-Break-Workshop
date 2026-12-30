@@ -14,6 +14,7 @@ def _write_plugin(mo2, provider, name, *, light=False, broken=False):
         if light:
             struct.pack_into("<I", data, 8, stability.LIGHT_FLAG)
         put(path, data)
+    stability._HEADER_MEMO.clear()
     return path
 
 class PluginLightSmoke(FakeMO2, unittest.TestCase):

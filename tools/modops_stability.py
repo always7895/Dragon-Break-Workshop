@@ -31,7 +31,7 @@ _SKSE_INI, _SKYRIM_INI, _CS_C1 = (manifest(n, "settings-surface") for n in _QT35
 from modops_hardware import GIB, TUNE_FG_MIN_HZ, build_hardware_report, vrr_frame_cap
 LOOT_PIN, LOOT_MASTERLIST_PIN, LOOT_PRELUDE_PIN = toolpins.SOURCES["loot"], *toolpins.LISTS.values()
 _plugin_list = active_plugins_list
-_HEADER_MEMO = StatMemo(8192, copy_on_return=False)
+_HEADER_MEMO = StatMemo(8192, copy_on_return=False, racy_window_ns=0, small_sha_bytes=0)
 _HEADER_CACHE = _HEADER_MEMO
 def _read_header(path):
     def _parse(p):
@@ -372,6 +372,8 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
                     upd_k(det, 'light info', True, {**det['info'], 'flags': _X422(det['info']) | LIGHT_FLAG})
                 vapp(result, 'flagged', fn)
             result['compacted'], result['skipped'] = compact_capacity(ctx, proven, allow=allow, reference_index=ref_idx, allow_hedr_upgrade=pressure_l2)
+            if l1_flag or result['compacted']:
+                clear_all_caches()
             _X434(result, l1_pre_skip + l1_skip)
             if not allow:
                 _X434(result, (mkd('plugin mod status reason', c['plugin'], _X361(c), 'SKIPPED',
