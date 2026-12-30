@@ -15,8 +15,7 @@ def _read_cfg(name):
     return rjson(ROOT / "config" / name)
 class RequiredCoreModsPrecisionTests(unittest.TestCase):
     def test_stability_baseline_root_and_mod_entries(self):
-        catalog = _read_cfg("modlist-catalog.json")
-        baseline = catalog["stability_baseline"]
+        baseline = (catalog := _read_cfg("modlist-catalog.json"))["stability_baseline"]
         expected = ("SKSE64", "Address Library for SKSE Plugins", "SSE Engine Fixes 7.0.21", "SSE Engine Fixes Part 2",
                     "Crash Logger 1.27.0", "SSE Display Tweaks 0.5.25", "powerofthree's Tweaks 1.17.1 1.7.99+", "Papyrus Tweaks NG 4.2.1",
                     "Actor Limit Fix Anniversary 9", "No Grass In Objects NG 2.0.3", "Grass Cache Helper NG 1.0.3", "Bug Fixes SSE 10")
@@ -29,17 +28,14 @@ class RequiredCoreModsPrecisionTests(unittest.TestCase):
             self.assertIn(name, entries)
             at(entries[name].get("enabled", True), name)
     def test_pinned_native_qa_first_run_and_grass_generator(self):
-        catalog = _read_cfg("modlist-catalog.json")
-        qa = catalog["qa_tools"]["modops_qa_coc"]
+        qa = (catalog := _read_cfg("modlist-catalog.json"))["qa_tools"]["modops_qa_coc"]
         ae((qa['source_sha256'], qa['dll_sha256']),
             (hashlib.sha256((ROOT / qa['source']).read_bytes()).hexdigest(), hashlib.sha256((ROOT / qa['dll']).read_bytes()).hexdigest()))
         policy = first_run.verify_pin()
         at(policy["normal_go_play"] and policy["runtime"] == "1.7.104")
-        grass = catalog["grass_generator"]
-        ae("Grass Cache", grass["output_mod"])
+        ae("Grass Cache", (grass := catalog["grass_generator"])["output_mod"])
         for digest_key in ("sha256", "exe_sha256"):
-            digest = grass[digest_key]
-            ae(64, len(digest))
+            ae(64, len((digest := grass[digest_key])))
             int(digest, 16)
         with tempfile.TemporaryDirectory(prefix="tamper-fr-") as td:
             tampered = Path(td) / "ModOpsFirstRun.dll"
@@ -49,8 +45,7 @@ class RequiredCoreModsPrecisionTests(unittest.TestCase):
                 first_run.verify_pin()
 class InGameOnlySettingsPrecisionTests(unittest.TestCase):
     def test_c1_presets_and_first_run_survival_contract(self):
-        c1 = _read_cfg("c1-presets.json")
-        presets = c1["presets"]
+        presets = _read_cfg("c1-presets.json")["presets"]
         ae((["reference", "ultra", "ultra-gi", "shadows", "high", "medium", "low"], {0}), ([p["name"] for p in presets],
             {p["cs"]["Upscaling"]["frameGenerationMode"] for p in presets}))  # one group per step, FG off
         res_vals = [p["ini"]["SkyrimPrefs.ini"]["Display"]["iShadowMapResolution"] for p in presets]
@@ -64,37 +59,30 @@ class InGameOnlySettingsPrecisionTests(unittest.TestCase):
         required_cs = {"Screen Space GI", "Screen Space Shadows", "Extended Materials", "Upscaling"}
         for preset in presets:
             at(required_cs <= set(preset["cs"]), preset["name"])
-        frp = _read_cfg("first-run-policy.json")
-        ae("modops.first-run-policy.v1", frp["schema"])
+        ae("modops.first-run-policy.v1", (frp := _read_cfg("first-run-policy.json"))["schema"])
         self.assertIs(True, frp["normal_go_play"])
         surv = frp["survival"]
         ae(("ccQDRSSE001-SurvivalMode.esl", "0x8DF", "0x826", "0x828"), (surv["plugin"], surv["prompted_form"], surv["enabled_form"], surv["toggle_form"]))
     def test_mcm_policy_and_hotkey_disjoint_uniqueness(self):
-        presets = _read_cfg("mcm-presets.json")
-        mcm._validate(presets)
+        mcm._validate((presets := _read_cfg("mcm-presets.json")))
         policy = presets["__policy__"]
         known = set(presets) - {"__policy__"}
         at(
             ((set(policy['required']) <= known) and (set(policy['intentional_owners']) <= known)) and (set()) == (set(policy["defaults_ok"]) & known)
             and ("BetterThirdPersonSelection") in (policy["required"]) and (-1) == (presets["fth_ItJustWorks"]["Control"]["iHotkey"])
         )
-        hk = _read_cfg("hotkey-defaults.json")
-        ae("modops.hotkey-defaults.v1", hk["schema"])
+        ae("modops.hotkey-defaults.v1", (hk := _read_cfg("hotkey-defaults.json"))["schema"])
         diks = [presets[row["preset"]][row["section"]][row["key"]] for row in hk["assignments"]]
         at((all(isinstance(d, int) and not isinstance(d, bool) and d > 0 for d in diks)) and (len(diks)) == (len(set(diks))))
-        reserved = {int(k) for k in hk["vanilla_controls"]} | {item["dik"] for item in hk["mod_keys"]}
-        ae(set(), set(diks) & reserved)
+        ae(set(), set(diks) & ({int(k) for k in hk["vanilla_controls"]} | {item["dik"] for item in hk["mod_keys"]}))
 class ModSettingsAndCachePrecisionTests(FakeMO2, unittest.TestCase):
     def _write_ini(self, rel_root, rel_path, text):
-        target = rel_root / rel_path
-        md(target.parent)
+        md((target := rel_root / rel_path).parent)
         target.write_text(text, encoding="utf-8", newline="\n")
     def test_mcm_apply_verify_intentional_owner_adoption_and_coverage(self):
-        mods = self.mo2 / "mods"
-        md(mods / mcm.MOD_NAME)
+        md((mods := self.mo2 / "mods") / mcm.MOD_NAME)
         self._write_ini(mods / "Precision", "MCM/Config/Precision/settings.ini", "[AttackCollisions]\nbAttackCollisionsEnabled=0\nbEnableJumpIframes=0\n")
-        owner_mod = "Nordic UI - TrueHUD Patch Style 2 1.2"
-        self._write_ini(mods / owner_mod, "MCM/Config/TrueHUD/settings.ini", "[General]\nbEnableBossBars=0\n")
+        self._write_ini(mods / (owner_mod := "Nordic UI - TrueHUD Patch Style 2 1.2"), "MCM/Config/TrueHUD/settings.ini", "[General]\nbEnableBossBars=0\n")
         self._write_ini(mods / owner_mod, "MCM/Settings/TrueHUD.ini", "[General]\nbEnableBossBars=1\n")
         self._write_ini(mods / "SkyUI_SE", "MCM/Config/SkyUI_SE/settings.ini", "[General]\nbEnable=1\n")
         self._write_ini(mods / "UnreviewedMod", "MCM/Config/UnreviewedMod/settings.ini", "[Main]\niVal=1\n")
@@ -113,16 +101,13 @@ class ModSettingsAndCachePrecisionTests(FakeMO2, unittest.TestCase):
         ae(([], ('APPLIED', True), ('INTENTIONAL_OWNER', 'PASS')),
             (rep['blockers'], (rep['presets']['Precision']['outcome'], rep['presets']['Precision']['effective_verified']),
             (rep['presets']['TrueHUD']['outcome'], mcm.verify_applied(self.ctx, subset)['status'])))
-        overlay_ini = mods / mcm.MOD_NAME / 'MCM/Settings/Precision.ini'
-        put(overlay_ini, "[AttackCollisions]\nbAttackCollisionsEnabled=0\nbEnableJumpIframes=1\n")
+        put((overlay_ini := mods / mcm.MOD_NAME / 'MCM/Settings/Precision.ini'), "[AttackCollisions]\nbAttackCollisionsEnabled=0\nbEnableJumpIframes=1\n")
         fail_ver = mcm.verify_applied(self.ctx, subset)
         at(("FAIL") == (fail_ver["status"]) and (any("Precision" in msg for msg in fail_ver["differences"])))
         overlay_ini.unlink()
-        ow_file = self.mo2 / 'overwrite/MCM/Settings/Precision.ini'
         ow_orig = b"[AttackCollisions]\nbAttackCollisionsEnabled=0\nbCustomExtra=9\n"
-        put(ow_file, ow_orig)
-        snap = self.base / "snap"
-        md(snap)
+        put((ow_file := self.mo2 / 'overwrite/MCM/Settings/Precision.ini'), ow_orig)
+        md((snap := self.base / "snap"))
         put(snap / "manifest.json", "{}\n")
         adopted = mcm.apply(self.mo2, self.ctx.profile_dir, subset, snapshot_dir=snap)
         at(
@@ -132,17 +117,14 @@ class ModSettingsAndCachePrecisionTests(FakeMO2, unittest.TestCase):
         restored = mcm.restore_overwrite_adoptions(snap, self.mo2)
         ae(([str(ow_file)], ow_orig), (restored, rbytes(ow_file)))
     def test_translate_cached_dict_and_usable_fill_cache_invalidation(self):
-        dict_path = self.base / "dict.json"
-        wjson(dict_path, {"entries": {"Iron Sword": "鐵劍", "Oak Shield": "橡木盾"}})
+        wjson((dict_path := self.base / "dict.json"), {"entries": {"Iron Sword": "鐵劍", "Oak Shield": "橡木盾"}})
         saved_cache = dict(tr._USABLE_FILL_CACHE)
         self.addCleanup(lambda: (tr._USABLE_FILL_CACHE.clear(), tr._USABLE_FILL_CACHE.update(saved_cache)))
-        d1 = tr.load_dictionary(dict_path)
-        self.assertIsInstance(d1, tr._CachedDict)
+        self.assertIsInstance((d1 := tr.load_dictionary(dict_path)), tr._CachedDict)
         self.assertIsNotNone(d1._cache_token)
-        kept = tr.merge_dictionary(d1, {})
-        ae(d1._cache_token, kept._cache_token)
-        merged = tr.merge_dictionary(d1, {"Dagger": "匕首"})
-        self.assertNotIsInstance(merged, tr._CachedDict)
+        ae(d1._cache_token, tr.merge_dictionary(d1, {})._cache_token)
+        self.assertNotIsInstance(tr.merge_dictionary(d1, {"Dagger": "匕首"})
+, tr._CachedDict)
         d1["Temp"] = "暫時"
         self.assertIsNone(d1._cache_token)
         d2 = tr.load_dictionary(dict_path)
@@ -154,9 +136,7 @@ class ModSettingsAndCachePrecisionTests(FakeMO2, unittest.TestCase):
             calls += 1
             return real_usable(entries)
         with po(tr, "usable_dictionary", se=counted_usable):
-            res1 = tr._usable_fill_dictionary(sc_empty, d2)
-            res2 = tr._usable_fill_dictionary(sc_empty, d2)
-            ae((res1, 1), (res2, calls))
+            ae((tr._usable_fill_dictionary(sc_empty, d2), 1), (tr._usable_fill_dictionary(sc_empty, d2), calls))
             with po(owner_terms, "apply_table", wraps=owner_terms.apply_table):
                 tr._usable_fill_dictionary(sc_empty, d2)
                 ae(2, calls)
@@ -178,8 +158,7 @@ class ModSettingsAndCachePrecisionTests(FakeMO2, unittest.TestCase):
             with po(tr, "_translation_for", se=lambda t, _d: "龍戒" if t == "Dragon Ring" else None):
                 out_gap = tr._usable_fill_dictionary(sc_gap, d2)
             ae(('龍戒', 7), (out_gap[0]['Dragon Ring'], calls))
-            out_clean = tr._usable_fill_dictionary(sc_empty, d2)
-            at(("Dragon Ring") not in (out_clean[0]) and (7) == (calls))
+            at(("Dragon Ring") not in ((out_clean := tr._usable_fill_dictionary(sc_empty, d2))[0]) and (7) == (calls))
             out_clean[0]["Injected"] = "污染"
             out_clean[1].append({"en": "Injected", "reason": "mutated"})
             out_isolated = tr._usable_fill_dictionary(sc_empty, d2)

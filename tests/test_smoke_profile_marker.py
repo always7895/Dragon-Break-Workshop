@@ -4,7 +4,8 @@ from fixture import FakeMO2, modops, po, put, rbytes, md, ae, af, at
 import modops_requirements
 
 class GoProfileMarkerSmoke(FakeMO2, unittest.TestCase):
-    OWNED, LEFTOVERS = {"schema": "modops.minimal-profile.v1", "profile": "Smoke"}, ("modops-requirements.json", "modops-requirements-cache.json")
+    OWNED = {"schema": "modops.minimal-profile.v1", "profile": "Smoke"}
+    LEFTOVERS = ("modops-requirements.json", "modops-requirements-cache.json")
     def marker(self): return self.pf(".modops-minimal-profile.json")
 
     def test_fresh_go_profile_is_owned_before_any_audit_write(self):
@@ -49,11 +50,9 @@ class GoProfileMarkerSmoke(FakeMO2, unittest.TestCase):
                 md(self.ctx.profile_dir)
                 originals = {}
                 for name in names:
-                    payload = ("synthetic audit evidence: " + name).encode("utf-8")
-                    put(self.pf(name), payload)
+                    put(self.pf(name), (payload := ("synthetic audit evidence: " + name).encode("utf-8")))
                     originals[name] = payload
-                out = io.StringIO()
-                with contextlib.redirect_stdout(out):
+                with contextlib.redirect_stdout((out := io.StringIO())):
                     modops.initialize_go_profile_marker(self.ctx)
                     modops.require_owned_profile(self.ctx)
                 ae(("[profile] adopted aborted go leftovers in Smoke\n", self.OWNED, originals),
@@ -92,8 +91,7 @@ class GoProfileMarkerSmoke(FakeMO2, unittest.TestCase):
         modops.initialize_go_profile_marker(self.ctx)
         owned = self.marker().read_bytes()
         put(self.pf("modlist.txt"), b"+already-managed\n")
-        stdout = io.StringIO()
-        with contextlib.redirect_stdout(stdout):
+        with contextlib.redirect_stdout((stdout := io.StringIO())):
             modops.initialize_go_profile_marker(self.ctx)
             modops.require_owned_profile(self.ctx)
         ae(("", owned, b"+already-managed\n"), (stdout.getvalue(), self.marker().read_bytes(), rbytes(self.pf("modlist.txt"))))

@@ -7,14 +7,16 @@ from unittest import mock
 from fixture import FakeMO2, modops, po, put, rbytes, rjson, rtxt, md, ae, af, at
 import modops_mcm
 import modops_stability
+from fixture import ain
+_jl = json.loads
 class PlanHardwareSmoke(FakeMO2, unittest.TestCase):
     def facts(self, vram=24, height=2160):
         return {"cpu_name": "CPU", "cpu_cores": 8, "ram_bytes": 32 * 2**30, "gpu_name": "GPU", "vram_bytes": None if vram is None else vram * 2**30, "display_width": 2560 if height == 1440 else 3840, "display_height": height, "refresh_hz": 120, "mo2_free_bytes": 99 * 2**30}
     def test_vram_display_policy_and_variants(self):
-        for vram, h, exp in ((20, 2160, "4K"), (20, 1440, "2K"), (10, 2160, "2K"), (9, 2160, "1K"), (None, 2160, None), (24, None, "2K")):
+        for vram, h, exp in _jl('[[20,2160,"4K"],[20,1440,"2K"],[10,2160,"2K"],[9,2160,"1K"],[null,2160,null],[24,null,"2K"]]'):
             with self.subTest(vram=vram, height=h):
                 ae(exp, modops.texture_tier(self.facts(vram, h), {}))
-        scale = {"texture_tiers": {"4K": {"min_vram_gib": 24, "min_display_height": 1440}, "2K": {"min_vram_gib": 8}}}
+        scale = {"texture_tiers": _jl('{"4K":{"min_vram_gib":24,"min_display_height":1440},"2K":{"min_vram_gib":8}}')}
         ae(("4K", "2K", "1K"), (modops.texture_tier(self.facts(24, 1440), scale), modops.texture_tier(self.facts(8, 1440), scale),
             modops.texture_tier(self.facts(None), {}, "1K")))
         entries = [self.entry("Three", kind="nexus", fileid=100, variants={"1k": 101, "2K": 102}), self.entry("Only4", kind="nexus", fileid=400, variants={"4k": 401})]
@@ -23,10 +25,12 @@ class PlanHardwareSmoke(FakeMO2, unittest.TestCase):
             modops.texture_variants(entries, None)[0], entries[0]["fileid"]))
     def test_cli_apply_backup_atomic_metadata_and_fomod_pin(self):
         cat = self.base / "catalog.json"
-        self.catalog([self.entry("Texture", kind="nexus", modid=1, fileid=101, file_name="old", file_version="old", version="old", archive="old.7z", variants={"2k": 101, "4k": {"fileid": 102, "file_name": "new"}})])
+        self.catalog([self.entry("Texture", kind="nexus", modid=1, fileid=101, file_name="old", file_version="old", version="old", archive="old.7z",
+            variants=_jl(
+            '{"2k":101,"4k":{"fileid":102,"file_name":"new"}}'
+        ))])
         before = rbytes(cat)
-        out = self.base / "report.json"
-        args = ["plan", "--profile", "Smoke", "--catalog", str(cat), "--mo2", str(self.mo2), "--output", str(out)]
+        args = ["plan", "--profile", "Smoke", "--catalog", str(cat), "--mo2", str(self.mo2), "--output", str((out := self.base / "report.json"))]
         with po(modops_stability, "planning_hardware", self.facts()), contextlib.redirect_stdout(io.StringIO()):
             ae((0, before, 102), (modops.main(args), rbytes(cat), rjson(out)["changes"][0]["planned_fileid"]))
             with po(modops.os, "replace", wraps=modops.os.replace) as replace:
@@ -40,7 +44,11 @@ class PlanHardwareSmoke(FakeMO2, unittest.TestCase):
             and (any(Path(c.args[1]) == cat for c in replace.call_args_list))
         )
         self.setUp()
-        self.catalog([self.entry("Pinned", kind="nexus", modid=1, fileid=101, file_name="Old 2K", file_version="1.0", version="1.0", archive="old-2k.7z", variants={"2k": 101, "4k": {"fileid": 102, "file_name": "New 4K", "file_version": "2.0", "version": "2.0", "archive": "new-4k.7z"}})])
+        self.catalog([self.entry("Pinned", kind="nexus", modid=1, fileid=101, file_name="Old 2K", file_version="1.0", version="1.0", archive="old-2k.7z",
+            variants=_jl(
+            '{"2k":101,"4k":{"fileid":102,"file_name":"New 4K","file_version":"2.0","version":"2.0","archive":"ne'
+            'w-4k.7z"}}'
+        ))])
         modops.write_json(self.base / "rules.json", {"fomod_choices": {"1:101": ["Body Types / Female Body Type / CBBE 3BA"]}})
         with po(modops_stability, "planning_hardware", self.facts()), contextlib.redirect_stdout(io.StringIO()):
             ae(0, modops.main(["plan", "--profile", "Smoke", "--catalog", str(self.ctx.catalogue), "--mo2", str(self.mo2), "--tier", "4K", "--output",
@@ -50,8 +58,7 @@ class PlanHardwareSmoke(FakeMO2, unittest.TestCase):
             ensure_ascii=False) + "\n"), (saved["fileid"], saved["fomod_choice_fileid"], tuple(saved[k] for k in ("file_name", "file_version", "version",
             "archive")), rtxt(self.ctx.catalogue)))
     def test_changed_receipt_fileid_triggers_acquisition_despite_complete_state(self):
-        row = self.entry("Texture", kind="nexus", modid=1, fileid=102)
-        folder = self.mp(row["name"])
+        folder = self.mp((row := self.entry("Texture", kind="nexus", modid=1, fileid=102))["name"])
         folder.mkdir()
         modops.write_json(folder / ".modops-install.json", {"fileid": 101})
         ident = modops.hashlib.sha256(row["name"].casefold().encode()).hexdigest()[:20]
@@ -67,8 +74,7 @@ class PlanHardwareSmoke(FakeMO2, unittest.TestCase):
             with self.subTest(fail=fail):
                 self.setUp()
                 self.catalog([self.entry("Source MCM", priority=0), self.entry("ModOps - MCM Presets", kind="generated", category="Generated", priority=-1)])
-                defaults = self.mp('Source MCM/MCM/Config/BetterThirdPersonSelection/settings.ini')
-                md(defaults.parent)
+                md((defaults := self.mp('Source MCM/MCM/Config/BetterThirdPersonSelection/settings.ini')).parent)
                 real_presets = modops.load_json(modops.ROOT / 'config/mcm-presets.json')
                 put(defaults, "\n".join(f"[{sec}]\n" + "\n".join(f"{k}={1 if k == 'bIsEnabledInFirstPerson' else v}" for k,
                     v in pairs.items()) + "\n" for sec, pairs in real_presets["BetterThirdPersonSelection"].items()))
@@ -90,7 +96,11 @@ class PlanHardwareSmoke(FakeMO2, unittest.TestCase):
                 class StopAfterMCM(Exception): pass
                 scanned = mock.Mock(side_effect=StopAfterMCM())
                 with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
-                    for p in (mock.patch.object(modops, "build_identity", return_value="offline"), mock.patch.object(modops, "ensure_7zip", return_value=self.base / "7z.exe"), mock.patch.object(modops, "ensure_skse"), mock.patch.object(modops, "ensure_engine_part2"), mock.patch.object(modops, "check_skse_sources", return_value=[]), mock.patch.object(modops, "acquire", return_value={}), mock.patch.object(modops, "repair_mod_acls"), mock.patch.object(modops_stability, "hardware_report", return_value={}), mock.patch.object(modops_stability, "disk_preflight", return_value={"warnings": []}), mock.patch.object(modops_stability, "capacity", return_value={"over_capacity": False}), mock.patch.object(modops_stability, "tune", return_value={}), mock.patch.object(modops_stability, "skse_scan", side_effect=scanned), mock.patch.object(modops_mcm, "apply", side_effect=apply)):
+                    for p in (po(modops, "build_identity", "offline"), po(modops, "ensure_7zip", self.base / "7z.exe"), mock.patch.object(modops,
+                        "ensure_skse"), mock.patch.object(modops, "ensure_engine_part2"), po(modops, "check_skse_sources", []), po(modops, "acquire", {}),
+                        mock.patch.object(modops, "repair_mod_acls"), po(modops_stability, "hardware_report", {}), po(modops_stability, "disk_preflight",
+                        {"warnings": []}), po(modops_stability, "capacity", {"over_capacity": False}), po(modops_stability, "tune", {}), po(modops_stability,
+                        "skse_scan", se=scanned), po(modops_mcm, "apply", se=apply)):
                         stack.enter_context(p)
                     if fail:
                         with self.assertRaisesRegex(modops.ModopsError, "preset application FAILED: preset failure for test"):
@@ -99,5 +109,5 @@ class PlanHardwareSmoke(FakeMO2, unittest.TestCase):
                     else:
                         self.assertRaises(StopAfterMCM, lambda: modops.run_go(self.args))
                         scanned.assert_called_once()
-                        self.assertIn("bIsEnabledInFirstPerson=0", observed["written"])
+                        ain("bIsEnabledInFirstPerson=0", observed["written"])
                 af((self.mp('ModOps - MCM Presets')).exists())

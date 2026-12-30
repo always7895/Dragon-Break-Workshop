@@ -14,8 +14,7 @@ class CapacityOwnershipSmoke(FakeMO2, unittest.TestCase):
                 ("Ordinary Mod", "Synthesis.esp", None, None)]
         paths = {}
         for mod, name, marker, receipt in rows:
-            root = self.mo2 / "mods" / mod
-            root.mkdir()
+            (root := self.mo2 / "mods" / mod).mkdir()
             paths[name] = root / name
             paths[name].write_bytes(plugin())
             if marker:
@@ -23,7 +22,8 @@ class CapacityOwnershipSmoke(FakeMO2, unittest.TestCase):
         self.ctx.profile_dir.mkdir()
         (self.ctx.profile_dir / "modlist.txt").write_text("".join(f"+{m}\n" for m, *_ in rows), "utf-8")
         (self.ctx.profile_dir / "plugins.txt").write_text("".join(f"*{n}\n" for _, n, *_ in rows), "utf-8")
-        before, snaps = {n: p.read_bytes() for n, p in paths.items()}, []
+        before = {n: p.read_bytes() for n, p in paths.items()}
+        snaps = []
         res = capacity(self.ctx, fix=True, snapshot_fn=lambda files: snaps.extend(files) or self.base / "snapshot")
         self.assertEqual((["Synthesis.esp"], [paths["Synthesis.esp"]], {"full": 4, "light": 1}), (res["flagged"], snaps, res["counts"]))
         cands = {r["plugin"]: r for r in res["candidates"]}

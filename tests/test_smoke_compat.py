@@ -5,13 +5,16 @@ from fixture import FakeMO2, modops, pm, pn, po, rbytes, rjson, rtxt, ae, af, at
 from _helpers import group, record, sub
 import modops_vfs_engine as vfs_cm
 from modops_stability import parse_skse_version, skse_scan
-RUNTIME, OLD_RUNTIME, DLL_TIME = (1, 7, 104, 0), (1, 6, 1170, 0), 1_700_000_000
+from fixture import ain
+_jl = json.loads
+RUNTIME = (1, 7, 104, 0)
+OLD_RUNTIME = (1, 6, 1170, 0)
+DLL_TIME = 1_700_000_000
 def packed_runtime(runtime):
     major, minor, build, revision = (*runtime, 0)[:4]
     return (major << 24) | (minor << 16) | (build << 4) | revision
 def version_data(*, runtimes=(RUNTIME,), independence=0, independence_ex=0, name="CompatProbe", data_version=1):
-    data = bytearray(848)
-    struct.pack_into("<II", data, 0, data_version, 7)
+    struct.pack_into("<II", (data := bytearray(848)), 0, data_version, 7)
     enc = name.encode("ascii")
     data[8:8 + len(enc)] = enc
     struct.pack_into("<II", data, 772, independence_ex, independence)
@@ -22,21 +25,18 @@ def version_data(*, runtimes=(RUNTIME,), independence=0, independence_ex=0, name
 def version_resource(version):
     hi = (version[0] << 16) | version[1]
     lo = (version[2] << 16) | version[3]
-    fixed = struct.pack("<13I", 0xFEEF04BD, 0x10000, hi, lo, hi, lo, 0x3F, 0, 0x40004, 2, 0, 0, 0)
-    root = bytearray(struct.pack("<HHH", 0, len(fixed), 0))
+    root = bytearray(struct.pack("<HHH", 0, len((fixed := struct.pack("<13I", 0xFEEF04BD, 0x10000, hi, lo, hi, lo, 0x3F, 0, 0x40004, 2, 0, 0, 0))), 0))
     root.extend("VS_VERSION_INFO\0".encode("utf-16le"))
     root.extend(bytes((-len(root)) % 4))
     root.extend(fixed)
     struct.pack_into("<H", root, 0, len(root))
     return bytes(root)
 def pe_dll(*, runtimes=(RUNTIME,), independence=0, independence_ex=0, export="SKSEPlugin_Version", name="CompatProbe", decoy=None, file_version=None):
-    data = bytearray(0x1800)
-    data[:2] = b"MZ"
+    (data := bytearray(0x1800))[:2] = b"MZ"
     struct.pack_into("<I", data, 0x3C, 0x80)
     data[0x80:0x84] = b"PE\0\0"
     struct.pack_into("<HHIIIHH", data, 0x84, 0x8664, 2, DLL_TIME, 0, 0, 0xF0, 0x2022)
-    opt = 0x98
-    struct.pack_into("<H", data, opt, 0x20B)
+    struct.pack_into("<H", data, (opt := 0x98), 0x20B)
     struct.pack_into("<Q", data, opt + 24, 0x180000000)
     struct.pack_into("<II", data, opt + 32, 0x1000, 0x200)
     struct.pack_into("<II", data, opt + 56, 0x4000, 0x200)
@@ -99,33 +99,31 @@ class CompatFixture(FakeMO2):
         return vfs_cm.compat(self.ctx, entries, **kwargs)
     def rows(self, report): return {row["name"]: row for row in report["mods"]}
     def artifact(self, row, kind):
-        matches = [a for a in row["artifacts"] if a["kind"] == kind]
-        ae(1, len(matches), row)
+        ae(1, len((matches := [a for a in row["artifacts"] if a["kind"] == kind])), row)
         return matches[0]
     def tree(self): return {p.relative_to(self.base).as_posix(): rbytes(p) for p in self.base.rglob("*") if p.is_file()}
 class PluginVersionDataSmoke(CompatFixture, unittest.TestCase):
     def test_version_parsing_and_independence_flags(self):
-        info = parse_skse_version(self.put(self.base / "actual.dll", pe_dll(runtimes=(OLD_RUNTIME,), decoy=version_data(runtimes=(RUNTIME,)))))
+        info = parse_skse_version(self.put((bs := self.base) / "actual.dll", pe_dll(runtimes=(OLD_RUNTIME,), decoy=version_data(runtimes=(RUNTIME,)))))
         ae(("HEADER_BAD", False, False), (info["status"], info["compatible"], info["exact_runtime_match"]))
-        dll = self.put(self.base / "exact.dll", pe_dll())
-        info = parse_skse_version(dll, runtime=RUNTIME)
+        info = parse_skse_version((dll := self.put(bs / "exact.dll", pe_dll())), runtime=RUNTIME)
         old = parse_skse_version(dll, runtime=OLD_RUNTIME)
         ae(("HEADER_OK", True, True, "CompatProbe", "HEADER_BAD", False), (info["status"], info["compatible"], info["exact_runtime_match"], info["name"],
             old["status"], old["compatible"]))
         for fname, al_exp, cases in (("portable.dll", True, ((5, 2, True), (1, 3, True), (1, 2, False), (5, 0, False))), ("signature.dll", False, ((6, 0, True), (2, 1, True), (2, 0, False)))):
             for ind, ext, expected in cases:
                 with self.subTest(fname=fname, ind=ind, ext=ext):
-                    info = parse_skse_version(self.put(self.base / fname, pe_dll(runtimes=(), independence=ind, independence_ex=ext)))
+                    info = parse_skse_version(self.put(bs / fname, pe_dll(runtimes=(), independence=ind, independence_ex=ext)))
                     ae((expected, expected and al_exp, "HEADER_OK" if expected else "HEADER_BAD"), (info["compatible"], info["address_library_independent"],
                         info["status"]))
-        info = parse_skse_version(self.put(self.base / "terminated.dll", pe_dll(runtimes=(OLD_RUNTIME, 0, RUNTIME))))
+        info = parse_skse_version(self.put(bs / "terminated.dll", pe_dll(runtimes=(OLD_RUNTIME, 0, RUNTIME))))
         at(((False, False, "HEADER_BAD")) == ((info["compatible"], info["exact_runtime_match"],
             info["status"])) and (f"0x{packed_runtime(RUNTIME):08X}") not in (info["runtime_versions"]))
-        leg = parse_skse_version(self.put(self.base / "legacy.dll", pe_dll(export="SKSEPlugin_Query")))
-        self.assertTrue(
+        leg = parse_skse_version(self.put(bs / "legacy.dll", pe_dll(export="SKSEPlugin_Query")))
+        at(
             (leg["status"] == "LEGACY_QUERY" and not leg["compatible"])
-            and "UNKNOWN" == parse_skse_version(self.put(self.base / "no-version.dll", pe_dll(export="UnrelatedExport")))["status"]
-            and "4.3.2.1" == vfs_cm.dll_file_version(self.put(self.base / "versioned.dll", pe_dll(file_version=(4, 3, 2, 1))))
+            and "UNKNOWN" == parse_skse_version(self.put(bs / "no-version.dll", pe_dll(export="UnrelatedExport")))["status"]
+            and "4.3.2.1" == vfs_cm.dll_file_version(self.put(bs / "versioned.dll", pe_dll(file_version=(4, 3, 2, 1))))
         )
 class DllEvidenceSmoke(CompatFixture, unittest.TestCase):
     def _append_no_version(self, log, *dlls):
@@ -141,7 +139,9 @@ class DllEvidenceSmoke(CompatFixture, unittest.TestCase):
         report = self.report([self.entry("Crash Logger")], fix=True, snapshot_fn=snap)
         scanned = skse_scan(self.ctx, fix=True, snapshot_fn=snap)
         row = self.rows(report)["Crash Logger"]
-        self.assertTrue((row["verdict"]) in (("FITS", "FITS_UNVERIFIED")) and (("NON_PLUGIN", [], [], [], [])) == ((next(a["status"] for a in row["artifacts"] if a.get("dll") == helper.name), report["would_disable"], scanned["would_disable"], report["disabled"], scanned["disabled"])))
+        at((row["verdict"]) in (("FITS", "FITS_UNVERIFIED")) and (("NON_PLUGIN", [], [], [],
+            [])) == ((next(a["status"] for a in row["artifacts"] if a.get("dll") == helper.name), report["would_disable"], scanned["would_disable"],
+            report["disabled"], scanned["disabled"])))
         snap.assert_not_called()
         self.setUp()
         helper = self.dll("Broken", "helper.dll", export="OtherExport")
@@ -158,44 +158,44 @@ class DllEvidenceSmoke(CompatFixture, unittest.TestCase):
         at(({"Legacy", "Rejected"}) == (set(self.report([self.entry("Legacy"), self.entry("Rejected")])["would_disable"])) and ({"Legacy",
             "Rejected"}) == (set(skse_scan(self.ctx)["would_disable"])))
     def test_log_beats_header_timestamps_and_preupdate_rejection(self):
+        _pf = self.pf
+        _cx = self.ctx
         for name, runtimes, status, verdict, hdr in (("Loaded", (OLD_RUNTIME,), "LOADED", "FITS", "HEADER_BAD"), ("Rejected", (RUNTIME,), "REJECTED", "DOES_NOT_FIT", "HEADER_OK")):
             with self.subTest(name=name):
                 dll = self.dll(name, runtimes=runtimes)
                 self.profile([f"+{name}"])
                 self.log([(dll.name, status)])
-                row = self.rows(self.report([self.entry(name)]))[name]
-                art = self.artifact(row, "skse_dll")
+                art = self.artifact((row := self.rows(self.report([self.entry(name)]))[name]), "skse_dll")
                 ae((verdict, status, True, hdr), (row["verdict"], art["status"], art["effective"], art["header"]["status"]))
-        af((self.pf("modops-skse-proven.json")).exists())
+        af((_pf("modops-skse-proven.json")).exists())
         dll = self.dll("Timed")
         self.profile(["+Timed"])
         for status in ("LOADED", "REJECTED"):
             for delta in (-100, 0, 100):
                 with self.subTest(status=status, delta=delta):
                     self.log([(dll.name, status)], timestamp=DLL_TIME + delta)
-                    rec = vfs_cm.inspect_dlls(self.ctx)["dlls"][0]
+                    rec = vfs_cm.inspect_dlls(_cx)["dlls"][0]
                     ae((status if delta > 0 else "HEADER_OK", "HEADER_OK"), (rec["status"], rec["header"]["status"]))
         dll2 = self.dll("Updated")
-        receipt = self.mp('Updated/.modops-install.json')
-        self.put(receipt, b"{}", timestamp=DLL_TIME - 1000)
+        self.put((receipt := self.mp('Updated/.modops-install.json')), b"{}", timestamp=DLL_TIME - 1000)
         self.profile(["+Updated"])
         self.log([(dll2.name, "LOADED")], timestamp=DLL_TIME - 100)
-        ae("HEADER_OK", vfs_cm.inspect_dlls(self.ctx)["dlls"][0]["status"])
+        ae("HEADER_OK", vfs_cm.inspect_dlls(_cx)["dlls"][0]["status"])
         self.put(receipt, b'{"version":"1.1"}', timestamp=DLL_TIME + 1000)
         for ts, exp in ((DLL_TIME + 100, "HEADER_OK"), (DLL_TIME + 1000, "HEADER_OK"), (DLL_TIME + 1001, "LOADED")):
             self.log([(dll2.name, "LOADED")], timestamp=ts)
-            ae(exp, vfs_cm.inspect_dlls(self.ctx)["dlls"][0]["status"])
+            ae(exp, vfs_cm.inspect_dlls(_cx)["dlls"][0]["status"])
         self.log([(dll2.name, "REJECTED")], timestamp=DLL_TIME + 100)
-        before = rbytes(self.pf("modlist.txt"))
+        before = rbytes(_pf("modlist.txt"))
         snap = mock.Mock()
         rep = self.report([self.entry("Updated")], fix=True, snapshot_fn=snap)
-        scan = skse_scan(self.ctx, fix=True, snapshot_fn=snap)
+        scan = skse_scan(_cx, fix=True, snapshot_fn=snap)
         ae(("FITS_UNVERIFIED", "HEADER_OK", [], [], before), (self.rows(rep)["Updated"]["verdict"], scan["dlls"][0]["status"], rep["disabled"],
-            scan["disabled"], rbytes(self.pf("modlist.txt"))))
+            scan["disabled"], rbytes(_pf("modlist.txt"))))
         snap.assert_not_called()
-        af((self.pf("modops-quarantine.json")).exists())
+        af((_pf("modops-quarantine.json")).exists())
         self.log([(dll2.name, "REJECTED")], timestamp=DLL_TIME + 2000)
-        ae(["Updated"], skse_scan(self.ctx)["would_disable"])
+        ae(["Updated"], skse_scan(_cx)["would_disable"])
     def test_overwrite_game_dll_creation_and_runtime_variations(self):
         self.profile([])
         for root, filename in ((self.mo2 / "overwrite", "overwrite.dll"), (self.game / "Data", "game.dll")):
@@ -240,7 +240,9 @@ class DllEvidenceSmoke(CompatFixture, unittest.TestCase):
         self.log([("Shared.dll", "LOADED")])
         rep = vfs_cm.inspect_dlls(self.ctx)
         recs = {r["mod"]: r for r in rep["dlls"]}
-        self.assertTrue(((True, "LOADED", False)) == ((recs["First Winner"]["effective"], recs["First Winner"]["status"], recs["Second Loser"]["effective"])) and (recs["Second Loser"]["status"] not in ("LOADED", "REJECTED") and rep["duplicates"] and "First Winner" in json.dumps(rep["duplicates"]) and "Second Loser" in json.dumps(rep["duplicates"])))
+        at(((True, "LOADED", False)) == ((recs["First Winner"]["effective"], recs["First Winner"]["status"],
+            recs["Second Loser"]["effective"])) and (recs["Second Loser"]["status"] not in ("LOADED",
+            "REJECTED") and rep["duplicates"] and "First Winner" in json.dumps(rep["duplicates"]) and "Second Loser" in json.dumps(rep["duplicates"])))
         self.log([(str(loser), "REJECTED")])
         recs2 = {r["mod"]: r for r in vfs_cm.inspect_dlls(self.ctx)["dlls"]}
         ae(("HEADER_BAD", False), (recs2["First Winner"]["status"], recs2["Second Loser"]["effective"]))
@@ -248,15 +250,13 @@ class DllEvidenceSmoke(CompatFixture, unittest.TestCase):
         ae(["First Winner"], self.report([self.entry("First Winner"), self.entry("Second Loser")], fix=True, snapshot_fn=snap)["disabled"])
         snap.assert_called_once_with()
         self.setUp()
-        name = "ImmersiveEquipmentDisplays.dll"
-        winner = self.dll("IED Update", name, file_version=(1, 7, 4, 1))
+        winner = self.dll("IED Update", (name := "ImmersiveEquipmentDisplays.dll"), file_version=(1, 7, 4, 1))
         self.dll("IED Base", name, runtimes=(OLD_RUNTIME,), file_version=(1, 7, 4, 0))
         self.profile(["+IED Update", "+IED Base"])
         self.log([(str(winner), "LOADED")])
-        rows = [self.entry("IED Update", dependencies=["IED Base"]), self.entry("IED Base")]
-        rep = self.report(rows)
+        rep = self.report((rows := [self.entry("IED Update", dependencies=["IED Base"]), self.entry("IED Base")]))
         ov0 = rep["intentional_dll_overrides"][0]
-        self.assertTrue(
+        at(
             ([], 1, "IED Update", ["IED Update", "IED Base"], "1.7.4.1")
             == (rep["duplicates"], len(rep["intentional_dll_overrides"]), ov0["winner"], ov0["providers"], ov0["winner_file_version"])
             and f"[compat] intentional_dll_overrides: {name}" in vfs_cm.compat_summary(rep)
@@ -275,14 +275,11 @@ class DllEvidenceSmoke(CompatFixture, unittest.TestCase):
         ae((1, []), (len(self.report(rows)["duplicates"]), self.report(rows)["intentional_dll_overrides"]))
         unp = self.dll("Unproven", runtimes=(OLD_RUNTIME,))
         self.profile(["+Unproven"])
-        cache = self.pf("modops-skse-proven.json")
-        modops.write_json(cache, {unp.name: modops.sha256(unp)})
-        before = rbytes(cache)
-        at((("HEADER_BAD", before)) == ((vfs_cm.inspect_dlls(self.ctx)["dlls"][0]["status"],
+        modops.write_json((cache := self.pf("modops-skse-proven.json")), {unp.name: modops.sha256(unp)})
+        at((("HEADER_BAD", rbytes(cache))) == ((vfs_cm.inspect_dlls(self.ctx)["dlls"][0]["status"],
             rbytes(cache))) and ("DOES_NOT_FIT") == (self.rows(self.report([self.entry("Unproven")]))["Unproven"]["verdict"]))
         self.setUp()
-        rel = Path("SKSE") / 'Plugins/shared.dll'
-        game = self.put(self.game / "Data" / rel, pe_dll())
+        game = self.put(self.game / "Data" / (rel := Path("SKSE") / 'Plugins/shared.dll'), pe_dll())
         mod = self.dll("Provider", "shared.dll")
         ow = self.put(self.mo2 / "overwrite" / rel, pe_dll())
         self.profile(["+Provider"])
@@ -310,8 +307,7 @@ class PluginCompatibilitySmoke(CompatFixture, unittest.TestCase):
         ae(("PLUGIN_OK", [], True), (self.artifact(self.rows(repaired)["Bad Light Tax"], "plugin")["status"], repaired["launch_blockers"],
             modops.require_compatible_plugins(repaired)))
         self.setUp()
-        creation = "ccTest-Creation.esl"
-        masters = (*modops.BASE_MASTERS, creation)
+        masters = (*modops.BASE_MASTERS, (creation := "ccTest-Creation.esl"))
         for name in masters: self.put(self.game / "Data" / name, tes4())
         modops.write_text(self.game / "Skyrim.ccc", creation + "\nAbsentCreation.esl\n")
         self.plugin("Child", "Child.esp", masters=masters)
@@ -333,15 +329,13 @@ class PluginCompatibilitySmoke(CompatFixture, unittest.TestCase):
         self.plugin("Missing", "LostChild.esp", masters=("Lost.esm",))
         self.profile(["+Missing"], active=("LostChild.esp",))
         before = self.tree()
-        mrow = self.rows(self.report([self.entry("Missing")]))["Missing"]
-        mart = self.artifact(mrow, "plugin")
+        mart = self.artifact((mrow := self.rows(self.report([self.entry("Missing")]))["Missing"]), "plugin")
         ae(("DOES_NOT_FIT", ["Lost.esm"], True, True, before), (mrow["verdict"], mart["missing_masters"], mart["active"], mart["effective"], self.tree()))
         self.setUp()
         self.plugin("Master", "Master.esm")
         self.plugin("Child", "Child.esp", masters=("Master.esm",))
         self.profile(["+Child", "+Master"], active=("Master.esm", "Child.esp"), order=("Child.esp", "Master.esm"))
-        entries = [self.entry("Master"), self.entry("Child")]
-        row = self.rows(self.report(entries))["Child"]
+        row = self.rows(self.report((entries := [self.entry("Master"), self.entry("Child")])))["Child"]
         ae(("DOES_NOT_FIT", [], ["Master.esm"]), (row["verdict"], self.artifact(row, "plugin")["missing_masters"], self.artifact(row,
             "plugin")["late_masters"]))
         modops.write_text(self.pf("loadorder.txt"), "Master.esm\nChild.esp\n")
@@ -391,18 +385,21 @@ class PluginCompatibilitySmoke(CompatFixture, unittest.TestCase):
         ae("FITS", self.rows(self.report([self.entry("Full")]))["Full"]["verdict"])
 class CompatReportSmoke(CompatFixture, unittest.TestCase):
     def test_report_catalogue_drift_address_lib_and_cli(self):
+        _mp = self.mp
+        _pf = self.pf
         entries = [self.entry("Wrong Runtime", supported_runtimes=["1.6.1170"]), self.entry("Absent"), self.entry("Profile Disabled"), self.entry("Textures", kind="nexus", priority=17, version="2.0")]
         for name in ("Wrong Runtime", "Profile Disabled", "Textures", "Extra Provider"):
-            self.put(self.mp(name) / 'textures/asset.dds', b"DDS fixture")
+            self.put(_mp(name) / 'textures/asset.dds', b"DDS fixture")
         self.catalog(entries)
         self.profile(["+Wrong Runtime", "-Profile Disabled", "+Textures", "+Extra Provider"])
-        report = self.report()
-        rows = self.rows(report)
-        self.assertTrue(({e["name"] for e in entries} | {"Extra Provider"}) == (set(rows)) and ((False, True, "nexus", 2, "2.0", "modops.compat.v1")) == ((rows["Profile Disabled"]["enabled"], rows["Extra Provider"]["enabled"], rows["Textures"]["source_kind"], rows["Textures"]["priority"], rows["Textures"]["catalogue_version"], report["schema"])))
+        rows = self.rows((report := self.report()))
+        at(({e["name"] for e in entries} | {"Extra Provider"}) == (set(rows)) and ((False, True, "nexus", 2, "2.0",
+            "modops.compat.v1")) == ((rows["Profile Disabled"]["enabled"], rows["Extra Provider"]["enabled"], rows["Textures"]["source_kind"],
+            rows["Textures"]["priority"], rows["Textures"]["catalogue_version"], report["schema"])))
         self.setUp()
         for meta_v, rec_v, drift in (("2.0", "2.0", False), ("1.0", "2.0", False), ("2.0", "1.0", True)):  # U1b D8: meta.ini labels are noise; the receipt is what was installed
             with self.subTest(meta=meta_v, receipt=rec_v):
-                root = self.mp('Versioned')
+                root = _mp('Versioned')
                 self.put(root / 'textures/asset.dds', b"DDS fixture")
                 modops.write_text(root / "meta.ini", f"[General]\nversion={meta_v}\n")
                 modops.write_json(root / ".modops-install.json", {"version": rec_v})
@@ -411,25 +408,24 @@ class CompatReportSmoke(CompatFixture, unittest.TestCase):
                 ev = json.dumps(row["installed_versions"])
                 at(bool(row["version_drift"]) == drift and meta_v in ev and rec_v in ev and row["verdict"] != "DOES_NOT_FIT")
         dll = self.dll("Versioned DLL", file_version=(4, 3, 2, 1))
-        root = self.mp('Versioned DLL')
+        root = _mp('Versioned DLL')
         modops.write_text(root / "meta.ini", "[General]\nversion=4.3.2.1\n")
         modops.write_json(root / ".modops-install.json", {"version": "4.3.2.1"})
         self.profile(["+Versioned DLL"])
         self.log([(dll.name, "LOADED")], timestamp=(root / ".modops-install.json").stat().st_mtime + 1)
-        matching = self.entry("Versioned DLL", version="4.3.2.1", file_version="4.3.2.1")
-        row = self.rows(self.report([matching]))["Versioned DLL"]
+        row = self.rows(self.report([(matching := self.entry("Versioned DLL", version="4.3.2.1", file_version="4.3.2.1"))]))["Versioned DLL"]
         at((self.artifact(row, "skse_dll")["file_version"], row["catalogue_file_version"]) == ("4.3.2.1", "4.3.2.1") and not row["version_drift"])
         stale = self.rows(self.report([dict(matching, file_version="4.3.2.0")]))["Versioned DLL"]
         at(not stale["version_drift"] and stale["verdict"] == "FITS")  # U1b D8: a DLL VS_FIXEDFILEINFO or file_version label alone is no drift
         diff = self.rows(self.report([dict(matching, version="2.0")]))["Versioned DLL"]
         at(diff["version_drift"] and diff["verdict"] == "FITS")
         self.setUp()
-        lib = self.put(self.mp('Address Library/SKSE/Plugins/versionlib-1-7-104-0.bin'), b"synthetic")
+        lib = self.put(_mp('Address Library/SKSE/Plugins/versionlib-1-7-104-0.bin'), b"synthetic")
         self.profile(["+Address Library"])
         row = self.rows(self.report([self.entry("Address Library")]))["Address Library"]
         ae((lib.resolve(), "FITS"), (Path(self.artifact(row, "address_library")["path"]).resolve(), row["verdict"]))
         lib.unlink()
-        self.put(self.mp('Address Library/SKSE/Plugins/versionlib-1-6-1170-0.bin'), b"old")
+        self.put(_mp('Address Library/SKSE/Plugins/versionlib-1-6-1170-0.bin'), b"old")
         snap = mock.Mock()
         rep = self.report([self.entry("Address Library")], fix=True, snapshot_fn=snap)
         arow = self.rows(rep)["Address Library"]
@@ -441,8 +437,8 @@ class CompatReportSmoke(CompatFixture, unittest.TestCase):
         before = self.tree()
         with po(modops, "snapshot") as s: rep = vfs_cm.compat(self.ctx)
         s.assert_not_called()
-        jp = self.pf("modops-compat.json")
-        mp = self.pf("modops-compat.md")
+        jp = _pf("modops-compat.json")
+        mp = _pf("modops-compat.md")
         ae(rep, rjson(jp))
         md = rtxt(mp)
         at("Unverified" in md and "FITS_UNVERIFIED" in md and "1.7.104" in md and "FITS_UNVERIFIED" in vfs_cm.compat_summary(rep))
@@ -452,15 +448,16 @@ class CompatReportSmoke(CompatFixture, unittest.TestCase):
         self.dll("CLI Probe", runtimes=(OLD_RUNTIME,))
         self.catalog([self.entry("CLI Probe")])
         self.profile(["+CLI Probe"])
-        ml = rbytes(self.pf("modlist.txt"))
+        ml = rbytes(_pf("modlist.txt"))
         args = ["compat", "--profile", self.ctx.profile, "--catalog", str(self.ctx.catalogue), "--mo2", str(self.mo2), "--game-root", str(self.game), "--ini-dir", str(self.ini), "--backup-dir", str(self.ctx.backup), "--tools-dir", str(self.ctx.tools), "--downloads", str(self.ctx.downloads)]
         with contextlib.redirect_stdout(io.StringIO()), po(modops, "snapshot") as s2,  pm("subprocess.Popen",
             se=AssertionError("process")), pm("subprocess.run", se=AssertionError("process")):
             ae(0, modops.main(args))
         s2.assert_not_called()
-        at(ml == rbytes(self.pf("modlist.txt")) and jp.is_file() and mp.is_file())
+        at(ml == rbytes(_pf("modlist.txt")) and jp.is_file() and mp.is_file())
 class CompatFixSmoke(CompatFixture, unittest.TestCase):
     def test_fix_and_skse_scan_isolation(self):
+        _pf = self.pf
         rejected = self.dll("Rejected", "reject.dll")
         loaded = self.dll("Loaded", "loaded.dll", runtimes=(OLD_RUNTIME,))
         for mod, fn, kw in (("Header Bad", "header.dll", {"runtimes": (OLD_RUNTIME,)}), ("Duplicate Winner", "shared.dll", {}), ("Duplicate Loser", "shared.dll", {})):
@@ -473,9 +470,11 @@ class CompatFixSmoke(CompatFixture, unittest.TestCase):
         self.catalog([self.entry(n) for n in names])
         self.profile(["+" + n for n in names], active=("Rejected.esp", "Missing.esp", "Late.esp", "Base.esm"))
         self.log([(rejected.name, "REJECTED"), (loaded.name, "LOADED")])
-        before, payloads, snap_path = (self.ctx.profile_dir / "modlist.txt").read_bytes(), {p: p.read_bytes() for p in (self.mo2 / "mods").rglob("*") if p.is_file()}, self.base / "compat-snapshot"
+        before = (self.ctx.profile_dir / "modlist.txt").read_bytes()
+        payloads = {p: p.read_bytes() for p in (self.mo2 / "mods").rglob("*") if p.is_file()}
+        snap_path = self.base / "compat-snapshot"
         def save_snap():
-            ae(before, rbytes(self.pf("modlist.txt")))
+            ae(before, rbytes(_pf("modlist.txt")))
             snap_path.mkdir()
             (snap_path / "modlist.txt").write_bytes(before)
             return snap_path
@@ -484,12 +483,14 @@ class CompatFixSmoke(CompatFixture, unittest.TestCase):
         snap.assert_called_once_with()
         ae(({"Rejected", "Missing Master", "Header Bad"}, str(snap_path), before), (set(rep["disabled"]), rep["snapshot"],
             rbytes(snap_path / "modlist.txt")))
-        lines = rtxt(self.pf("modlist.txt")).splitlines()
-        for n in names: self.assertIn(("-" if n in rep["disabled"] else "+") + n, lines)
-        plugins = rtxt(self.pf("plugins.txt")).splitlines()
-        self.assertTrue(("Rejected.esp" in plugins and "Missing.esp" in plugins and "*Late.esp" in plugins and "*Rejected.esp" not in plugins and "*Missing.esp" not in plugins) and ({"Rejected", "Missing Master", "Header Bad"}) == (set(modops.load_json(self.ctx.profile_dir / "modops-quarantine.json"))) and (payloads) == ({p: p.read_bytes() for p in payloads}) and not ((self.ctx.profile_dir / "modops-skse-proven.json").exists()))
-        again_snap = mock.Mock()
-        ae([], self.report(fix=True, snapshot_fn=again_snap)["disabled"])
+        lines = rtxt(_pf("modlist.txt")).splitlines()
+        for n in names: ain(("-" if n in rep["disabled"] else "+") + n, lines)
+        plugins = rtxt(_pf("plugins.txt")).splitlines()
+        at(("Rejected.esp" in plugins and "Missing.esp" in plugins and "*Late.esp" in plugins and "*Rejected.esp" not in plugins
+            and "*Missing.esp" not in plugins) and ({"Rejected", "Missing Master",
+            "Header Bad"}) == (set(modops.load_json(self.ctx.profile_dir / "modops-quarantine.json"))) and (payloads) == ({p: p.read_bytes()
+            for p in payloads}) and not ((self.ctx.profile_dir / "modops-skse-proven.json").exists()))
+        ae([], self.report(fix=True, snapshot_fn=(again_snap := mock.Mock()))["disabled"])
         again_snap.assert_not_called()
         self.setUp()
         rejected = self.dll("Rejected", "rejected.dll")
@@ -502,16 +503,15 @@ class CompatFixSmoke(CompatFixture, unittest.TestCase):
         rep = skse_scan(self.ctx, fix=True, snapshot_fn=snap)
         at(((["Rejected"], ["Rejected"])) == ((rep["disabled"], rep["would_disable"])) and (rep["duplicates"]))
         snap.assert_called_once_with()
-        lines = rtxt(self.pf("modlist.txt")).splitlines()
+        lines = rtxt(_pf("modlist.txt")).splitlines()
         at("-Rejected" in lines and all("+" + n in lines for n in ("Header Bad", "Winner",
-            "Loser")) and not (self.pf("modops-skse-proven.json")).exists())
+            "Loser")) and not (_pf("modops-skse-proven.json")).exists())
 class UnreadableProviderSmoke(CompatFixture, unittest.TestCase):
     def test_unreadable_providers_never_isolate(self):
         good = self.dll("Readable", "good.dll")
         denied = self.dll("Denied", "denied.dll")
         plugin = self.plugin("Denied", "Denied.esp")
-        root = self.mp('Denied')
-        receipt = root / ".modops-install.json"
+        receipt = (root := self.mp('Denied')) / ".modops-install.json"
         meta = root / "meta.ini"
         modops.write_json(receipt, {"version": "1.0"})
         modops.write_text(meta, "[General]\nversion=1.0\n")
@@ -533,7 +533,7 @@ class UnreadableProviderSmoke(CompatFixture, unittest.TestCase):
                     scan["disabled"])) and (any(e["path"] == str(blocked) and e["status"] == "UNREADABLE" for e in rep["unreadable"])))
                 if kind == "scandir":
                     art = next(a for a in rows["Denied"]["artifacts"] if a["status"] == "UNREADABLE")
-                    self.assertTrue(
+                    at(
                         ("PermissionError" in art["error"] and rep["counts"]["UNVERIFIED_UNREADABLE"] == 1
                          and "UNVERIFIED_UNREADABLE=1" in vfs_cm.compat_summary(rep))
                         and ("UNVERIFIED_UNREADABLE", "UNVERIFIED_UNREADABLE")
@@ -549,7 +549,8 @@ class UnreadableProviderSmoke(CompatFixture, unittest.TestCase):
         self.plugin("Denied", "Hidden.esm")
         self.profile(["+Child", "+Denied", "+Lower"], active=("Hidden.esm", "Child.esp"))
         self.log([("shared.dll", "REJECTED")])
-        blocked, snap = self.mp('Denied'), mock.Mock()
+        blocked = self.mp('Denied')
+        snap = mock.Mock()
         scan_fn = lambda p: (_ for _ in ()).throw(PermissionError(13, "denied", str(p))) if Path(p) == blocked else orig_scan(p)
         with pm("os.scandir", se=scan_fn):
             rep = self.report([self.entry("Child"), self.entry("Denied"), self.entry("Lower")], fix=True, snapshot_fn=snap)
@@ -565,12 +566,17 @@ class UnreadableProviderSmoke(CompatFixture, unittest.TestCase):
         self.log([(rejected.name, "REJECTED")])
         with pm("os.scandir", se=scan_fn):
             rep2 = self.report([self.entry("Rejected"), self.entry("Denied")], fix=True, snapshot_fn=lambda: self.base / "snapshot")
-        self.assertTrue(((["Rejected"], {"Rejected"})) == ((rep2["disabled"], set(modops.load_json(self.ctx.profile_dir / "modops-quarantine.json")))) and ("+Denied" in (self.ctx.profile_dir / "modlist.txt").read_text("utf-8") and "*Hidden.esp" in (self.ctx.profile_dir / "plugins.txt").read_text("utf-8")))
+        at(((["Rejected"], {"Rejected"})) == ((rep2["disabled"],
+            set(modops.load_json(self.ctx.profile_dir / "modops-quarantine.json"))))
+            and ("+Denied" in (self.ctx.profile_dir / "modlist.txt").read_text("utf-8")
+            and "*Hidden.esp" in (self.ctx.profile_dir / "plugins.txt").read_text("utf-8")))
         self.setUp()
-        dll, plugin = self.dll("Denied", "denied.dll"), self.plugin("Denied", "Denied.esp", masters=("Missing.esm",))
+        dll = self.dll("Denied", "denied.dll")
+        plugin = self.plugin("Denied", "Denied.esp", masters=("Missing.esm",))
         self.profile(["+Denied"], active=("Denied.esp",))
         self.log([(dll.name, "REJECTED")])
-        orig_open, snap2 = Path.open, mock.Mock()
+        orig_open = Path.open
+        snap2 = mock.Mock()
         with pn(Path, "open", lambda p, *a, **k: (_ for _ in ()).throw(PermissionError(13, "denied", str(p))) if p == plugin else orig_open(p, *a, **k)):
             rep3 = self.report([self.entry("Denied")], fix=True, snapshot_fn=snap2)
         ae(("UNVERIFIED_UNREADABLE", "UNREADABLE", []), (self.rows(rep3)["Denied"]["verdict"], self.artifact(self.rows(rep3)["Denied"], "plugin")["status"],
@@ -580,8 +586,7 @@ class GoCompatReportSmoke(FakeMO2, unittest.TestCase):
     def test_compat_or_summary_failure_blocks_game_and_restores_snapshot(self):
         import modops_stability
         self.official_font_assets()
-        archive = self.base / "fixture.zip"
-        with zipfile.ZipFile(archive, "w") as s: s.writestr("Data/retained.txt", b"installed payload")
+        with zipfile.ZipFile((archive := self.base / "fixture.zip"), "w") as s: s.writestr("Data/retained.txt", b"installed payload")
         self.catalog([self.entry("Kept", kind="https", archive=archive.name, url="https://example.org/fixture.zip", sha256=modops.sha256(archive))])
         args = ["go", "--profile", "Smoke", "--mo2", str(self.mo2), "--game-root", str(self.game), "--ini-dir", str(self.ini), "--backup-dir", str(self.ctx.backup), "--tools-dir", str(self.ctx.tools), "--catalog", str(self.ctx.catalogue), "--wait-seconds", "0", "--no-world-qa"]
         for which, failure in (("compat", IndexError("malformed plugin")), ("summary", OSError("summary formatting failed"))):
@@ -599,9 +604,15 @@ class GoCompatReportSmoke(FakeMO2, unittest.TestCase):
                     stack.enter_context(po(vfs_cm, "compat", {"launch_blockers": []}))
                     stack.enter_context(po(vfs_cm, "compat_summary", se=failure))
                 stack.enter_context(pm("modops_mcm.apply", {"blockers": []}))
-                stack.enter_context(pm("modops_models.detect", {"schema": "modops.models.v1", "backends": [], "jobs": {"translate": [], "vision": []},
-                    "billing_guard": "FREE_SUBSCRIPTION_OR_CPU_ONLY", "model_count": 0}))
-                for name, res in {"hardware_report": {"free_ram_gb": 32.0}, "disk_preflight": {"warnings": []}, "capacity": {"over_capacity": False}, "tune": {}, "skse_scan": {"disabled": []}, "loot_sort": {"dirty_plugins": []}, "grass_precache": {"status": "PREGENERATED"}, "baseline_status": {"ready": True, "blockers": [], "unverified": []}}.items():
+                stack.enter_context(pm("modops_models.detect", _jl(
+                    '{"schema":"modops.models.v1","backends":[],"jobs":{"translate":[],"vision":[]},"billing_guard":"FREE'
+                    '_SUBSCRIPTION_OR_CPU_ONLY","model_count":0}'
+                )))
+                for name, res in _jl(
+                    '{"hardware_report":{"free_ram_gb":32.0},"disk_preflight":{"warnings":[]},"capacity":{"over_capacity"'
+                    ':false},"tune":{},"skse_scan":{"disabled":[]},"loot_sort":{"dirty_plugins":[]},"grass_precache":{"st'
+                    'atus":"PREGENERATED"},"baseline_status":{"ready":true,"blockers":[],"unverified":[]}}'
+                ).items():
                     stack.enter_context(po(modops_stability, name, res))
                 ae(1, modops.main(args))
                 restore.assert_called()

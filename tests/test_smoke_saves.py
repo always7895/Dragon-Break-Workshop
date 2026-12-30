@@ -8,9 +8,8 @@ from modops_conflicts import ordered_mods
 
 class SavesSmoke(FakeMO2, unittest.TestCase):
     def test_formal_and_local_saves_copied_without_changes(self):
-        formal = self.ini / "Saves"
         local = self.mo2 / "profiles/Smoke/saves"
-        formal.mkdir()
+        (formal := self.ini / "Saves").mkdir()
         md(local)
         put(formal / "a.ess", b"formal")
         put(local / "b.skse", b"local")
@@ -28,14 +27,12 @@ class CrashIsolationSmoke(FakeMO2, unittest.TestCase):
         at(stability._data_loaded(self.ctx, 0) and not stability._data_loaded(self.ctx, log.stat().st_mtime + 60))
         put(log, "dispatch message (5) to plugin listeners\n")
         self.assertFalse(stability._data_loaded(self.ctx, 0))
-        skse = log.parent
-        stale = skse / "stale.log"
+        stale = (skse := log.parent) / "stale.log"
         put(stale, "old")
         for p in skse.glob("*.log"):
             os.utime(p, (999, 999))
         for i in range(13):
-            lg = skse / f"plugin-{i}.log"
-            put(lg, b"first\n" + b"x" * 210 + b"\n\n")
+            put((lg := skse / f"plugin-{i}.log"), b"first\n" + b"x" * 210 + b"\n\n")
             os.utime(lg, (1001 + i, 1001 + i))
         logs = stability._recent_skse_logs(skse, 1000)
         ae((12, "plugin-12.log", 218, "x" * 200, datetime.datetime.fromtimestamp(1013, datetime.timezone.utc).isoformat(), False),
@@ -61,8 +58,7 @@ class CrashIsolationSmoke(FakeMO2, unittest.TestCase):
         self.catalog(entries)
         modops.write_text(self.pf("modlist.txt"), "+Good\n+Bad\n")
         for m in ("Good", "Bad"): md(self.mp(m))
-        receipt = self.mp('Bad/.modops-install.json')
-        put(receipt, b'{"version":"first"}')
+        put((receipt := self.mp('Bad/.modops-install.json')), b'{"version":"first"}')
         ae(('QUARANTINED', {'Bad': modops.sha256(receipt)}),
             (modops_autodebug.quarantine(self.ctx, 'Bad', entries)['status'], modops.load_json(q_file)))
         with pm("builtins.print") as printed:

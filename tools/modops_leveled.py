@@ -22,18 +22,18 @@ def read_lists(path):
                 pending = None
                 for tag, payload in iter_subrecords(body):
                     if tag == b"LVLO":
-                        if lne(payload, 12): raise PluginError("LVLO is not 12 bytes")
+                        ban(lne(payload, 12), 'LVLO is not 12 bytes', PluginError)
                         lvl, p1, ref, cnt, p2, p3 = _up("<HHIHBB", payload)
                         vapp(rec, "entries", pending := [res(ref), lvl, cnt, None, (p1, p2, p3)])
                     elif tag == b"COED":
-                        if pending is None or lne(payload, 12): raise PluginError("stray or malformed COED")
+                        ban(pending is None or lne(payload, 12), 'stray or malformed COED', PluginError)
                         owner, rest = _up("<I8s", payload)
-                        pending[3] = (res(owner), rest)
+                        pending[3] = (res(owner) if owner else (None, 0), rest)
                         pending = None
                         vapp(rec, "problems", "COED is not remapped")
                     else:
                         if tag not in KNOWN: vapp(rec, "problems", f"unsupported subrecord {dec_l(tag)}")
-                        if tag == b"LVLG": rec["lvlg"] = res(_u32(payload))
+                        if tag == b"LVLG": rec["lvlg"] = res(gf) if (gf := _u32(payload)) else (None, 0)
                         if tag != b"LLCT": vapp(rec, "subs", (tag, payload))
                         pending = None
                 lists[res(form_id)] = rec
@@ -48,8 +48,7 @@ def add_entries(entries, extra, key=_entry_key):
         seen[k := key(entry)] += 1
         if vgt(seen, k, have[k]): entries.append(entry)
     return len(entries) - before
-def _brief(row): return {"record": '{} {}:{:06X}'.format(row['type'], sub2(row, 'key', 0), sub2(row, 'key', 1)), "winner": row["winner"], "added": row["added"]}
-def analyse(order, visible, *, exclude=(OUTPUT_NAME,), reader=read_lists):
+def analyse(order, visible, *, exclude=(OUTPUT_NAME,), reader=read_lists, split_over_255=False, remap_coed=False):
     skip = _folded(map(str, exclude))
     versions = {}
     errors = []
@@ -57,8 +56,7 @@ def analyse(order, visible, *, exclude=(OUTPUT_NAME,), reader=read_lists):
     todo = []
     seen = set()
     for pos, name in enumerate(order):
-        key = cf(name)
-        if key in skip or key in seen or key.startswith("modops - ") or (item := visible.get(key)) is None: continue
+        if (key := cf(name)) in skip or key in seen or key.startswith("modops - ") or (item := visible.get(key)) is None: continue
         seen.add(key)
         ap(todo, pos, name, key, item)
     def _read_one(row):
@@ -74,6 +72,7 @@ def analyse(order, visible, *, exclude=(OUTPUT_NAME,), reader=read_lists):
         for rk, rec in vit(data, "lists"): push(versions, rk, (pos, item["name"], rec))
     plan = []
     skipped = []
+    def _probs(rec): return [p for p in rec["problems"] if not (remap_coed and p == "COED is not remapped")]
     for rk, rows in versions.items():
         definer = nx((r for r in rows if cfeq(r[1], rk[0])))
         overriders = [r for r in rows if r is not definer and not sub2(r, 2, "flags") & DELETED]
@@ -92,36 +91,48 @@ def analyse(order, visible, *, exclude=(OUTPUT_NAME,), reader=read_lists):
         row = mk('key type winner overriders added added_by entries record',
             rk, sub2(winner, 2, "type").decode(), winner[1], plk(overriders, 1), sum(added_by.values()), added_by, merged, winner[2],
         )
-        if (bad := sub2(winner, 2, "problems") or nx((sub2(r, 2, "problems") for r in overriders if sub2(r, 2, "problems")))) or lgt(merged, MAX_ENTRIES):
-            skipped.append({**_brief(row), "reason": bad[0] if bad else 'merged list has {} entries (limit {})'.format(len(merged), MAX_ENTRIES)})
+        bad = _probs(winner[2]) or nx((pr for r in overriders if (pr := _probs(r[2]))))
+        if bad or (not split_over_255 and lgt(merged, MAX_ENTRIES)):
+            ap_d(skipped, "record winner added reason", '{} {}:{:06X}'.format(row['type'], rk[0], rk[1]), winner[1], row["added"],
+                 bad[0] if bad else 'merged list has {} entries (limit {})'.format(len(merged), MAX_ENTRIES))
         else: plan.append(row)
     return {"plan": plan, "skipped": skipped, "errors": errors}
 def row_origins(row):
-    return {
-        sub2(row, "key", 0),
-        *(sub2(e, 0, 0) for e in row["entries"] if e[0]),
-        *(sub2(e[3], 0, 0) for e in row["entries"] if e[3] and sub2(e, 3, 0)),
-        *((sub2(row["record"], "lvlg", 0),) if sub2(row, "record", "lvlg") else ()),
-    }
-def row_record(row, fid):
+    lv = sub2(row, "record", "lvlg")
+    return {o for o in (sub2(row, "key", 0), lv and lv[0], *(sub2(e, 0, 0) for e in row["entries"]), *(sub2(e[3], 0, 0) for e in row["entries"] if e[3])) if o}
+def split_over_255(row, alloc_fid):
+    if lle(entries := row["entries"], MAX_ENTRIES): return row, []
+    k = -(-len((ranked := sorted(enumerate(entries), key=lambda p: (sub2(p, 1, 1), sub2(p[1], 0, 0) or "", sub2(p[1], 0, 1), p[0])))) // MAX_ENTRIES)
+    lvlf = bytes([sub2(so, b'LVLF', 0) & 0x0F]) if (so := dict((rec := row["record"])["subs"])).get(b"LVLF") else b"\0"
+    obnd = [(b"OBND", so[b"OBND"])] if b"OBND" in so else []
+    stem = dec_l(so.get(b"EDID", b"ModOpsSplit").rstrip(b"\0"))
+    rt = rec["type"]
+    ch_out = []
+    p_ent = []
+    for ci in range(k):
+        ck = (None, cf_ := alloc_fid())
+        ch_out.append({**row, 'key': ck, 'added': 0, 'added_by': {}, 'entries': (ch := [e for _, e in ranked[ci::k]]),
+                'record': mk('type flags header formid subs entries lvlg problems', rt, 0, rt + _pk('<IIIIHH', 0, 0, cf_, 0, 44, 0), cf_,
+                [(b'EDID', '{}_S{}\x00'.format(stem, ci).encode('latin-1', 'replace')), *obnd, (b'LVLD', b'\x00'), (b'LVLF', lvlf)], ch, None, []),
+                'synthetic': True})
+        p_ent.append([ck, min(e[1] for e in ch), 1, None, (0, 0, 0)])
+    return {**row, "entries": p_ent, "record": {**rec, "subs": [(t, bytes([p[0] & 0x0F]) if t == b"LVLF" and p else p) for t, p in rec["subs"]]}}, ch_out
+def row_record(row, fid, *, own_idx=0):
+    def rf(k): return (own_idx << 24 | k[1] if k[1] else 0) if k[0] is None else fid(k)
     rec = row["record"]
-    subs = [(t, _pk("<I", fid(rec["lvlg"])) if t == b"LVLG" else p) for t, p in rec["subs"]]
-    head = by_vin(subs, 0, _HEAD)
-    tail = excl(subs, head)
+    head = by_vin((subs := [(t, _pk("<I", rf(rec["lvlg"])) if t == b"LVLG" else p) for t, p in rec["subs"]]), 0, _HEAD)
     parts = [pack_subrecord(*s) for s in head] + [pack_subrecord(b"LLCT", bytes([vl(row, "entries")]))]
     for ref, lvl, cnt, coed, pad in row["entries"]:
-        parts.append(pack_subrecord(b"LVLO", _pk("<HHIHBB", lvl, pad[0], fid(ref), cnt, pad[1], pad[2])))
-        if coed: parts.append(pack_subrecord(b"COED", _pk("<I8s", fid(coed[0]), coed[1])))
-    parts.extend(pack_subrecord(*s) for s in tail)
-    return (out_fid := fid(row["key"])), pack_record(rec["header"], b"".join(parts), out_fid)
-def validate_light_header(path, expected_records, order, label):
+        parts.append(pack_subrecord(b"LVLO", _pk("<HHIHBB", lvl, pad[0], rf(ref), cnt, pad[1], pad[2])))
+        if coed: parts.append(pack_subrecord(b"COED", _pk("<I8s", rf(coed[0]), coed[1])))
+    parts.extend(pack_subrecord(*s) for s in excl(subs, head))
+    return (of := rf(row["key"])), pack_record(rec["header"], b"".join(parts), of)
+def validate_light_header(path, expected_records, order, label, *, allow_new_records=False, max_new_records=1800):
     from modops_stability import eligibility, scan_formids
     with _plugin(path := Path(path)) as (_f, _sz, tes4): pass
-    present = _folded(map(str, order))
-    if bad := cf_excl(tes4["masters"], present):
-        raise ValueError(f"{label} masters not in the load order: " + jc(bad))
+    ban(bad := cf_excl(tes4["masters"], (present := _folded(map(str, order)))), f"{label} masters not in the load order: " + jc(bad))
     chk(tes4["flags"] & 0x200, f"{label} plugin is not ESL-flagged")
-    info = scan_formids(path)
-    ok, reason = eligibility({**info, "flags": 0})
-    ban(not ok or info["new_records"], f"{label} plugin is not light-eligible: " + reason)
+    ok, reason = eligibility({**(info := scan_formids(path)), "flags": 0})
+    ban(not ok or (vgt(info, 'new_records', max_new_records) if allow_new_records else bool(info['new_records'])),
+            f'{label} plugin is not light-eligible: ' + reason)
     return tes4, present

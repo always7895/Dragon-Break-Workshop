@@ -28,8 +28,7 @@ class UiCaptureSizeTests(unittest.TestCase):
                 po(wq, "_thread_dpi_aware"), po(wq, "_skyrim_hwnd", 1), \
                 po(wq, "_print_window", (W4K, H4K, rgb)), \
                 po(wq, "encode_png", se=lambda w, h, b: encoded.append((w, h)) or real(w, h, b)):
-            out_png = Path(tmp) / f"{label}.png"
-            out = wq.capture_window(4242, out_png, max_width=wq.VISION_MAX_W, max_bytes=max_b)
+            out = wq.capture_window(4242, (out_png := Path(tmp) / f"{label}.png"), max_width=wq.VISION_MAX_W, max_bytes=max_b)
             size = out_png.stat().st_size if out_png.exists() else None
         return out, encoded, size
 
@@ -43,8 +42,7 @@ class UiCaptureSizeTests(unittest.TestCase):
             and ('capture=lambda lbl: ui_cap(lbl, max_w=640, max_b=1_000_000)' in src)
             and ('ui_cap(f"save-check-loading-{load_sample_n:02d}", max_w=640, max_b=1_000_000)' in src)
         )
-        ui_src = inspect.getsource(uiqa.run_ui_checks)
-        at('capture("ui-" + label)' in ui_src and 'capture("hud-wait")' in inspect.getsource(uiqa))
+        at('capture("ui-" + label)' in inspect.getsource(uiqa.run_ui_checks) and 'capture("hud-wait")' in inspect.getsource(uiqa))
 
     def test_4k_frame_becomes_1280x720_in_one_pass(self):
         for label in ("ui-inventory", "combat-mounted"):

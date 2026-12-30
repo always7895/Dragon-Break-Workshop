@@ -6,12 +6,13 @@ from fixture_ess import make_sse_save
 import modops_compact
 from modops_size import (assign_batch_tiers, assign_tier, commit_go_size, counts, describe_go_resize,
                          future_size_entries, profile_size, selected_size, size_policy, sizes_json, tier_budget_table, validate_tier)
+_jl = json.loads
 
 class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
     def catalogue(self, rows, **scale):
         value = {"schema": "modops.modlist-catalog.v1", "entries": rows,
                  "scale": {"size": 1000, "size_unit": 500, "size_base": 1000, "size_max": 5000,
-                           "plugin_budget": {"soft_full": 200, "hard_full": 254, "reserve_full": 10, "light": 3800}, **scale}}
+                           "plugin_budget": _jl('{"soft_full":200,"hard_full":254,"reserve_full":10,"light":3800}'), **scale}}
         self.catalog(rows)
         modops.write_catalogue(self.ctx.catalogue, value)
         return value
@@ -33,7 +34,7 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
         ae((before, "1000", 3800), (modops.load_json(self.ctx.catalogue)["entries"], next(iter(counts(val))), modops.plugin_budget_policy(val)["light"]))
 
     def test_size_policy_cli_and_tier_status(self):
-        for scale in ({"size": 999}, {"size": 1250}, {"size_max": 500}, {"size_unit": 1000}, {"size": True}, {"size_max": 9501}):
+        for scale in _jl('[{"size":999},{"size":1250},{"size_max":500},{"size_unit":1000},{"size":true},{"size_max":9501}]'):
             with self.subTest(scale=scale), self.assertRaises(modops.ModopsError): size_policy({"scale": dict({"size": 1000}, **scale)})
         policy = size_policy({"scale": {"size": 1000}})
         for value in (999, 1250, 10500, True):
@@ -44,12 +45,12 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
         before = rbytes(self.ctx.catalogue)
         proc = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve().parents[1] / 'tools/modops.py'), "plan", "--sizes-json", "--catalog",
             str(self.ctx.catalogue)], capture_output=True, text=True, timeout=CHILD_LIMIT)
-        ae((0, {"size": 1000, "unit": 500, "max": 5000, "tiers": {"1000": 1, "2000": 1}, "verified_max": 1500, "unverified": [2000]}, before, 1500),
+        ae((0, _jl('{"size":1000,"unit":500,"max":5000,"tiers":{"1000":1,"2000":1},"verified_max":1500,"unverified":[2000]}'), before, 1500),
                          (proc.returncode, json.loads(proc.stdout), rbytes(self.ctx.catalogue), sizes_json(modops.load_json(self.ctx.catalogue),
                              1500)["size"]), proc.stderr)
         v2 = self.catalogue([self.entry("A"), self.entry("B", tier=1500)], tier_status={"1500": "UNVERIFIED"})
         at(({"1500": "UNVERIFIED"}) == (sizes_json(v2)["status"]) and ("status") not in (sizes_json(self.catalogue([self.entry("A")]))))
-        for bad in ({"1500": "PASS"}, {"1250": "UNVERIFIED"}, {"x": "VERIFIED"}, []):
+        for bad in _jl('[{"1500":"PASS"},{"1250":"UNVERIFIED"},{"x":"VERIFIED"},[]]'):
             with self.subTest(bad=bad), self.assertRaises(modops.ModopsError): sizes_json(self.catalogue([self.entry("A")], tier_status=bad))
         v3 = self.catalogue([self.entry("Current"), self.entry("DisabledFuture", tier=1500, enabled=False)])
         ae(({"1000": 1}, {"1000": 1}), (counts(v3), sizes_json(v3)["tiers"]))
@@ -71,8 +72,9 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
             assigned = assign_batch_tiers(base, batch, policy)
             m = {r["name"]: assigned[i] for i, r in enumerate(batch["entries"])}
             ae((1500, 2000), (m["Target"], m["Child"]))
-        out_buf = io.StringIO()
-        with contextlib.redirect_stdout(out_buf): tiers = assign_batch_tiers([], {"entries": [{"name": "Dependent", "requires": ["Foundation"], "tier": 1500}, {"name": "Foundation", "tier": 2000}]}, policy)
+        with contextlib.redirect_stdout((out_buf := io.StringIO())): tiers = assign_batch_tiers([], {"entries": [_jl(
+            '{"name":"Dependent","requires":["Foundation"],"tier":1500}'
+        ), {"name": "Foundation", "tier": 2000}]}, policy)
         at(tiers[0] == 2000 and "raised tier" in out_buf.getvalue())
         with self.assertRaisesRegex(modops.ModopsError, "baseline"): assign_batch_tiers([], {"entries": [{"name": "Foundation", "tier": 1500}]}, policy, baseline=[{"name": "Foundation"}])
         with self.assertRaisesRegex(modops.ModopsError, "size-1000 dependency"): assign_batch_tiers([self.entry("Base", requires=["Foundation"])], {"entries": [{"name": "Foundation", "tier": 1500}]}, policy)
@@ -83,8 +85,7 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
 
     def test_budgets_and_compact_projection(self):
         large = self.entry("Large", tier=1500, plugins=[f"Full{i}.esp" for i in range(240)], light=False, priority=1)
-        data = self.catalogue([self.entry("Small", plugins=[], priority=0), large])
-        t1 = tier_budget_table(data, ctx=None, max_size=1000)
+        t1 = tier_budget_table((data := self.catalogue([self.entry("Small", plugins=[], priority=0), large])), ctx=None, max_size=1000)
         t2 = tier_budget_table(data, ctx=None, max_size=2000)
         ae(([1000], False, [1000, 1500, 2000], t2[1]["full"]), ([r["size"] for r in t1], t1[0]["over"], [r["size"] for r in t2], t2[2]["full"]))
         self.ctx.command, self.ctx.size = "go", 1000
@@ -101,8 +102,7 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
         for name in ("Current", "Future", "Disabled", "BadRuntime"): modops.write_json(self.mp(name) / ".modops-install.json", {})
         self.ctx.command, self.ctx.size = "go", 1000
         ae(["Future"], [e["name"] for e in future_size_entries(self.ctx, val)])
-        selected = modops.read_catalogue(self.ctx)
-        modops.write_profile(self.ctx, selected)
+        modops.write_profile(self.ctx, (selected := modops.read_catalogue(self.ctx)))
         lines = rtxt(self.pf("modlist.txt")).splitlines()
         seps = [i for i, l in enumerate(lines) if "_separator" in l]
         at("+Current" in lines and "-Future" in lines and seps and lines.index("+Current") < lines.index("-Future") < seps[0])
@@ -131,8 +131,7 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
         for folder in (self.pf("saves"),):  # tune keeps LocalSaves on
             with self.subTest(folder=str(folder)):
                 md(folder)
-                f = folder / "Newest.ess"
-                put(f, make_sse_save(full=["Some.esp"], light=["Future.esp"]))
+                put((f := folder / "Newest.ess"), make_sse_save(full=["Some.esp"], light=["Future.esp"]))
                 vars(self.ctx).pop("_playthrough", None)  # one answer per run
                 try:
                     with self.assertRaisesRegex(modops.ModopsError, "size 1000 would disable save plugins: future.esp"): describe_go_resize(self.ctx, cat, selected)

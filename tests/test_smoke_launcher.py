@@ -6,11 +6,8 @@ LAUNCHER = REPO / "tools" / "launcher"
 BUILD = LAUNCHER / "build.ps1"
 
 class LauncherSmoke(unittest.TestCase):
-    _temp = None
-    _app = None
-    _built = None
-    _bin_before = False
-    _exe_before = False
+    _temp = _app = _built = None
+    _bin_before = _exe_before = False
 
     @classmethod
     def setUpClass(cls):
@@ -71,8 +68,7 @@ class LauncherSmoke(unittest.TestCase):
 
     def test_manifest_and_build_script(self):
         manifest = (LAUNCHER / "app.manifest").read_text("utf-8")
-        raw = BUILD.read_bytes()
-        build = raw.decode("utf-8-sig")
+        build = (raw := BUILD.read_bytes()).decode("utf-8-sig")
         for s in ('level="asInvoker"', "PerMonitorV2"): self.assertIn(s, manifest)
         for s in ("/target:winexe", "/optimize+", "/nowin32manifest", "DragonBreak.exe", "/win32icon:"): self.assertIn(s, build)
         self.assertEqual({p.name for p in LAUNCHER.glob("*.cs")}, set(re.findall(r'"(\w+\.cs)"', build)))

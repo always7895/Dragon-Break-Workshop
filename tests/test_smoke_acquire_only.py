@@ -20,7 +20,8 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
 
     def execute(self, rows, matches=None, *, cli_extra=()):
         self.catalog(rows)
-        outputs, calls = io.StringIO(), []
+        outputs = io.StringIO()
+        calls = []
         audit = lambda ctx: (calls.append("audit"), (modops.read_catalogue(ctx), {"summary": {"satisfied": len(rows), "auto_added": 0, "waiting_for_download": 0, "blocked": 0}, "parents": [], "fallback": False}))[-1]
         blocked = ("install_one", "ensure_7zip", "ensure_pandora", "ensure_skse", "ensure_engine_part2", "snapshot", "write_profile", "launch", "go_loot")
         with contextlib.ExitStack() as stack:
@@ -60,8 +61,7 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
             ain(s, page)
 
     def test_all_nexus_verified_cache_and_downloads_exit_0(self):
-        cache = self.base / "SharedCache"
-        cached = self.archive(cache / "cached.zip", b"cache bytes")
+        cached = self.archive((cache := self.base / "SharedCache") / "cached.zip", b"cache bytes")
         downloaded = self.archive(self.ctx.downloads / "local.zip", b"downloads bytes")
         put(cache / "user-note.txt", b"keep")
         before_cache = self.file_snapshot(cache)
@@ -76,8 +76,7 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
 
     def test_browser_download_not_moved_and_renamed_nexus_claimed(self):
         row = self.row("Browser Only", 501, 502, "browser.zip")
-        browser = self.base / "BrowserDownloads"
-        archive = self.archive(browser / "browser.zip")
+        archive = self.archive((browser := self.base / "BrowserDownloads") / "browser.zip")
         before = self.file_snapshot(browser)
         with po(modops.time, "sleep", se=AssertionError("default inventory must not wait")):
             code, output, _ = self.execute([row], {modops.md5(archive): [{"modId": 501, "fileId": 502}]})
@@ -105,8 +104,7 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
             ain(s, output)
 
     def test_github_and_direct_fetch_and_unverifiable_github(self):
-        payload = b"github release bytes"
-        digest = modops.hashlib.sha256(payload).hexdigest()
+        digest = modops.hashlib.sha256((payload := b"github release bytes")).hexdigest()
         github = self.entry("GitHub Fetch", kind="github", archive="fetch.zip", repo="owner/repo", tag="v1")
         direct = self.entry("Direct Fetch", kind="direct", archive="direct-fetch.zip", url="https://example.invalid/direct-fetch.zip", sha256=digest)
         wrong = self.entry("Direct Wrong", kind="direct", archive="wrong.zip", url="https://example.invalid/wrong.zip", sha256="0" * 64)
@@ -132,8 +130,7 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
         ae((3, True, True), (code2, "FETCH-FAILED entry=GitHub No Digest" in out2, "found 0, missing 1; exit 3" in out2))
 
     def test_installed_receipt_flags_wait_callbacks_and_incomplete_folder(self):
-        row = self.row("Already Installed", 777, 888, "absent.zip")
-        folder = self.mp(row["name"])
+        folder = self.mp((row := self.row("Already Installed", 777, 888, "absent.zip"))["name"])
         folder.mkdir()
         put(folder / "AlreadyInstalled.esp", b"TES4")
         before = self.file_snapshot(folder)
@@ -148,8 +145,7 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
                     modops.main(self.cli(option))
                 ae((2, True), (raised.exception.code, "--acquire-only cannot be combined" in errors.getvalue()))
             run.assert_not_called()
-        timed = self.row("Timed Missing", 1011, 1012, "timed.zip")
-        self.catalog([timed])
+        self.catalog([(timed := self.row("Timed Missing", 1011, 1012, "timed.zip"))])
         out = io.StringIO()
         with po(modops, "acquire", {}) as scanned, contextlib.redirect_stdout(out):
             c_wait = modops.run_acquire_only_inventory(self.ctx, [timed], wait_seconds=7)
@@ -166,8 +162,7 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
         for fn in (modops.acquire, modops.resolve_nexus):
             with self.assertRaisesRegex(modops.ModopsError, "install callback"):
                 fn(self.ctx, [ni], inventory_only=True, on_ready=mock.Mock())
-        loose = self.entry("Loose DLL", kind="nexus", modid=110, fileid=111, archive="dll.zip", plugins=[])
-        l_dir = self.mp(loose["name"])
+        l_dir = self.mp((loose := self.entry("Loose DLL", kind="nexus", modid=110, fileid=111, archive="dll.zip", plugins=[]))["name"])
         l_dir.mkdir()
         put(l_dir / "runtime.dll", b"root skse plugin")
         b_loose = self.file_snapshot(l_dir)
@@ -179,8 +174,7 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
         self.ctx.acquire_only = False
         local = self.archive(self.ctx.downloads / "local-gh.zip", b"local gh")
         e_local = self.entry("GH Local", kind="github", repo="owner/repo", tag="v1.0", archive="local-gh.zip", sha256=modops.sha256(local))
-        rem_bytes = b"PKremote gh"
-        rem_sha = modops.hashlib.sha256(rem_bytes).hexdigest()
+        rem_sha = modops.hashlib.sha256((rem_bytes := b"PKremote gh")).hexdigest()
         e_rem = self.entry("GH Remote", kind="github", repo="owner/repo", tag="v2.0", archive="rem-gh.zip", sha256=rem_sha)
         seen_urls = []
         def fake_dl(url, path, expected):

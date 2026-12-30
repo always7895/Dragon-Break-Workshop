@@ -9,8 +9,7 @@ class PandoraGiantReality(unittest.TestCase):
         return json.loads(CATALOGUE.read_text("utf-8"))["pandora_patches"]
     def test_vfs_outputs_adopted_and_missing_giant_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            giant = root / "overwrite" / "meshes" / "actors" / "giant" / "Behaviors"
+            giant = (root := Path(tmp)) / "overwrite" / "meshes" / "actors" / "giant" / "Behaviors"
             giant.mkdir(parents=True)
             (giant / "GiantBehavior.hkx").write_bytes(b"hkx")
             (root / "overwrite" / "meshes" / "other.txt").write_text("x")

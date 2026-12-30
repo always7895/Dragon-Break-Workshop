@@ -18,8 +18,7 @@ def closed_ports(count):
 class _Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def _reply(self):
-        mode = self.server.mode
-        if mode in ("drip_body", "drip_chunked", "drip_headers"):
+        if (mode := self.server.mode) in ("drip_body", "drip_chunked", "drip_headers"):
             try:
                 if mode == "drip_headers":
                     self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Drip: ")
@@ -84,8 +83,7 @@ def listing_for(name, status="AVAILABLE", port=0):
     return {"schema": "modops.models.v1", "backends": [{"name": name, "status": status, "reason": "SYNTHETIC", "models": [], "provider_config": {"base_url": f"http://127.0.0.1:{port}/v1", "cpu_only": True}}], "jobs": models._job_order({})}
 class ZeroDependencyBase(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix="models-zero-")
-        self.addCleanup(temp.cleanup)
+        self.addCleanup((temp := tempfile.TemporaryDirectory(prefix="models-zero-")).cleanup)
         self.root = pathlib.Path(temp.name)
         self.bin = self.root / "empty-bin"
         self.bin.mkdir()
@@ -114,8 +112,7 @@ class NothingInstalledSmoke(ZeroDependencyBase):
             with self.subTest(job=job):
                 res = models.run(job, "Return a verdict", listing=listing, settings=self.settings, profile_dir=self.root / "Profile", runner=lambda *a, **k: self.fail("runner called"), http_post=lambda *a, **k: self.fail("http called"))
                 ae((False, "UNAVAILABLE", None), (res["ok"], res["status"], res["answer"]))
-        profile = self.root / "Profile"
-        md(profile)
+        md((profile := self.root / "Profile"))
         ctx = SimpleNamespace(profile_dir=profile, game=self.root, catalogue=self.root / "absent.json", profile="P")
         with po(tr, "scan_profile", se=AssertionError("scanned")):
             tres = trans.go_model_translation(ctx, report=[].append)
@@ -129,8 +126,7 @@ class NothingInstalledSmoke(ZeroDependencyBase):
 class FaultInjectionSmoke(ZeroDependencyBase):
     def setUp(self):
         super().setUp()
-        fake = po(models, "_direct_executable", str(self.bin / "claude.exe"))
-        fake.start()
+        (fake := po(models, "_direct_executable", str(self.bin / "claude.exe"))).start()
         self.addCleanup(fake.stop)
     def local_run(self, port, **kw):
         return models.run("screen", "classify", backend="provider:e", model="cpu-model", listing=listing_for("provider:e", port=port), settings=self.settings, **kw)
@@ -232,8 +228,7 @@ class VerdictAuthoritySmoke(ZeroDependencyBase):
             res = models.run("triage", "crash", backend="provider:e", model="cpu-model", listing=listing_for("provider:e", port=stub.port), settings=self.settings)
         at((res["status"], res["answer"]["verdict"], set(res)) == ("OK", "PASS", {"ok", "status", "backend", "job", "model", "answer", "seconds",
             "error"}) and "verdict" not in res)
-        case = _mt.ModelTranslationSmoke("run_job")
-        case.setUp()
+        (case := _mt.ModelTranslationSmoke("run_job")).setUp()
         self.addCleanup(case.doCleanups)
         tres = case.run_job(_mt.fixture_scan("The xzvory lantern glows over the harbor."), lambda j, p, **k: {"ok": True, "status": "PASS", "answer": dict(self.FLIP)})
         at(tres["status"] != "PASS" and tres.get("accepted_strings", 0) == 0)
@@ -253,15 +248,13 @@ class VerdictAuthoritySmoke(ZeroDependencyBase):
                     ae(('RealMod', 'unknown'),
                         (ad.select_evidence_culprit(None, {'faulting_module': 'real.dll+0x10'}),
                         ad.select_evidence_culprit(None, {'faulting_module': 'a.dll'}, dialog_dlls=['b.dll'])))
-        prof = self.root / "Profile"
-        prof.mkdir()
+        (prof := self.root / "Profile").mkdir()
         put(prof / "modops-capacity.json", '{"over_capacity": true}')
         ctx = SimpleNamespace(profile_dir=prof, profile="P", mo2=self.root / "mo2", ini=self.root, game=None, catalogue=None)
         with mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "0"}):
             play = modops_audit.run_doctor(ctx)["ready_to_play"]
         at(play["ready"] is False and "INSTALL_HEALTH" in play["blockers"], play)
-        modops_src = rtxt(TOOLS / "modops.py")
-        tree = ast.parse(modops_src)
+        tree = ast.parse((modops_src := rtxt(TOOLS / "modops.py")))
         steps = [f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name.startswith("go_")]
         calls = [n for f in steps for n in ast.walk(f) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "go_model_translation"]
         parents = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}

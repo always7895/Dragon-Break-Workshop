@@ -21,11 +21,9 @@ def own_saves(ctx):
     return sk(found, lambda p: (fmns(p), p.name), rev=True)
 @lru_cache(maxsize=2)
 def _save_scripts(path, _stamp):
-    raw = rbytes(path)
-    head = 17 + u32(raw, 13)
+    head = 17 + u32((raw := rbytes(path)), 13)
     width, height, packing = _upf("<IIH", raw, head - 10)
-    start = head + width * height * 4
-    size, packed = _upf("<II", raw, start)
+    size, packed = _upf("<II", raw, (start := head + width * height * 4))
     body = (vfs._lz4_decode if packing == 2 else vfs._inflate)(raw[start + 8:start + 8 + packed], size)
     at = u32(body, 25 + u32(body, 1)) - start  # third table of global data
     while vne(row := _upf("<II", body, at), 0, 1001): at += 8 + row[1]
@@ -63,8 +61,7 @@ class Files:
     def loose(self): return self._table(lambda f: [(stemcf(p), p) for p in (f / "scripts").glob("*.pex")])
     @cached_property
     def packed(self):
-        def rows(bsa): return ((m[1], (bsa, r)) for r in vfs.bsa_inventory(bsa) if (m := _QR103.fullmatch(cfn(r))))
-        return self._table(lambda f: [row for bsa in sorted(f.glob("*.bsa")) for row in rows(bsa)])
+        return self._table(lambda f: [(m[1], (bsa, r)) for bsa in sorted(f.glob("*.bsa")) for r in vfs.bsa_inventory(bsa) if (m := _QR103.fullmatch(cfn(r)))])
     def winner(self, key, leaving=()):
         for table in ("plugins",) if key.endswith(_vfs_PLUGIN_EXTS) else _QT104:
             for folder, item in reversed(gt(getattr(self, table), key)):
@@ -72,13 +69,6 @@ class Files:
 def _bytes(item):
     if isinstance(item, Path): return item.read_bytes()
     with item[0].open("rb") as f: return vfs.bsa_member_data(f, item[1], fsz(item[0]))
-def _keeps(before, after, held):
-    if held is None:
-        from modops_size import own_records
-        (was_light, was), (light, now) = own_records(_bytes(before)), own_records(_bytes(after))
-        return was_light == light and was <= now
-    need = held if before is None else held & pex_variables(_bytes(before))  # a variable the old file lacks too is not lost now
-    return need <= pex_variables(_bytes(after))
 def unsafe(save, old, new, active, leaving=()):
     if nv(save, "plugins"): return ["SAVE_UNREADABLE"]
     why = []
@@ -86,14 +76,19 @@ def unsafe(save, old, new, active, leaving=()):
     now = Files(new)
     leaving = {*leaving, *(ncf(Path(f)) for f in old)}
     try:
-        have = {k for files in (was, now) for table in (files.loose, files.packed) for k in table}
-        scripts = _save_scripts(vs(save, "path"), sub2(save, "key", 1)) if have else {}
+        scripts = _save_scripts(vs(save, "path"), sub2(save, "key", 1)) if (have := {k for files in (was, now) for table in (files.loose,
+                files.packed) for k in table}) else {}
         for key in sorted((was.plugins.keys() | now.plugins.keys()) & save["plugins"]) + sorted(have & scripts.keys()):
-            before = active.winner(key)
-            mine = was.winner(key)
-            if None not in (before, mine) and before != mine: continue  # another mod's copy is in use, before and after
+            if None not in (
+                    (before := active.winner(key)), (mine := was.winner(key))) and before != mine: continue  # another mod's copy is in use, before and after
             if (after := now.winner(key) or active.winner(key, leaving)) is None: why.append(key)
-            elif before != after and (before or key in have) and not _keeps(before, after, scripts.get(key)): why.append(key)
+            elif before != after and (before or key in have):
+                if (held := scripts.get(key)) is None:
+                    from modops_size import own_records
+                    (wl, wb), (nl, nb) = own_records(_bytes(before)), own_records(_bytes(after))
+                    kept = wl == nl and wb <= nb
+                else: kept = (held if before is None else held & pex_variables(_bytes(before))) <= pex_variables(_bytes(after))
+                if not kept: why.append(key)
     except (*vfs.READ_ERRORS, IndexError) as exc: why.append(ename(exc))  # not proven safe
     return why
 def playthrough(ctx):
@@ -108,12 +103,10 @@ def _playthrough(ctx, state):
         path = saves[0]
         detail = {"full": [], "light": []}  # none can be read: nothing about them is known, so every change waits
     key = _key(path)
-    plugins = cfs(detail["full"] + detail["light"])
-    missing = plugins - cfs((*modops.implicit_game_plugins(ctx), *active_plugins_list(ctx.profile_dir)))
+    missing = (plugins := cfs(detail["full"] + detail["light"])) - cfs((*modops.implicit_game_plugins(ctx), *active_plugins_list(ctx.profile_dir)))
     tested = modops_audit._last_clean_run(ctx)
     if key == state.get("accepted") or missing and key != state.get("playing") and not (tested and fmtime(path) >= tested): return
-    ours = Files(mp(ctx, n) for n in _installed(ctx)).plugins.keys() & plugins - missing  # not what the owner installed or a tool generates
-    return mk('path key plugins missing ours', path, key, plugins, missing, ours)
+    return mk('path key plugins missing ours', path, key, plugins, missing, Files(mp(ctx, n) for n in _installed(ctx)).plugins.keys() & plugins - missing)
 def mode(ctx): return "active_save" if playthrough(ctx) else "new_game"
 def _wanted(row): return [gfid(row), row.get("sha256"), row.get("version")]
 def _same(a, b): return all(None in (x, y) or str(x) == str(y) for x, y in zip(a, b))
@@ -147,12 +140,10 @@ def hold(ctx, rows, entries):
     raw = {gcf(e, "name"): e for e in entries}
     def absent(row): return nisd(mods / row["name"])
     def leave_out(key, why):
-        row = by.pop(key)
-        waiting[row["name"]] = {"change": "add", "why": why, "wanted": _wanted(row)}
+        waiting[row["name"]] = {"change": "add", "why": why, "wanted": _wanted((row := by.pop(key)))}
     used = _installed(ctx)
-    leaving = [n for n in used if by.get(n.casefold(), {"profile_disabled": True}).get("profile_disabled")] if save else []
     active = _active(ctx)
-    gone = cfs(leaving)
+    gone = cfs((leaving := [n for n in used if by.get(n.casefold(), {"profile_disabled": True}).get("profile_disabled")] if save else []))
     for name in leaving:
         if not (why := unsafe(save, [mods / name], [], active, gone)): continue
         row = gd(raw, name.casefold())
@@ -182,9 +173,8 @@ def hold(ctx, rows, entries):
     if getattr(ctx, "command", "go") in _QT105 and (state or waiting): _store(ctx, {**state, "waiting": waiting})
     return lvals(by)
 def guard(ctx, entry, staged):
-    name = entry["name"]
     save = playthrough(ctx)
-    item = g2(load(ctx), "waiting", name)
+    item = g2(load(ctx), "waiting", (name := entry["name"]))
     folder = mp(ctx, name)
     if not (item and vne(item, "change", "remove") and _same(item["wanted"], _wanted(entry))):
         used = [folder] if cfin(name, cfs(enabled_mods(ctx.profile_dir))) else []
@@ -200,8 +190,7 @@ def add_note(ctx, new_game):  # for the window, before the owner confirms a mod
 def waits(ctx, name): return playthrough(ctx) is not None and name in (gmap(load(ctx), "waiting"))  # held back before: not unpacked again in every go
 def renewal_loss(ctx, old_mods, staged, save_mode):
     if save_mode != "active_save" or not (save := playthrough(ctx)): return
-    mods = mp(ctx)
-    if not (why := unsafe(save, [mods / m for m in old_mods], [folder for folder, _ in staged.values()], _active(ctx))): return
+    if not (why := unsafe(save, [mp(ctx) / m for m in old_mods], [folder for folder, _ in staged.values()], _active(ctx))): return
     for name in staged: _wait(ctx, name, "renew", why, {})
     return {"status": "BLOCKED_ACTIVE_SAVE", "changed": why}
 def lost(ctx):
@@ -216,16 +205,16 @@ def _held(ctx): return read_json_or(_plan_file(ctx).with_name("held-versions.jso
 def switched_off(ctx): return cfs(_held(ctx)) - cfs(enabled_mods(ctx.profile_dir))  # never deleted: their archives are gone
 def plan_fall_back(ctx):
     write_json(_plan_file(ctx), {**(state := load(ctx)), "fell_back": _good(ctx), "own_kept": gne(state, "fell_back", _good(ctx))}, durable=True)
-def _own(ctx, entries, keep_added):
-    folder = pf(ctx)
-    add = _doc(ctx, "modops-add.json")
-    names = {n for job in gseq(add, "pending") if keep_added for n in (*job["names"], *(plki(job["before"], "name")))}
-    files = [*folder.glob("Skyrim*.ini"), *([folder / "modops-add.json"] if names else [])]
-    return {"names": sorted(names), "rows": by_vin(entries, "name", names), "files": {p.name: dec_l(p.read_bytes()) for p in files}}
 def fall_back(ctx):
     if ndict(state := read_json_or(_plan_file(ctx))): return False
     import modops
-    if "own" not in state: write_json(_plan_file(ctx), state := {**state, "own": _own(ctx, modops.load_json(ctx.catalogue)["entries"], state["own_kept"])}, durable=True)
+    if "own" not in state:
+        folder = pf(ctx)
+        nms = {n for job in gseq(_doc(ctx, "modops-add.json"), "pending") if state["own_kept"] for n in (*job["names"], *(plki(job["before"], "name")))}
+        fls = [*folder.glob("Skyrim*.ini"), *([folder / "modops-add.json"] if nms else [])]
+        write_json(_plan_file(ctx), state := {**state, "own": {"names": sorted(nms),
+                   "rows": by_vin(modops.load_json(ctx.catalogue)["entries"], "name", nms),
+                   "files": {p.name: dec_l(p.read_bytes()) for p in fls}}}, durable=True)
     own = state.pop("own")
     def version(names): return {n: _wanted(_receipt(ctx, n)) for n in names}
     failed = version(_installed(ctx))
@@ -247,11 +236,9 @@ def fall_back(ctx):
 def notice(ctx):
     state = load(ctx)
     saves = own_saves(ctx)
-    said = []
-    _b0 = said.append
+    _b0 = (said := []).append
     if "fell_back" in state: _b0(_say(ctx, "fell_back"))
-    _c0 = state.get
-    if row := _c0("repaired"):
+    if row := (_c0 := state.get)("repaired"):
         _b0(_say(ctx, "kept" if row.get("kept") else "repaired", row["mod"]) + _say(ctx, "urgent") * gb(row, "in_save"))
     done = _mtime(pf(ctx, "modops-done.json"))
     if saves and (key := _key(saves[0])) != _c0("playing") and (key == _c0("accepted") or _mtime(saves[0]) < done):
@@ -259,24 +246,21 @@ def notice(ctx):
     if waiting := _c0("waiting"): _b0(_say(ctx, "waiting", len(waiting)))
     return j0(said)
 def backup(ctx):
-    root = bk_p(ctx, "played")
     today = time.time()
-    index = read_json_or(root / "index.json", {})
-    wanted = {}
-    for path in own_saves(ctx): wanted[time.strftime("%Y%m%d-%H%M%S-", time.localtime(_mtime(path))) + path.stem] = path
+    index = read_json_or((root := bk_p(ctx, "played")) / "index.json", {})
+    wanted = {time.strftime("%Y%m%d-%H%M%S-", time.localtime(_mtime(path))) + path.stem: path for path in own_saves(ctx)}
     both = srev({*index, *wanted})  # the name starts with the time
-    days = {name[:8]: name for name in reversed(both) if today - time.mktime(time.strptime(name[:8], "%Y%m%d")) < KEEP_DAYS * 86400}
-    keep = {*both[:KEEP_LAST], *days.values()}
     new = 0
-    for name in sorted(keep & wanted.keys() - index.keys()):
+    for name in sorted((keep := {*both[:KEEP_LAST],
+            *{name[:8]: name for name in reversed(both) if today - time.mktime(time.strptime(name[:8],
+                    '%Y%m%d')) < KEEP_DAYS * 86400}.values()}) & wanted.keys() - index.keys()):
         mkdirs(root)
         sources = lflt(isf, (wanted[name], wanted[name].with_suffix(".skse")))
         staged = []
         hashes = {}
         try:
             for source in sources:
-                part = root / (name + source.suffix + ".part")
-                shutil.copy2(source, part)
+                shutil.copy2(source, (part := root / (name + source.suffix + ".part")))
                 digest = hash_file(source)
                 if hash_file(part) != digest: raise OSError(f"save copy differs: {source.name}")
                 ap(staged, part, root / (name + source.suffix))
@@ -292,46 +276,43 @@ def backup(ctx):
         for suffix in index[name]: unlink_ok(root / (name + suffix))
     if index.keys() - keep: write_json(root / "index.json", {k: v for k, v in index.items() if k in keep}, durable=True)
     return new
-def _session_end(ctx, state, since):
-    import modops_autodebug as debug, modops_loggates as lg
-    from modops_stability import latest_crash
-    from modops_worldqa import map_crash_to_mods
-    if (found := latest_crash(ctx, after=since)) is None:
-        event = debug.event_evidence(since)
-        return ("GAME_HUNG" if _QR106.search(json.dumps(event)) else "CRASH_UNCLEAR") if event else "PLAYED", None
-    log = vp(found, "log")
-    crash = map_crash_to_mods(ctx, rtext(log))
-    name = debug.select_evidence_culprit(ctx, {"faulting_module": lg.diagnose_crash_log(log).get("module")}, crash_mapping=crash)
-    mods = {m for m in (*vvals(crash, "modules"), *vvals(crash, "plugins")) if m and m != "overwrite" and nsw(m, "ModOps")}
-    mods = {m for m in mods if not debug.protected_framework(m)}
-    if name == "unknown":  # the one mod that this crash and an earlier one both name
-        name = next((min(both) for old in gseq(state, "crashes") if leq(both := mods & set(old), 1)), "unknown")
-    if name != "unknown": return "CRASH_FOUND", name
-    state["crashes"] = [*(glist(state, "crashes"))[-4:], sorted(mods)]
-    return _QT107
 def catch_up(ctx):
-    saves = own_saves(ctx)
-    return after_play(ctx)["zh"] if saves and _mtime(saves[0]) > (gnum(load(ctx), "played_until")) else ""
+    return after_play(ctx)["zh"] if (saves := own_saves(ctx)) and _mtime(saves[0]) > (gnum(load(ctx), "played_until")) else ""
 def after_play(ctx):
     state = load(ctx)
     now = time.time()
     try: said = _say(ctx, "backed_up", new) if (new := backup(ctx)) else ""
     except (OSError, ValueError, OverflowError) as exc: return {"action": "WAIT", "reason": "BACKUP_FAILED", "zh": _say(ctx, "backup_failed", ename(exc))}
     for told in _QT108: state.pop(told, None)
-    reason, mod = _session_end(ctx, state, max(gnum(state, "played_until"), _mtime(pf(ctx, "modops-verify.json"))))
+    import modops_autodebug as debug, modops_loggates as lg
+    from modops_stability import latest_crash
+    from modops_worldqa import map_crash_to_mods
+    if (found := latest_crash(ctx, after=(since := max(gnum(state, "played_until"), _mtime(pf(ctx, "modops-verify.json")))))) is None:
+        reason = ("GAME_HUNG" if _QR106.search(json.dumps(ev)) else "CRASH_UNCLEAR") if (ev := debug.event_evidence(since)) else "PLAYED"
+        mod = None
+    else:
+        crash = map_crash_to_mods(ctx, rtext((log := vp(found, "log"))))
+        name = debug.select_evidence_culprit(ctx, {"faulting_module": lg.diagnose_crash_log(log).get("module")}, crash_mapping=crash)
+        mods = {m for m in (*vvals(crash, "modules"), *vvals(crash, "plugins"))
+                if m and m != "overwrite" and nsw(m, "ModOps") and not debug.protected_framework(m)}
+        if name == "unknown": name = next((min(both) for old in gseq(state, "crashes") if leq(both := mods & set(old), 1)), "unknown")
+        if name != "unknown": reason, mod = "CRASH_FOUND", name
+        else:
+            state["crashes"] = [*(glist(state, "crashes"))[-4:], sorted(mods)]
+            reason, mod = _QT107
     if mod: state["repair"] = mod
     _store(ctx, {**state, "played_until": now})
     return {"action": "WAIT", "reason": reason, "zh": said + gs(sub2(words(ctx), "saves", "ended"), reason).format(mod)}
 def repair(ctx, entries):
     if not (name := (state := load(ctx)).pop("repair", None)) or gaf(ctx, "dry"): return
-    raw = read_json_or(ctx.catalogue, {}) if ga(ctx, "catalogue") and isf(ctx.catalogue) else {}
-    if cfin(name, {cf(og(x, "name", x)) for x in (gseq(raw, "stability_baseline")) if x}):
+    if cfin(name, {cf(og(x, "name", x)) for x in (gseq(read_json_or(ctx.catalogue, {}) if ga(ctx, "catalogue") and isf(ctx.catalogue) else {},
+            "stability_baseline")) if x}):
         _store(ctx, {**state, "repaired": {"mod": name, "in_save": False, "kept": "stability_baseline"}})
         return
     from modops_autodebug import quarantine
     save = playthrough(ctx)
     row = quarantine(ctx, name, entries)
     held = bool(save and Files([mp(ctx, name)]).plugins.keys() & save["plugins"])
-    done = veq(row, "status", "QUARANTINED")
-    _store(ctx, {**state, "repaired": {"mod": name, "in_save": done and held, "kept": not done and row.get("reason")}})
+    _store(ctx, {**state, "repaired": {"mod": name, "in_save": (done := veq(row, "status", "QUARANTINED")) and held,
+            "kept": not done and row.get("reason")}})
     return name if done else None

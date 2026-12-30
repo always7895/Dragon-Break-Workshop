@@ -66,12 +66,10 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
             with self.assertRaises(sh.DesktopLeaseError):
                 sh._validate_lease_state(mut, now)
     def test_prop_esp_parent_remap_ofst_cell_and_xxxx(self):
-        cp_cell = {t.encode() for t in cp.LAYOUT["CELL"]}
         tr_cell = tr._PARENT_FORM_IDS[b"CELL"] | tr._PARENT_FORM_ID_ARRAYS[b"CELL"] | tr._PARENT_NON_FORM_IDS[b"CELL"]
-        at(cp_cell <= tr_cell)
+        at({t.encode() for t in cp.LAYOUT["CELL"]} <= tr_cell)
         for trial in range(12):
-            root = self.base / f"esp_{trial}"
-            root.mkdir()
+            (root := self.base / f"esp_{trial}").mkdir()
             lo = ["Skyrim.esm", "AuxA.esm", "AuxB.esm", "Orig.esp", "Win.esp"]
             mhdt = self.rng.randbytes(70000) if trial == 0 else self.rng.randbytes(32)
             w_sub = tr._encode_sub(b"EDID", z(f"World{trial}")) + tr._encode_sub(b"FULL", z("World")) + tr._encode_sub(b"MHDT", mhdt) + tr._encode_sub(b"OFST", U32(trial) * 4) + tr._encode_sub(b"LTMP", U32(0x01000222)) + tr._encode_sub(b"RNAM", struct.pack("<hhI", -1, 2, 1) + struct.pack("<Ihh", 0x02000333, 3, 4))
@@ -79,8 +77,7 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
             c_sub = tr._encode_sub(b"EDID", z(f"Cell{trial}")) + tr._encode_sub(b"FULL", z("Cell")) + tr._encode_sub(b"DATA", b"\x01\0") + tr._encode_sub(b"XGLB", U32(0x01000444)) + tr._encode_sub(b"LNAM", b"\x02\0\0\0") + tr._encode_sub(b"XWCN", U32(1)) + tr._encode_sub(b"XWCS", U32(2)) + tr._encode_sub(b"XWCU", b"\0" * 16)
             win_c = plugin_bytes([group("CELL", raw_rec(b"CELL", 0x01000900, c_sub))], masters=["Skyrim.esm", "Orig.esp"])
             (pw := root / "Win.esp").write_bytes(win_w if trial % 2 == 0 else win_c)
-            kind = b"WRLD" if trial % 2 == 0 else b"CELL"
-            ident = ("orig.esp", 0x800 if kind == b"WRLD" else 0x900)
+            ident = ("orig.esp", 0x800 if (kind := b"WRLD" if trial % 2 == 0 else b"CELL") == b"WRLD" else 0x900)
             rewritten, extra = tr._remap_winning_parent(pw, kind, ident, ["Skyrim.esm", "Orig.esp"], [b"Skyrim.esm\0", b"Orig.esp\0"], lo, {})
             self.assertNotIn(b"OFST", [t for t, _ in tr.iter_subrecords(tr._record_body(rewritten, 0, len(rewritten), struct.unpack_from("<I", rewritten, 8)[0]))])
             tr._assert_winning_parent_integrity(pw, kind, ident, rewritten, ["Skyrim.esm", "Orig.esp"], extra, {})
@@ -91,17 +88,15 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
         for a in vers:
             ae(0, bt.compare_versions(a, a))
             for b in vers:
-                ab = bt.compare_versions(a, b)
-                ba = bt.compare_versions(b, a)
-                ae(ab, -ba)
+                ae((ab := bt.compare_versions(a, b)), -bt.compare_versions(b, a))
                 for c in vers:
                     bc = bt.compare_versions(b, c)
                     ac = bt.compare_versions(a, c)
                     if ab == 0: ae(bc, ac)
                     if ab < 0 and bc < 0: self.assertLess(ac, 0)
     def test_prop_kleene_k3_algebra_exhaustive(self):
-        vals, rank = (False, bt.UNKNOWN, True), {bt.UNKNOWN: 0, False: 1, True: 1}
-        for a in vals:
+        rank = {bt.UNKNOWN: 0, False: 1, True: 1}
+        for a in (vals := (False, bt.UNKNOWN, True)):
             self.assertIs(bt._kleene_not(bt._kleene_not(a)), a)
             for b in vals:
                 self.assertIs(bt._kleene_and(a, b), bt._kleene_and(b, a))
@@ -118,25 +113,21 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
                     self.assertIs(bt._kleene_or(bt._kleene_or(a, b), c), bt._kleene_or(a, bt._kleene_or(b, c)))
     def test_prop_lod_placement_idempotence_and_gate_soundness(self):
         pool = ["Skyrim.esm", "Update.esm", "ModA.esm", "DynDOLOD.esm", "A.esp", "B.esp", "DynDOLOD.esp", "Occlusion.esp", "ModOps - CHT Fill.esp", "ModOps - Conflict Patch.esp", "Synth.esp"]
-        is_m = lambda n: n.lower().endswith(".esm")
         masters_of = lambda n: {"b.esp": ["Occlusion.esp"]}.get(n.casefold(), [])
         ce = ["Skyrim.esm", "DynDOLOD.esm", "ModOps - CHT Fill.esp", "DynDOLOD.esp", "A.esp"]
-        at(lod.placement_problems(ce, is_m))
+        at(lod.placement_problems(ce, (is_m := lambda n: n.lower().endswith(".esm"))))
         for _ in range(300):
             ns = self.rng.sample(pool, self.rng.randint(2, len(pool)))
-            m_fn = masters_of if self.rng.random() < 0.5 else None
-            p1 = lod.place_lod_plugins(ns, is_m, tail=("synth.esp",), masters_of=m_fn)
+            p1 = lod.place_lod_plugins(ns, is_m, tail=("synth.esp",), masters_of=(m_fn := masters_of if self.rng.random() < 0.5 else None))
             ae((sorted(ns), p1), (sorted(p1), lod.place_lod_plugins(p1, is_m, tail=("synth.esp",), masters_of=m_fn)))
             probs = lod.placement_problems(ns, is_m, tail=("synth.esp",), masters_of=m_fn)
             ae((probs == [], []), (p1 == ns, lod.placement_problems(p1, is_m, tail=("synth.esp",), masters_of=m_fn)))
     def test_prop_topological_and_priority_invariants(self):
         for _ in range(200):
-            nodes = [f"m{i}" for i in range(self.rng.randint(2, 16))]
-            perm = list(nodes)
+            perm = list((nodes := [f"m{i}" for i in range(self.rng.randint(2, 16))]))
             self.rng.shuffle(perm)
             idx = {x: i for i, x in enumerate(perm)}
-            preds = {x: [y for y in nodes if idx[y] < idx[x] and self.rng.random() < 0.3] for x in nodes}
-            out = sort.topological(nodes, preds)
+            out = sort.topological(nodes, (preds := {x: [y for y in nodes if idx[y] < idx[x] and self.rng.random() < 0.3] for x in nodes}))
             ae((sorted(nodes), out), (sorted(out), sort.topological(out, preds)))
             pos = {x: i for i, x in enumerate(out)}
             for u, ps in preds.items():
@@ -147,8 +138,7 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
                 sort.topological(nodes, preds)
         mods = ["ModOps - CHT Fill", "DynDOLOD Output - E115", "PGPatcher Output", "BodySlide Output", "Pandora Output", "SkyUI", sort.REPAIR_MOD]
         for _ in range(100):
-            ns = self.rng.sample(mods, self.rng.randint(1, len(mods)))
-            p1 = sort.pgpatcher_priority(ns)
+            p1 = sort.pgpatcher_priority((ns := self.rng.sample(mods, self.rng.randint(1, len(mods)))))
             r1 = sort.repair_lowest_priority(ns)
             ae(
                 ((sorted(ns), p1), (sorted(ns), r1),),
@@ -156,8 +146,7 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
             )
             if sort.REPAIR_MOD in r1: ae(sort.REPAIR_MOD, r1[-1])
     def test_prop_model_isolation_denial_proof_and_url_guard(self):
-        unsafe = self.base / "unsafe-ctx"
-        md(unsafe / "Local")
+        md((unsafe := self.base / "unsafe-ctx") / "Local")
         put(unsafe / "AGENTS.md", "private instructions")
         with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(unsafe / "Local")}):
             with self.assertRaises(models.ModelGuardError) as exc: models._safe_prompt_root()
@@ -178,14 +167,12 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
     def test_prop_backup_chronological_order_same_second(self):
         import modops_vfs_engine
         for trial in range(25):
-            bdir = self.base / f"bak_prop_{trial}"
-            bdir.mkdir()
+            (bdir := self.base / f"bak_prop_{trial}").mkdir()
             ctx = SimpleNamespace(backup=bdir, profile_dir=self.ctx.profile_dir, mo2=self.mo2)
             for prefix, keep in (("snapshot", 5), ("saves", 5)):
                 items = []
                 for idx in range(keep + 3):
-                    name = f"{prefix}-20261203T1500{idx // 4:02d}Z-{self.rng.randbytes(3).hex()}"
-                    d = bdir / name
+                    d = bdir / f"{prefix}-20261203T1500{idx // 4:02d}Z-{self.rng.randbytes(3).hex()}"
                     if d.exists(): continue
                     d.mkdir()
                     put(d / "manifest.json", "{}")
@@ -202,24 +189,20 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
         out_mod = self.mp('BodySlide Output')
         af(bp._merge_current(out_mod, {"schema": "modops.bodyslide-additions.v1", "input_fingerprint": "fp", "files": {}}, "fp"))
         put(self.pf("modlist.txt"), "+BodySlide\n+Src\n+BodySlide Output\n")
-        tool = self.mp('BodySlide/CalienteTools/BodySlide')
-        md(tool)
+        md((tool := self.mp('BodySlide/CalienteTools/BodySlide')))
         put(tool / "BodySlide.exe", b"exe")
         put(tool / "Config.xml", "<Config/>")
-        src = self.mp('Src/CalienteTools/BodySlide')
-        md(src / "SliderPresets")
+        md((src := self.mp('Src/CalienteTools/BodySlide')) / "SliderPresets")
         md(src / "SliderGroups")
         put(src / 'SliderPresets/p.xml', "<SliderPresets><Preset name=\"P1\"/></SliderPresets>")
         put(src / 'SliderGroups/g.xml', "<SliderGroups><Group name=\"G1\"/></SliderGroups>")
         md(out_mod / "meshes")
-        old_nif = out_mod / 'meshes/body.nif'
-        put(old_nif, b"old-nif")
+        put((old_nif := out_mod / 'meshes/body.nif'), b"old-nif")
         wjson(out_mod / bp.BODY_ADDITIONS, {"schema": "modops.bodyslide-additions.v1", "input_fingerprint": "old",
             "files": {"meshes/body.nif": sh.hash_file(old_nif)}, "source_fingerprints": {"Src": "old"}})
         cfg = {"enabled": True, "merge_missing": True, "tool_mod": "BodySlide", "source_mods": ["Src"], "preset": "P1", "groups": ["G1"], "output_mod": "BodySlide Output", "tool_sha256": sh.hash_file(tool / "BodySlide.exe")}
         def fake_runner(argv, **_kw):
-            td = Path(argv[argv.index("--targetdir") + 1])
-            md(td / "Meshes")
+            md((td := Path(argv[argv.index("--targetdir") + 1])) / "Meshes")
             put(td / 'Meshes/Body.nif', b"new-nif")
             return SimpleNamespace(returncode=0, stdout="ok")
         with po(modops, "skyrim_running", False), po(wq, "mo2_running", True) as mo2:  # never read the live host
@@ -236,8 +219,7 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
             chunks = []
             while len("".join(chunks)) < mt.MAX_SOURCE_CHARS + 500:
                 chunks.append(self.rng.choice(atoms) if self.rng.random() < 0.18 else self.rng.choice(words))
-            book = " ".join(chunks)
-            sp = mt._split_long_book(book)
+            sp = mt._split_long_book((book := " ".join(chunks)))
             at((all(0 < len(s) <= mt.MAX_SOURCE_CHARS for s in sp["segments"])) and (book) == (mt._join_long_book(sp, sp["segments"])))
         at(
             not (mt._book_import_atoms_match("Read [emphasis mine] now.", "閱讀 [pagebreak] 現在。"))
@@ -249,8 +231,7 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
     def test_prop_done_fastpath_vision_monotonicity(self):
         for bad in (None, True, False, float("nan"), float("inf"), float("-inf"), "bad"):
             self.assertIsNone(done_mod._epoch(bad))
-        shot = self.base / "shot.png"
-        put(shot, b"\x89PNG\r\n\x1a\n" + b"x" * 120)
+        put((shot := self.base / "shot.png"), b"\x89PNG\r\n\x1a\n" + b"x" * 120)
         absent = lambda n: {"name": n, "status": "UNAVAILABLE", "reason": "NOT_INSTALLED", "models": []}
         bare = {"backends": [absent("claude-cli"), absent("agy")], "jobs": {"vision": ["claude-cli", {"backend": "agy", "model": "m"}, "none"]}}
         verdict = {"status": "UNVERIFIED", "reason": "VISION_NO_VERIFIED_BACKEND: none", "answer": None, "attempts": [{"status": "UNAVAILABLE"}]}
@@ -264,12 +245,10 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
         self.assertIsNone(wq.deterministic_vision_fallback(res, {"backends": [{"name": "agy", "status": "AVAILABLE", "reason": "OK"}], "jobs": {"vision": ["agy", "none"]}}))
         with po(done_mod, "_critical_checks" if hasattr(done_mod, "_critical_checks") else "_check_verify", se=lambda *a: {"id": "verify", "criterion": "c",
             "status": done_mod.DONE, "evidence": "e", "reason": "ok"}):
-            rep = done_mod.done_report(self.ctx, go_report={"mode": "VERIFY", "result": "VERIFY_FAIL"}, write=False)
-            ae(done_mod.NOT_DONE, rep["status"])
+            ae(done_mod.NOT_DONE, done_mod.done_report(self.ctx, go_report={"mode": "VERIFY", "result": "VERIFY_FAIL"}, write=False)["status"])
         at(fp.final_blockers(self.ctx, {"rows": [{"id": "loot", "status": "NOT_DONE"}, {"id": "lod", "status": "DONE"}]}))
     def test_prop_uia_ps1_static_invariants(self):
-        ps1 = ROOT / 'tools/uia/Drive-Window.ps1'
-        raw = rbytes(ps1)
+        raw = rbytes((ROOT / 'tools/uia/Drive-Window.ps1'))
         at(raw.startswith(b"\xef\xbb\xbf") and b"\r\n" not in raw)
         txt = raw.decode("utf-8-sig")
         af(any(bad in txt.lower() for bad in ("invoke-expression", "$matches")))
@@ -280,8 +259,7 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
         write = lambda path, text: path.write_text(text, "utf-8")
         pool = ["X.esm", "Y.esm", "A.esp", "B.esp", "C.esp", "DynDOLOD.esm", "DynDOLOD.esp", "Occlusion.esp", "ModOps - Conflict Patch.esp", "ModOps - CHT Fill.esp", "ModOps - Face Forward.esp"]
         for trial in range(150):
-            prof = self.base / "lock" / str(trial)
-            md(prof)
+            md((prof := self.base / "lock" / str(trial)))
             ns = self.rng.sample(pool, self.rng.randint(3, len(pool)))
             act = {n.casefold(): self.rng.random() < 0.8 for n in ns}
             rows = [("*" if act[n.casefold()] else "") + n for n in ns]
@@ -335,14 +313,10 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
         res = st.desktop_isolation_status(user32=locked, kernel32=k32)
         ae(("Default", None, None), (res["thread_desktop"], res["input_desktop"], res["isolated"]))
     def test_prop_conflict_patch_input_ignores_modops_tail(self):
-        root = self.base / "cpfp"
-        root.mkdir()
-        paths = {n: root / n for n in ("Base.esp", "DynDOLOD.esp", "ModOps - Face Forward.esp", "ModOps - CHT Fill.esp")}
-        for p in paths.values():
+        (root := self.base / "cpfp").mkdir()
+        for p in (paths := {n: root / n for n in ("Base.esp", "DynDOLOD.esp", "ModOps - Face Forward.esp", "ModOps - CHT Fill.esp")}).values():
             put(p, b"1111")
-        order = list(paths)
-        vis = {n.casefold(): {"path": str(p)} for n, p in paths.items()}
-        before = cp.fingerprint(order, vis, cache={})
+        before = cp.fingerprint((order := list(paths)), (vis := {n.casefold(): {"path": str(p)} for n, p in paths.items()}), cache={})
         for _ in range(8):
             paths["ModOps - Face Forward.esp"].write_bytes(self.rng.randbytes(16))
             paths["ModOps - CHT Fill.esp"].write_bytes(self.rng.randbytes(16))
@@ -352,15 +326,13 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
             self.assertNotEqual(before, before := cp.fingerprint(order, vis, cache={}))
     def test_prop_lod_profile_capture_and_partial_disable_sync_loadorder(self):
         import modops_autogen as ag
-        prof = self.base / 'i5/prof'
         mo2 = self.base / 'i5/mo2'
-        md(prof)
+        md((prof := self.base / 'i5/prof'))
         md(mo2 / 'mods/DynDOLOD Output')
         put(mo2 / 'mods/DynDOLOD Output/DynDOLOD.esp', b"LOD")
-        ml = b"+Base\n+DynDOLOD Output\n"
         pl = b"*Base.esp\n*DynDOLOD.esp\n"
         lo = b"Base.esp\nDynDOLOD.esp\n"
-        for name, data in (("modlist.txt", ml), ("plugins.txt", pl), ("loadorder.txt", lo)):
+        for name, data in (("modlist.txt", (ml := b"+Base\n+DynDOLOD Output\n")), ("plugins.txt", pl), ("loadorder.txt", lo)):
             put(prof / name, data)
         with ag.LodOutputsHidden(prof, ["DynDOLOD Output"]):
             put(prof / "loadorder.txt", b"MUTATED\n")
@@ -369,8 +341,7 @@ class PropertyInvariantsTest(FakeMO2, unittest.TestCase):
             (prof / "loadorder.txt").write_bytes(b"MUTATED\n")
             raise RuntimeError("boom")
         ae(lo, rbytes(prof / "loadorder.txt"))
-        ctx = SimpleNamespace(mo2=mo2, profile_dir=prof)
-        disabled = ag.disable_partial_lod_chain(ctx)
+        disabled = ag.disable_partial_lod_chain(SimpleNamespace(mo2=mo2, profile_dir=prof))
         ae(
             (["DynDOLOD Output"], ["*Base.esp"], ["Base.esp"],),
             (disabled, rtxt(prof / "plugins.txt").splitlines(), rtxt(prof / "loadorder.txt").splitlines(),),

@@ -8,8 +8,13 @@ from easynpc_fixture import facegeom, make_bsa; from fixture import FakeMO2, put
 from modops_vfs_engine import PGPATCHER_RERUN_TOKEN, gate_line, pgpatcher_purple_signature, purple_gate, texture_qa
 from test_smoke_sort import real_tes4, tes4
 from _helpers import U32 as u32, group, plugin_bytes, record, strings_file, sub, sub as tsub, z
+_jl = json.loads
 # P3 T4: EasyNPC face check (engine model, race defaults, regression gate) and facegen QA row.
-NPC, RACE, HEAD_DEFAULT, HEAD_HAIR, OUT = 0x800, 0x100, 0x210, 0x211, "NPC Appearances Merged.esp"
+NPC = 0x800
+RACE = 0x100
+HEAD_DEFAULT = 0x210
+HEAD_HAIR = 0x211
+OUT = "NPC Appearances Merged.esp"
 acbs = lambda traits=False: bytes(18) + bytes([1 if traits else 0]) + bytes(5)
 tint = lambda plugin, form: "textures\\actors\\character\\facegendata\\facetint\\%s\\%08x.dds" % (plugin, form)
 race_record = lambda: [(b"EDID", b"R\0"), (b"NAM0", b""), (b"MNAM", b""), (b"HEAD", u32(HEAD_DEFAULT)), (b"FNAM", b""), (b"HEAD", u32(HEAD_DEFAULT))]
@@ -57,7 +62,8 @@ class FaceModelTests(Base):
         self.output(npc(parts=(HEAD_HAIR, HEAD_DEFAULT))); c1 = self.assess()["face_coverage"]
         ae(({"match": 1}, []), (c1["on"], c1["head_candidates"]))
         self.output(npc(parts=(0x212,))); c2 = self.assess()["face_coverage"]
-        self.assertTrue(c2["on"] == {"mismatch": 1} and [r["edid"] for r in c2["head_candidates"]] == ["Tester"] and c2["tint_only"] == 0 and "PNAM" in c2["head_candidates"][0]["fields"])
+        at(c2["on"] == {"mismatch": 1} and [r["edid"] for r in c2["head_candidates"]] == ["Tester"] and c2["tint_only"] == 0
+            and "PNAM" in c2["head_candidates"][0]["fields"])
         self.output(npc() + [(b"TINI", b"\x09\x00")]); c3 = self.assess()["face_coverage"]
         ae((1, 0), (c3["tint_only"], len(c3["head_candidates"])))
         self.output(npc(face_ftst=0x777)); v = chk.assess_output(self.out, "")
@@ -76,7 +82,8 @@ class EngineModelTests(Base):
     def _case(self, setup):
         self.setUp(); setup(); return self.assess()
     def test_engine_provider_archive_and_regression_cases(self):
-        fg, ft = facegeom("skyrim.esm", NPC), tint("skyrim.esm", NPC)
+        fg = facegeom("skyrim.esm", NPC)
+        ft = tint("skyrim.esm", NPC)
         for setup, check in (
             (lambda: (self.mod("Faces", "Faces.esp", npc(face_ftst=0x777), loose=["meshes/actors/character/facegendata/facegeom/faces.esp/00000800.nif", "textures/actors/character/facegendata/facetint/faces.esp/00000800.dds"]), self.output(npc()), self.names.append(OUT)),
              lambda v: ae(({"match": 1}, {"mismatch": 1}), (v["face_coverage"]["on"], v["face_coverage"]["off"]))),
@@ -124,7 +131,9 @@ class FaceForwardTests(Base):
         ae([(("skyrim.esm", "00000800"), "fill.esp", "skyrim.esm")], [(k, w, s) for k, w, s, _ in ff.detect(ff._load_order(self.load_order()))])
         res = ff.run(self.load_order(), self.base, self.state)
         ae(("GENERATED", ["skyrim.esm:00000800"]), (res["status"], res["npcs"]))
-        folder, plugin = self.mods / ff.MOD, self.mods / ff.MOD / ff.PLUGIN; data = rbytes(plugin)
+        folder = self.mods / ff.MOD
+        plugin = self.mods / ff.MOD / ff.PLUGIN
+        data = plugin.read_bytes()
         at(struct.unpack_from("<I", data, 8)[0] & 0x200 and ff.owned(folder) and ff.read_tes4(io.BytesIO(data), len(data))["masters"] == ["Skyrim.esm",
             "Gone.esp", "Patch.esp", "Fill.esp"])
         mine = ff._raw_npcs(plugin, {("skyrim.esm", "00000800")})[("skyrim.esm", "00000800")][1]
@@ -136,8 +145,9 @@ class FaceForwardTests(Base):
         ae("CURRENT", ff.run(self.load_order(), self.base, self.state)["status"])
         put(self.mods / "Patch" / "Patch.esp", (self.mods / "Patch" / "Patch.esp").read_bytes() + b"\x00")
         self.assertNotEqual("CURRENT", ff.run(self.load_order(), self.base, self.state)["status"])
-        fill = self.mods / 'Fill/Fill.esp'
-        d, b4 = bytearray(rbytes(fill)), fill.stat().st_mtime_ns; d[-1] ^= 0x01
+        d = bytearray(rbytes((fill := self.mods / 'Fill/Fill.esp')))
+        b4 = fill.stat().st_mtime_ns
+        d[-1] ^= 0x01
         put(fill, bytes(d)); os.utime(fill, ns=(b4 + 10**9, b4 + 10**9))
         self.assertNotEqual("CURRENT", ff.run(self.load_order(), self.base, self.state)["status"])
     def test_registration_localized_order_cleanup_foreign_and_disabled(self):
@@ -145,8 +155,7 @@ class FaceForwardTests(Base):
         ae("GENERATED", ff.run(self.load_order(), self.base, self.state)["status"])
         built = (self.mods / ff.MOD / ff.PLUGIN).stat().st_mtime_ns
         self.names = self.names + [ff.PLUGIN, "Synthesis.esp"]
-        sec = ff.run(self.load_order(), self.base, self.state)
-        ae(("CURRENT", built), (sec["status"], (self.mods / ff.MOD / ff.PLUGIN).stat().st_mtime_ns))
+        ae(("CURRENT", built), (ff.run(self.load_order(), self.base, self.state)["status"], (self.mods / ff.MOD / ff.PLUGIN).stat().st_mtime_ns))
         extra = [(b"SPLO", u32(0x03000800)), (b"ZNAM", u32(0x1)), (b"NAM5", b"AA"), (b"CRIF", b"BBBB")]
         write_plugin(self.mods / 'Fill/Fill.esp', ["Skyrim.esm", "Gone.esp", "Patch.esp"], {b"NPC_": {NPC: self.subs([0x01000800], extra)}})
         ff.run(self.load_order(), self.base, self.state)
@@ -186,7 +195,8 @@ class FaceForwardProfileTests(FakeMO2, unittest.TestCase):
         at("+" + ff.MOD in mods and active == ["ZZ-Base.esp", "AA-Fill.esp", "AA-Forward.esp"])
         self.rows("modlist.txt", ["-" + ff.MOD, "+" + tr.FILL_MOD, "+Provider"])
         modops.write_profile(self.ctx, self.entries)
-        self.assertTrue("-" + ff.MOD in (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines() and "*AA-Forward.esp" not in (self.ctx.profile_dir / "plugins.txt").read_text("utf-8").splitlines())
+        at("-" + ff.MOD in (self.ctx.profile_dir / "modlist.txt").read_text("utf-8").splitlines()
+            and "*AA-Forward.esp" not in (self.ctx.profile_dir / "plugins.txt").read_text("utf-8").splitlines())
         self.rows("plugins.txt", ["*ZZ-Base.esp", "*" + ff.PLUGIN, "*AA-Fill.esp"]); orig = ff.run
         ff.run = lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("simulated"))
         try: self.assertIsNone(modops.go_face_forward(self.ctx, self.entries))
@@ -194,7 +204,7 @@ class FaceForwardProfileTests(FakeMO2, unittest.TestCase):
         ae(["*ZZ-Base.esp", ff.PLUGIN, "*AA-Fill.esp"], rtxt(self.pf("plugins.txt")).splitlines())
     def test_current_status_repairs_only_out_of_order_profile(self):
         folder = self.mp(ff.MOD)
-        current = {"status": "CURRENT", "changed": False, "npcs": ["skyrim.esm:00000800"]}
+        current = _jl('{"status":"CURRENT","changed":false,"npcs":["skyrim.esm:00000800"]}')
         modops.write_profile(self.ctx, self.entries)
         with po(ff, "run", current), po(modops, "write_profile", wraps=modops.write_profile) as wp:
             ae(("CURRENT", 0), (modops.go_face_forward(self.ctx, self.entries)["status"], wp.call_count))
@@ -275,8 +285,7 @@ class FillViewTests(_fill.ChtFillGoSmoke):
             mods = rtxt(profile / "modlist.txt").splitlines()
             ae((["", "# Generated by Dragon Break Workshop", "+" + ff.MOD, "+" + tr.FILL_MOD], 1), (mods[:4], mods.count("+" + ff.MOD)))
             for fn in ("plugins.txt", "loadorder.txt"):
-                rows = [r.lstrip("*") for r in rtxt(profile / fn).splitlines() if r.strip()]
-                ff_pos = rows.index(ff.PLUGIN)
+                ff_pos = (rows := [r.lstrip("*") for r in rtxt(profile / fn).splitlines() if r.strip()]).index(ff.PLUGIN)
                 at(all(rows.index(pl) < ff_pos for pl in fill_plugins), fn)
             ae([], modops.repair_active_masters(self.ctx))
         scramble(first["plugins"]); cached = modops.generate_cht_fill(self.ctx)
@@ -302,10 +311,9 @@ class ContextAndTextureTests(unittest.TestCase):
             ae((["Low", "High"], ["Skyrim.esm", "Mod.esp"], Ctx.game / "Data", "EasyNPC Output"), (ctx["mods_lowest_first"], ctx["plugin_names"],
                 ctx["game_data"], ctx["output_mod"]))
         with tempfile.TemporaryDirectory(prefix="t4t_") as raw:
-            mod = Path(raw)
             memo = {}
             fmt = "meshes/actors/character/facegendata/facegeom/faces.esp/%08x.nif"
-            write_plugin(mod / "Faces.esp", ["Skyrim.esm"], {b"NPC_": {0x01000800: npc(), 0x00000900: npc()}})
+            write_plugin((mod := Path(raw)) / "Faces.esp", ["Skyrim.esm"], {b"NPC_": {0x01000800: npc(), 0x00000900: npc()}})
             ae((None, "FACEGEN_NOT_LOADED", None, None), (tx._facegen_not_loaded(fmt % 0x800, mod, memo), tx._facegen_not_loaded(fmt % 0x900, mod, memo),
                 tx._facegen_not_loaded("meshes/armor/x.nif", mod,
                 memo), tx._facegen_not_loaded("meshes/actors/character/facegendata/facegeom/missing.esp/00000800.nif", mod, memo)))
@@ -348,8 +356,7 @@ class WinnerResolution(Env, unittest.TestCase):
         sc = tr.scan_profile(self.ctx)
         ae((["unofficial skyrim special edition patch.esp", "Adamant.esp"], ["Destruction"], "Adamant.esp"),
             ([p["name"] for p in sc.parsed if p["name"] != "Skyrim.esm"], [g["text"] for g in sc.gaps], sc.parsed[sc.gaps[0]["parsed"]]["name"]))
-        hand = self.base / "hand.json"
-        wjson(hand, {"entries": {"Destruction": "毀滅系法術"}})
+        wjson((hand := self.base / "hand.json"), {"entries": {"Destruction": "毀滅系法術"}})
         res = tr.cht_pipeline(self.ctx, self.base / "o2", hand)
         ae((1, 1, 0), (res["coverage"]["before"]["EN"], res["fill"]["records"], res["coverage"]["after"]["EN"]))
         self.mod("Adamant", {"Adamant.esp": plugin([avif(0x45A, "Zzzz Unlisted Skill")], ["Skyrim.esm"])})
@@ -438,15 +445,18 @@ class HoistingFirstGoAndDynDolod(Env, unittest.TestCase):
         self.profile(["B"], ["B.esp", "Missing.esm"])
         ae([], conflicts.load_order_problems(self.ctx.profile_dir, self.visible()))
         ae(["Skyrim.esm", "HearthFires.esm", "Dragonborn.esm", "ccFish.esm", "ccCurios.esm", "Embers XD.esm"],
-                         conflicts.effective_load_order(["Dragonborn.esm", "Embers XD.esm", "HearthFires.esm", "ccCurios.esm", "Skyrim.esm", "ccFish.esm"], {}, implicit=["Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm", "ccFish.esm", "ccCurios.esm"]))
+                         conflicts.effective_load_order(["Dragonborn.esm", "Embers XD.esm", "HearthFires.esm", "ccCurios.esm", "Skyrim.esm", "ccFish.esm"],
+                             {}, implicit=_jl(
+                             '["Skyrim.esm","Update.esm","Dawnguard.esm","HearthFires.esm","Dragonborn.esm","ccFish.esm","ccCurios'
+                             '.esm"]'
+                         )))
     def test_first_go_sequence_and_dyndolod_ownership(self):
         stale = plugin([avif(0x900, "Old")], ["Skyrim.esm"], flags=ESL)
         fresh = plugin([avif(0x900, "Fresh")], ["Skyrim.esm", "Inigo.esp"])
         self.mod("zz - Stale CHT Overlay", {self.NAME: stale})
         self.mod("EasyNPC Output", {self.NAME: fresh, ".modops-autogen.json": json.dumps({"files": {self.NAME: hashlib.sha256(fresh).hexdigest()}})})
         self.mod("Inigo", {"Inigo.esp": plugin(masters=["Skyrim.esm"])})
-        mods = ["zz - Stale CHT Overlay", "EasyNPC Output", "Inigo"]
-        self.profile(mods, [self.NAME, "Inigo.esp"])
+        self.profile((mods := ["zz - Stale CHT Overlay", "EasyNPC Output", "Inigo"]), [self.NAME, "Inigo.esp"])
         ae([], conflicts.load_order_problems(self.ctx.profile_dir, self.visible()))
         modops.hide_stale_generator_copies(self.ctx)
         ae(1, len(conflicts.load_order_problems(self.ctx.profile_dir, self.visible())))
@@ -473,8 +483,7 @@ purple = lambda mod, mesh="meshes/a.nif": {"severity": "PURPLE", "mod": mod, "me
 class AllowlistData(unittest.TestCase):
     def test_allowlist_entries_rows_and_triaged_mods(self):
         allowed = tx._allowed_texture_references()
-        data = rjson(ALLOWLIST)
-        ae((len(data["entries"]), 6), (len(allowed), sum(1 for k in allowed if k[0] == "emissive gemstones 1.0 - subtle")))
+        ae((len(rjson(ALLOWLIST)["entries"]), 6), (len(allowed), sum(1 for k in allowed if k[0] == "emissive gemstones 1.0 - subtle")))
         at(len(allowed) > 150 and all(len(r) > 20 for r in allowed.values()) and ("photo mode 3.0.4 1.7.99+", "meshes/photomode/fullscreen01.nif",
             "textures/screenshots/screenshot_0.dds") in allowed)
         mods = {k[0] for k in allowed}
@@ -508,7 +517,10 @@ class RunTextureQa(FakeMO2, unittest.TestCase):
     def test_go_prints_gate_persists_and_handles_errors(self):
         _, text = self.run_with({"schema": "modops.textures.v2", "status": "COMPLETE", "purple_count": 1, "degraded_count": 0, "unreachable_count": 0, "scanned_meshes": 1, "rows": [purple("PGPatcher Output")]})
         saved = rjson(self.pf("modops-textures.json"))
-        res, text2 = self.run_with({"schema": "modops.textures.v2", "status": "COMPLETE", "purple_count": 0, "degraded_count": 3, "unreachable_count": 9, "scanned_meshes": 1, "rows": []})
+        res, text2 = self.run_with(_jl(
+            '{"schema":"modops.textures.v2","status":"COMPLETE","purple_count":0,"degraded_count":3,"unreachable_'
+            'count":9,"scanned_meshes":1,"rows":[]}'
+        ))
         at(
             ("GATE purple outside allowlist 1 FAIL" in text and "GATE purple outside allowlist 0 PASS" in text2)
             and (("FAIL", 1, 1, "PASS")) == ((saved["purple_gate"], saved["purple_outside_allowlist"], saved["purple_pgpatcher"], res["purple_gate"]))
@@ -521,33 +533,46 @@ class CatalogueAndOrder(unittest.TestCase):
         entries = json.loads((Path(__file__).resolve().parents[1] / 'config/modlist-catalog.json').read_text("utf-8"))["entries"]
         allowed = tx._allowed_texture_references()
         mods = {k[0] for k in allowed}
-        cozy, kagouti, mead, v68, key = next(e for e in entries if e["name"] == "Cozy Campfires 1.0"), next(e for e in entries if e["name"].startswith("Kagoutis and Guars- Mihail")), next(e for e in entries if e["name"].startswith("Xocco3's Mead")), next(e for e in entries if e["name"].startswith("V68 T0 - Torch Permanent")), next(k for k in allowed if k[0].startswith("get on with it"))
-        got = pgpatcher_priority(["ModOps - CHT Fill", "ModOps - CHT Lstring Repair", "A", "B", "DynDOLOD Output - E115", "Mid", "EasyNPC Output", "Z", "PGPatcher Output"])
-        self.assertEqual((8, 8, {"meshes/actors/character/facegendata/facegeom/dawnguard.esm/000093a1.nif", "textures/actors/character/facegendata/facetint/dawnguard.esm/000093a1.dds", "textures/actors/character/facegendata/facetint/dawnguard.esm/000093a1.tga"},
-                          ["meshes/clutter/common/torchpermanent01.nif"], ["ModOps - CHT Fill", "ModOps - CHT Lstring Repair", "DynDOLOD Output - E115", "EasyNPC Output", "PGPatcher Output", "A", "B", "Mid", "Z"], ["A", "B"], got,
+        cozy = next(e for e in entries if e["name"] == "Cozy Campfires 1.0")
+        kagouti = next(e for e in entries if e["name"].startswith("Kagoutis and Guars- Mihail"))
+        mead = next(e for e in entries if e["name"].startswith("Xocco3's Mead"))
+        v68 = next(e for e in entries if e["name"].startswith("V68 T0 - Torch Permanent"))
+        key = next(k for k in allowed if k[0].startswith("get on with it"))
+        got = pgpatcher_priority(_jl(
+            '["ModOps - CHT Fill","ModOps - CHT Lstring Repair","A","B","DynDOLOD Output - E115","Mid","EasyNPC O'
+            'utput","Z","PGPatcher Output"]'
+        ))
+        ae((8, 8, {
+            "meshes/actors/character/facegendata/facegeom/dawnguard.esm/000093a1.nif",
+            "textures/actors/character/facegendata/facetint/dawnguard.esm/000093a1.dds",
+            "textures/actors/character/facegendata/facetint/dawnguard.esm/000093a1.tga",
+        },
+                          ["meshes/clutter/common/torchpermanent01.nif"], _jl(
+                              '["ModOps - CHT Fill","ModOps - CHT Lstring Repair","DynDOLOD Output - E115","EasyNPC Output","PGPatc'
+                              'her Output","A","B","Mid","Z"]'
+                          ), ["A", "B"], got,
                           ["TexGen Output - E114", "xLODGen Terrain Output - E113", "PGPatcher Output", "Alpha", "EasyNPC Output Backup", "DynDOLOD Output Old"]),
                          (len(cozy["exclude_files"]), len(modops.normalized_exclusions(cozy)), set(modops.normalized_exclusions(kagouti)), modops.normalized_exclusions(v68), got, pgpatcher_priority(["A", "B"]), pgpatcher_priority(got),
                           pgpatcher_priority(["Alpha", "EasyNPC Output Backup", "TexGen Output - E114", "xLODGen Terrain Output - E113", "DynDOLOD Output Old", "PGPatcher Output"])))
-        self.assertTrue("cozy campfires 1.0" not in mods and not any("torch permanent" in m for m in mods) and mead["enabled"] is False and mead["keep_installed"] is True and (mead.get("disabled_reason") or mead["exclude_reason"]) and not any(k[0].startswith("xocco3") for k in allowed) and allowed[key].startswith("unverified, vanilla placement"))
+        at("cozy campfires 1.0" not in mods and not any("torch permanent" in m for m in mods) and mead["enabled"] is False and mead["keep_installed"] is True
+            and (mead.get("disabled_reason") or mead["exclude_reason"]) and not any(k[0].startswith("xocco3") for k in allowed)
+            and allowed[key].startswith("unverified, vanilla placement"))
 class LocalExclusionAndProfile(FakeMO2, unittest.TestCase):
     def test_local_exclude_files_and_non_local(self):
         mod = self.mp('Local Torch')
         nexus = self.mp('Nexus Mod/meshes')
-        broken = mod / 'meshes/torch.nif'
-        kept = mod / 'meshes/off.nif'
-        for p in (broken, kept, nexus / "a.nif"):
+        for p in ((broken := mod / 'meshes/torch.nif'), (kept := mod / 'meshes/off.nif'), nexus / "a.nif"):
             put(p, b"nif")
-        entry = {"name": "Local Torch", "kind": "local", "enabled": True, "exclude_files": ["meshes/torch.nif"]}
+        entry = _jl('{"name":"Local Torch","kind":"local","enabled":true,"exclude_files":["meshes/torch.nif"]}')
         with po(modops, "snapshot") as snap:
             ae((1, []), (len(modops.hide_excluded_local_files(self.ctx, [entry])), modops.hide_excluded_local_files(self.ctx, [entry])))
             snap.assert_called_once(); ae([broken], snap.call_args.kwargs["mod_files"])
         at(not broken.exists() and rbytes(mod / "meshes" / "torch.nif.mohidden") == b"nif" and kept.is_file())
-        ae(([], True), (modops.hide_excluded_local_files(self.ctx, [{"name": "Nexus Mod", "kind": "nexus", "exclude_files": ["meshes/a.nif"]}]),
+        ae(([], True), (modops.hide_excluded_local_files(self.ctx, [_jl('{"name":"Nexus Mod","kind":"nexus","exclude_files":["meshes/a.nif"]}')]),
             (nexus / "a.nif").is_file()))
     def test_write_profile_puts_pgpatcher_output_above_ordinary_mods(self):
-        names = ["Alpha", "Beta", "DynDOLOD Output - E115", "PGPatcher Output", "Gamma"]
         entries = []
-        for i, n in enumerate(names):
+        for i, n in enumerate(["Alpha", "Beta", "DynDOLOD Output - E115", "PGPatcher Output", "Gamma"]):
             md(self.mp(n))
             entries.append(self.entry(n, priority=i, kind="generated" if "Output" in n else "local"))
         modops.write_profile(self.ctx, entries)
@@ -557,7 +582,7 @@ class LocalExclusionAndProfile(FakeMO2, unittest.TestCase):
 class LocalHidden(FakeMO2, unittest.TestCase):
     def test_existing_mohidden(self):
         folder = self.mp('Local Torch/meshes'); md(folder)
-        row = {"name": "Local Torch", "kind": "local", "enabled": True, "exclude_files": ["meshes/torch.nif"]}
+        row = _jl('{"name":"Local Torch","kind":"local","enabled":true,"exclude_files":["meshes/torch.nif"]}')
         put(folder / "torch.nif", b"new"); put(folder / "torch.nif.mohidden", b"old")
         out = io.StringIO()
         with po(modops, "snapshot") as snap, redirect_stdout(out): hidden = modops.hide_excluded_local_files(self.ctx, [row])
@@ -586,7 +611,8 @@ class TextureTierGo(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp(); md(self.ctx.profile_dir)
         self.entries = [self.entry("Tex Mod", kind="nexus", modid=7, fileid=300, archive="old.7z",
-                                   variants={"1K": 100, "2K": {"fileid": 200, "archive": "two.7z"}, "4K": {"fileid": 300, "archive": "four.7z"}}), self.entry("Plain Mod")]
+                                   variants=_jl('{"1K":100,"2K":{"fileid":200,"archive":"two.7z"},"4K":{"fileid":300,"archive":"four.7z"}}')), self.entry(
+                                       "Plain Mod")]
         self.catalog(self.entries); self.raw = rbytes(self.base / "catalog.json")
     facts = lambda self, vram_gib, height: {"vram_bytes": None if vram_gib is None else vram_gib * GIB, "display_height": height}
     def run_tier(self, hardware):
@@ -621,8 +647,7 @@ class TextureTierGo(FakeMO2, unittest.TestCase):
         at((next(r for r in rows_s if r["name"] == "Stale Mod")["fileid"], self.ctx._texture_stale) == (999, ["Stale Mod"]) and "1 stale_variant_map" in out_s)
     def test_install_decisions_optional_4k_and_reinstall_markers(self):
         self.run_tier(self.facts(12, 1080))
-        tex = next(r for r in modops.read_catalogue(self.ctx) if r["name"] == "Tex Mod")
-        ae(200, tex["fileid"]); folder = self.mp('Tex Mod')
+        ae(200, (tex := next(r for r in modops.read_catalogue(self.ctx) if r["name"] == "Tex Mod"))["fileid"]); folder = self.mp('Tex Mod')
         md(folder)
         wjson(folder / ".modops-install.json", {"fileid": 300, "install_rule_inputs": modops.install_rule_inputs(self.ctx.rules, tex)})
         with po(modops, "missing_payload", False), po(modops, "_install_transform_wrong", False), \
@@ -636,8 +661,7 @@ class TextureTierGo(FakeMO2, unittest.TestCase):
         t_keep = next(r for r in rows if r["name"] == "Tex Mod")
         ae((200, "two.7z", 0, True, [("Tex Mod", 300)]),
                          (t_keep["fileid"], t_keep["archive"], probe.call_args.kwargs["wait_seconds"], probe.call_args.kwargs["inventory_only"], [(o["name"], o["fileid"]) for o in self.ctx._texture_optional]))
-        page = self.base / "click.html"
-        fixture.click_page([t_keep], page, optional=self.ctx._texture_optional)
+        fixture.click_page([t_keep], (page := self.base / "click.html"), optional=self.ctx._texture_optional)
         pt = rtxt(page)
         at("<h3>畫質升級" in pt and "file_id=300" in pt); self.setUp()
         self.installed(200)

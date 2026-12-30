@@ -6,6 +6,8 @@ from unittest import mock
 import fixture  # noqa: F401
 import modops_autodebug as ad, modops_fastpath as fp, modops_loggates as lg, modops_mcm as mcm
 import modops_rules as rules, modops_sort as ms, modops_sources as sources, modops_stability as st
+import json
+_jl = json.loads
 
 def _put(path, data=b""):
     put(path, data.encode("utf-8") if isinstance(data, str) else data)
@@ -34,8 +36,7 @@ class PropertyW22Invariants(unittest.TestCase):
                         _put(sub / names[i] / rel, f"{trial}-{i}-{k}")
                         shared.setdefault(rel, []).append(names[i])
                 # high_first respects PBR baseline below specialized PBR and SOURCES/REPAIR_MOD at bottom
-                mid = names[:8]
-                rng.shuffle(mid)
+                rng.shuffle((mid := names[:8]))
                 hi = ["Tomato's Solitude PBR", *mid, "Static Mesh Improvement Mod - SMIM PBR 2.1", "Vanilla PBR AIO 1.33.1", ms.SOURCES, ms.REPAIR_MOD]
                 places = {n: (rng.randint(1, 10), "") for n in hi}
                 # Include case-mismatched rules (CE-1)
@@ -44,9 +45,7 @@ class PropertyW22Invariants(unittest.TestCase):
                 pos = {m: idx for idx, m in enumerate(grouped)}  # lowest priority first
                 # Every shared file must keep the exact same highest-priority winner as hi
                 for rel, providers in shared.items():
-                    expected_winner = min(providers, key=hi.index)
-                    actual_winner = max(providers, key=pos.__getitem__)
-                    ae(expected_winner, actual_winner, (trial, rel))
+                    ae(min(providers, key=hi.index), max(providers, key=pos.__getitem__), (trial, rel))
                 # Case-insensitive rule order must be preserved
                 if c_rules:
                     a = mid[0]
@@ -65,13 +64,11 @@ class PropertyW22Invariants(unittest.TestCase):
         rng = random.Random(42)
         base_items = [(f"mods/M{i}/meshes/a{j}.nif", f"{i * 100 + j}:1000") for i in range(6) for j in range(5)]
         with tempfile.TemporaryDirectory() as td:
-            prof = Path(td) / "prof"
-            _put(prof / "modlist.txt", "+M0\n+M1\n")
+            _put((prof := Path(td) / "prof") / "modlist.txt", "+M0\n+M1\n")
             ctx = SimpleNamespace(profile_dir=prof)
             ref = None
             for _ in range(20):
-                shuffled = list(base_items)
-                rng.shuffle(shuffled)
+                rng.shuffle((shuffled := list(base_items)))
                 with po(rules, "inputs", dict(shuffled)):
                     got = fp.install_digests(ctx)
                 if ref is None:
@@ -82,8 +79,7 @@ class PropertyW22Invariants(unittest.TestCase):
     def test_prop_trp_dlssg_and_preset_id_and_minidump_and_graphql_bound(self):
         rng = random.Random(99)
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            ctx = SimpleNamespace(ini=root / "ini")
+            ctx = SimpleNamespace(ini=(root := Path(td)) / "ini")
             for n in range(0, 10):
                 _put(ctx.ini / "SKSE/TheosRenderPipeline.log", f"TheosRenderPipeline v0-8-1-0\nruntime DLSS-G state status=0 actuallyPresented={n} maxGenerated=5\n")
                 ae(n >= 2, lg.frame_generation_enabled(ctx, 0), n)
@@ -120,8 +116,7 @@ class PropertyW22Invariants(unittest.TestCase):
             r1 = rules.inputs(ctx, "pgpatcher")
             # Reversing plugin order must change ~archive order for A - Meshes.bsa / B - Meshes.bsa (CE-6)
             _put(ctx.profile_dir / "plugins.txt", "*B.esp\n*A.esp\n")
-            r2 = rules.inputs(ctx, "pgpatcher")
-            self.assertNotEqual(r1["~archive order"], r2["~archive order"])
+            self.assertNotEqual(r1["~archive order"], rules.inputs(ctx, "pgpatcher")["~archive order"])
 
     def test_prop_ssedisplaytweaks_utf8_and_utf16_bom_stripped(self):
         with tempfile.TemporaryDirectory() as td:
@@ -134,11 +129,9 @@ class PropertyW22Invariants(unittest.TestCase):
             _put(ctx.mo2 / "mods/Base/SKSE/Plugins/EngineFixes.toml", "[Patches]\nbFormCaching = true\n")
             base_ini = _put(ctx.mo2 / "mods/Base/SKSE/Plugins/SSEDisplayTweaks.ini", b"\xef\xbb\xbf[Main]\nLogLevel = info\n[Render]\nFullscreen = true\n")
             custom_ini = _put(ctx.mo2 / "mods/Custom/SKSE/Plugins/SSEDisplayTweaks_Custom.ini", "[Render]\nFramerateLimit = 60\n".encode("utf-16"))
-            hw = {"width": 3840, "height": 2160, "refresh_hz": 240, "vrr": True, "gpu": "NVIDIA GeForce RTX 5090"}
-            st.tune(ctx, hardware=hw)
+            st.tune(ctx, hardware=_jl('{"width":3840,"height":2160,"refresh_hz":240,"vrr":true,"gpu":"NVIDIA GeForce RTX 5090"}'))
             for p in (base_ini, custom_ini):
-                raw = rbytes(p)
-                af(raw.startswith((b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")), p.name)
+                af((raw := rbytes(p)).startswith((b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")), p.name)
                 ain("[Render]", raw.decode("utf-8"))
 
     def test_prop_lean_auto_prune_preserves_vfs_and_protects_generators(self):
@@ -170,23 +163,19 @@ class PropertyW22Invariants(unittest.TestCase):
             _put(ctx.mo2 / "mods/ShadowedWithEsp/.modops-install.json", '{"ok":true}')
             _put(ctx.mo2 / "mods/ShadowedWithEsp" / pool[0], b"loser")
             _put(ctx.mo2 / "mods/ShadowedWithEsp/keep.esp", b"TES4")
-            entries = [
-                {"name": "PGPatcher Output", "kind": "generated", "enabled": True},
-                {"name": "Winner", "kind": "nexus", "enabled": True},
-                {"name": "SourceForGen", "kind": "nexus", "enabled": True},
-                {"name": "ShadowedAsset", "kind": "nexus", "enabled": True},
-                {"name": "ShadowedWithEsp", "kind": "nexus", "enabled": True},
-                {"name": "RetiredOwned", "kind": "nexus", "enabled": False},
-                {"name": "UserUnowned", "kind": "nexus", "enabled": False},
-            ]
+            entries = _jl(
+                '[{"name":"PGPatcher Output","kind":"generated","enabled":true},{"name":"Winner","kind":"nexus","enab'
+                'led":true},{"name":"SourceForGen","kind":"nexus","enabled":true},{"name":"ShadowedAsset","kind":"nex'
+                'us","enabled":true},{"name":"ShadowedWithEsp","kind":"nexus","enabled":true},{"name":"RetiredOwned",'
+                '"kind":"nexus","enabled":false},{"name":"UserUnowned","kind":"nexus","enabled":false}]'
+            )
             _put(ctx.catalogue, json.dumps({"entries": entries}))
             _put(ctx.profile_dir / "modlist.txt", "+PGPatcher Output\n+Winner\n+SourceForGen\n+ShadowedAsset\n+ShadowedWithEsp\n-RetiredOwned\n-UserUnowned\n")
             def vfs_snapshot():
                 out = {}
                 for ln in reversed(rtxt(ctx.profile_dir / "modlist.txt").splitlines()):
                     if not ln.startswith("+"): continue
-                    base = ctx.mo2 / "mods" / ln[1:]
-                    if not base.is_dir(): continue
+                    if not (base := ctx.mo2 / "mods" / ln[1:]).is_dir(): continue
                     for p in base.rglob("*"):
                         if p.is_file() and not p.name.startswith(".modops-"): out[p.relative_to(base).as_posix().casefold()] = rbytes(p)
                 return out
@@ -204,23 +193,23 @@ class PropertyW22Invariants(unittest.TestCase):
     def test_prop_w25_hw_update_order_and_crash_guards(self):
         import modops, modops_hardware as hw, modops_lod as lod, modops_nexus_api as nx, modops_vfs_engine as vfs, modops_worldqa as wqa
         # 1. newer_files blocks UPDATE hotfix over MAIN and blocks 4K->2K downgrade
-        entry = {"name": "Caves PBR", "file_name": "Exist's Caves PBR - 4k", "fileid": 100, "version": "1.0"}
+        entry = _jl('{"name":"Caves PBR","file_name":"Exist\'s Caves PBR - 4k","fileid":100,"version":"1.0"}')
         files = [
-            {"fileId": 101, "name": "Exist's Caves PBR - 2k", "version": "1.1", "category": "MAIN"},
-            {"fileId": 102, "name": "Exist's Caves PBR Hotfix", "version": "1.2", "category": "UPDATE"},
-            {"fileId": 103, "name": "Exist's Caves PBR - 4k", "version": "1.1", "category": "MAIN"},
+            _jl('{"fileId":101,"name":"Exist\'s Caves PBR - 2k","version":"1.1","category":"MAIN"}'),
+            _jl('{"fileId":102,"name":"Exist\'s Caves PBR Hotfix","version":"1.2","category":"UPDATE"}'),
+            _jl('{"fileId":103,"name":"Exist\'s Caves PBR - 4k","version":"1.1","category":"MAIN"}'),
         ]
         picked = nx.newer_files(entry, files, "1.0", 100)
         ae([103], [f["fileId"] for f in picked])
         # 2. 1K variant falls back to 2K instead of 4K; _apply_variant_row preserves version/file_name on raw int
-        row = {"name": "Tex", "modid": 1, "fileid": 40, "file_name": "Tex 4K", "version": "2.0", "variants": {"4k": 40, "2k": 20}}
+        row = _jl('{"name":"Tex","modid":1,"fileid":40,"file_name":"Tex 4K","version":"2.0","variants":{"4k":40,"2k":20}}')
         ch, _ = modops.texture_variants([row], "1K")
         ae(20, ch[0]["planned_fileid"])
         modops._apply_variant_row(row, 20, {}, 40, {})
         ae((20, "Tex 4K"), (row["fileid"], row["file_name"]))
         # 3. Hardware guards: gpu=None safe, RTX 4090D/5090D matched, RX 580 rejected, cpu_isa valid
-        ain("refuse", hw.plan_pc({"ram_gib": 32, "gpu": None, "display": {}, "build": 22631, "arm64": False},
-            scale_cfg={"texture_tiers": {"4K": {"min_vram_gib": 20}, "2K": {"min_vram_gib": 10}}}))
+        ain("refuse", hw.plan_pc(_jl('{"ram_gib":32,"gpu":null,"display":{},"build":22631,"arm64":false}'),
+            scale_cfg={"texture_tiers": _jl('{"4K":{"min_vram_gib":20},"2K":{"min_vram_gib":10}}')}))
         self.assertIsNotNone(hw.FG_GPU_RE.search("NVIDIA GeForce RTX 4090D"))
         self.assertIsNotNone(hw.FG_GPU_RE.search("NVIDIA GeForce RTX 5090D"))
         self.assertIsNone(hw.FG_GPU_RE.search("AMD Radeon RX 580"))
@@ -235,8 +224,7 @@ class PropertyW22Invariants(unittest.TestCase):
         # 5. Crash triage ignores CrashLogger.dll and prefers real mod over ModOps - CHT Fill
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            ctx = SimpleNamespace(mo2=root / "mo2", profile_dir=root / "mo2/profiles/P")
-            md(ctx.profile_dir)
+            md((ctx := SimpleNamespace(mo2=root / "mo2", profile_dir=root / "mo2/profiles/P")).profile_dir)
             _put(ctx.mo2 / "mods/Crash Logger 1.27.0/SKSE/Plugins/CrashLogger.dll", b"MZ")
             _put(ctx.mo2 / "mods/BadDll/SKSE/Plugins/BadMod.dll", b"MZ")
             _put(ctx.profile_dir / "modlist.txt", "+Crash Logger 1.27.0\n+BadDll\n")
@@ -246,20 +234,28 @@ class PropertyW22Invariants(unittest.TestCase):
     def test_prop_w26_hands_off_fomod_c1_vram_and_settle(self):
         import json, unittest.mock, modops_add as add, modops_c1 as c1, modops_combat_qa as cqa, modops_systemone as s1
         # 1. FOMOD CPU ISA auto-selection & tier-first before MARKED
-        isa_group = {"group_type": "SelectExactlyOne", "candidates": [{"name": "AVX (recommended)"}, {"name": "AVX2"}, {"name": "AVX-512"}, {"name": "No-AVX"}]}
+        isa_group = _jl(
+            '{"group_type":"SelectExactlyOne","candidates":[{"name":"AVX (recommended)"},{"name":"AVX2"},{"name":'
+            '"AVX-512"},{"name":"No-AVX"}]}'
+        )
         ae((['AVX-512'], ['AVX2'], ['No-AVX']),
             (s1.decide_fomod_choice({'name': 'FSMP'}, isa_group, texture_tier='4K', cpu_isa='avx512'),
             s1.decide_fomod_choice({'name': 'FSMP'}, isa_group, texture_tier='4K', cpu_isa='avx2'),
             s1.decide_fomod_choice({'name': 'FSMP'}, isa_group, texture_tier='4K', cpu_isa='none')))
-        tex_group = {"group_type": "SelectExactlyOne", "candidates": [{"name": "4K"}, {"name": "2K"}, {"name": "1K"}]}
+        tex_group = _jl('{"group_type":"SelectExactlyOne","candidates":[{"name":"4K"},{"name":"2K"},{"name":"1K"}]}')
         ae(["2K"], s1.decide_fomod_choice({"name": "Tex"}, tex_group, texture_tier="2K"))
         # 2. C1 ladder skips fg-on when fg_capable=False
         seen = []
-        cfg = {"fg_ratio_max": 1.25, "presets": [{"name": "high", "ini": {}, "cs": {"Upscaling": {"frameGenerationMode": 0}}, "cs2": {}}]}
-        rep = c1.run_ladder(cfg, run=lambda: (seen.append(1), {"status": "PASS", "c1": {"fg": False, "vistas": [{"key": k, "status": "PASS", "frame_time": {"p1_low_fps": 60, "median_fps": 80, "avg_fps": 80, "max_frame_ms": 20}} for k in ("whiterun", "riften", "windhelm")]}})[1], apply=lambda p: None, save=lambda r: None, readback=lambda: {"status": "PASS"}, fg_capable=False)
+        cfg = {"fg_ratio_max": 1.25, "presets": [_jl('{"name":"high","ini":{},"cs":{"Upscaling":{"frameGenerationMode":0}},"cs2":{}}')]}
+        rep = c1.run_ladder(cfg, run=lambda: (seen.append(1), {"status": "PASS", "c1": {"fg": False, "vistas": [{"key": k, "status": "PASS", "frame_time": _jl(
+            '{"p1_low_fps":60,"median_fps":80,"avg_fps":80,"max_frame_ms":20}'
+        )} for k in ("whiterun", "riften", "windhelm")]}})[1], apply=lambda p: None, save=lambda r: None, readback=lambda: {"status": "PASS"}, fg_capable=False)
         ae((1, 'PASS'), (len(seen), rep['status']))
         # 3. pgpatcher_priority keeps generated layers above PGPatcher/BodySlide/Pandora when PGPatcher Output is present
-        ordered = ms.pgpatcher_priority(["BodySlide Output", "Pandora Output", "PGPatcher Output", "EasyNPC Output", "ModOps - Conflict Patch", "ModOps - CHT Fill", "Base"])
+        ordered = ms.pgpatcher_priority(_jl(
+            '["BodySlide Output","Pandora Output","PGPatcher Output","EasyNPC Output","ModOps - Conflict Patch","'
+            'ModOps - CHT Fill","Base"]'
+        ))
         at(
             (ordered.index('ModOps - CHT Fill') < ordered.index('PGPatcher Output'))
             and (ordered.index('ModOps - Conflict Patch') < ordered.index('PGPatcher Output'))
@@ -271,10 +267,9 @@ class PropertyW22Invariants(unittest.TestCase):
         # 5. modops_add.settle ignores code==3 waits and substring false-matches
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            ctx = SimpleNamespace(mo2=root / "mo2", profile_dir=root / "mo2/profiles/P", catalogue=root / "cat.json", lang="zh")
-            md(ctx.profile_dir)
+            md((ctx := SimpleNamespace(mo2=root / "mo2", profile_dir=root / "mo2/profiles/P", catalogue=root / "cat.json", lang="zh")).profile_dir)
             _put(ctx.catalogue, json.dumps({"entries": [{"name": "Ice", "plugins": ["Ice.esp"]}]}))
-            _put(ctx.profile_dir / add.STATE, json.dumps({"pending": [{"names": ["Ice"], "before": []}]}))
+            _put(ctx.profile_dir / add.STATE, json.dumps({"pending": [_jl('{"names":["Ice"],"before":[]}')]}))
             ae(([], []), (add.settle(ctx, 1, 'Service error occurred'), add.settle(ctx, 3, 'Ice failed')))
 
     def test_prop_w27_visual_first_dlss5_spell_and_autodebug(self):
@@ -292,16 +287,23 @@ class PropertyW22Invariants(unittest.TestCase):
             _put(ctx.mo2 / "mods/Base/SKSE/Plugins/CommunityShaders/SettingsUser.json", json.dumps({"Version": "2-0-8-0", "Upscaling": {}}))
             _put(ctx.mo2 / "mods/TRP/SKSE/Plugins/TheosRenderPipeline.dll", b"MZ")
             _put(ctx.mo2 / "mods/TRP/SKSE/Plugins/TheosRenderPipeline.ini", "[Settings]\nUpscaleType=3\nQualityLevel=2\n[FrameGeneration]\nEnabled=false\n[SourceDLSSG]\nNeuralRenderingEnabled=false\nNRBeforeUpscaling=false\nNRModelRate=1\nUIRecomposition=false\n[Performance]\nEnableGPUTimings=true\nDirectDLSSOutput=false\nDirectRCASOutput=false\n")
-            hw = {"width": 3840, "height": 2160, "refresh_hz": 240, "vrr": True, "gpu": "NVIDIA GeForce RTX 5090"}
-            r_ref = st.tune(ctx, dry_run=True, hardware=hw, preset={"name": "reference", "cs": {"Upscaling": {"qualityMode": 0, "frameGenerationMode": 1}}, "cs2": {}})
+            hw = _jl('{"width":3840,"height":2160,"refresh_hz":240,"vrr":true,"gpu":"NVIDIA GeForce RTX 5090"}')
+            r_ref = st.tune(ctx, dry_run=True, hardware=hw,
+                preset=_jl('{"name":"reference","cs":{"Upscaling":{"qualityMode":0,"frameGenerationMode":1}},"cs2":{}}'))
             got_ref = {(s["section"], s["key"]): s["new"] for f in r_ref["files"] if f["path"].endswith("TheosRenderPipeline.ini") for s in f["settings"]}
-            self.assertEqual(("3", "true", "true", "0", "true", "false", "true", "true"), tuple(got_ref[k] for k in (("Settings", "UpscaleType"), ("SourceDLSSG", "NeuralRenderingEnabled"), ("SourceDLSSG", "NRBeforeUpscaling"), ("SourceDLSSG", "NRModelRate"), ("SourceDLSSG", "UIRecomposition"), ("Performance", "EnableGPUTimings"), ("Performance", "DirectDLSSOutput"), ("Performance", "DirectRCASOutput"))))
-            r_q = st.tune(ctx, dry_run=True, hardware=hw, preset={"name": "ultra-gi", "cs": {"Upscaling": {"qualityMode": 1, "frameGenerationMode": 1}}, "cs2": {}})
+            ae(("3", "true", "true", "0", "true", "false", "true", "true"), tuple(got_ref[tuple(k)] for k in _jl(
+                '[["Settings","UpscaleType"],["SourceDLSSG","NeuralRenderingEnabled"],["SourceDLSSG","NRBeforeUpscali'
+                'ng"],["SourceDLSSG","NRModelRate"],["SourceDLSSG","UIRecomposition"],["Performance","EnableGPUTiming'
+                's"],["Performance","DirectDLSSOutput"],["Performance","DirectRCASOutput"]]'
+            )))
+            r_q = st.tune(ctx, dry_run=True, hardware=hw,
+                preset=_jl('{"name":"ultra-gi","cs":{"Upscaling":{"qualityMode":1,"frameGenerationMode":1}},"cs2":{}}'))
             got_q = {(s["section"], s["key"]): s["new"] for f in r_q["files"] if f["path"].endswith("TheosRenderPipeline.ini") for s in f["settings"]}
             ae(("3", "2"), (got_q[("Settings", "UpscaleType")], got_q[("Settings", "QualityLevel")]))  # CS active: no double-upscaling!
             # Standalone TRP without CS maps qualityMode -> UpscaleType=0, QualityLevel=2
             (ctx.mo2 / "mods/Base/SKSE/Plugins/CommunityShaders/SettingsUser.json").unlink()
-            r_no_cs = st.tune(ctx, dry_run=True, hardware=hw, preset={"name": "ultra-gi", "cs": {"Upscaling": {"qualityMode": 1, "frameGenerationMode": 1}}, "cs2": {}})
+            r_no_cs = st.tune(ctx, dry_run=True, hardware=hw,
+                preset=_jl('{"name":"ultra-gi","cs":{"Upscaling":{"qualityMode":1,"frameGenerationMode":1}},"cs2":{}}'))
             got_ncs = {(s["section"], s["key"]): s["new"] for f in r_no_cs["files"] if f["path"].endswith("TheosRenderPipeline.ini") for s in f["settings"]}
             ae(("0", "2"), (got_ncs[("Settings", "UpscaleType")], got_ncs[("Settings", "QualityLevel")]))
         # 2. gate_trp live log verification (PASS w/ DLSS 5 NR + DLSS-G, FAIL on error, UNVERIFIED on missing init)
@@ -315,21 +317,22 @@ class PropertyW22Invariants(unittest.TestCase):
         )
         # 3. SPEL record conflict merging + adversarial FormID/CTDA/EffectItem grammar invariants
         at(('SPEL' in cp.LAYOUT) and ('SPEL' in cp.ORDER))
-        spit = b"\x00" * 32 + struct.pack("<I", 0x00012345)
         at(
-            (2) == (len(cp.decode_sub("SPEL", "SPIT", spit, ["Skyrim.esm"], "ModA.esp")))
+            (2) == (len(cp.decode_sub("SPEL", "SPIT", (b"\x00" * 32 + struct.pack("<I", 0x00012345)), ["Skyrim.esm"], "ModA.esp")))
             and not (cp.same(((b"\x00\x08\x00\x01", (("F", ("moda.esp", 0x800)),)),), ((b"\x00\x08\x00\x01", (("F", ("modb.esp", 0x800)),)),)))
             and (("skyrim.esm", 0x14)) == (cp.resolve(0x14, ["Dawnguard.esm", "Skyrim.esm"], "Mod.esp"))
             and (24) in (cp._ctda_offsets(struct.pack("<B3sfH2siiII", 0, b"\0\0\0", 1.0, 0, b"\0\0", 0, 0, 4, 0x00012345), "SPEL", "CTDA"))
         )
-        e1, e2, m1, c1 = (b"EFID", struct.pack("<I", 0x01000001)), (b"EFID", struct.pack("<I", 0x01000002)), (b"EFIT", b"\0" * 12), (b"CTDA", struct.pack("<B3sfH2siiII", 0, b"\0\0\0", 1.0, 0, b"\0\0", 0, 0, 0, 0))
+        e1 = (b"EFID", struct.pack("<I", 0x01000001))
+        e2 = (b"EFID", struct.pack("<I", 0x01000002))
+        m1 = (b"EFIT", b"\0" * 12)
+        c1 = (b"CTDA", struct.pack("<B3sfH2siiII", 0, b"\0\0\0", 1.0, 0, b"\0\0", 0, 0, 0, 0))
         g1 = cp.groups_of({"type": b"SPEL", "flags": 0, "masters": ["Skyrim.esm"], "own": "A.esp", "subs": [e1, m1, c1, e2, m1]})
         g2 = cp.groups_of({"type": b"SPEL", "flags": 0, "masters": ["Skyrim.esm"], "own": "A.esp", "subs": [e1, m1, e2, m1, c1]})
         af(cp.same(g1["EFID"], g2["EFID"]))
         with self.assertRaises(cp.Skip): cp._validate_effects("SPEL", [("OBND", [b"\0" * 12])])
         # 4. Tour auto-repair wiring + expanded 11-domain crash hints + hardened asset_winner & baseline quarantine guard
-        repo_root = Path(__file__).resolve().parents[1]
-        tour_cfg = rjson(repo_root / "config/tour.json")
+        tour_cfg = rjson((repo_root := Path(__file__).resolve().parents[1]) / "config/tour.json")
         for d in ("ground_hole", "floating_or_buried", "bad_light"): ae("conflict_patch", tour_cfg["defects"][d]["tool"])
         at((tour_cfg["defects"]["flicker"]["tool"]) is None and ("pandora") == (tour_cfg["defects"]["side_saddle"]["tool"]))
         hint_codes = {row[0] for row in rjson(repo_root / "config/crash-hints.json")}
@@ -338,7 +341,10 @@ class PropertyW22Invariants(unittest.TestCase):
             root = Path(td)
             ctx = SimpleNamespace(mo2=root / "mo2", profile_dir=root / "mo2/profiles/P", catalogue=root / "cat.json")
             md(ctx.profile_dir)
-            _put(ctx.catalogue, json.dumps({"stability_baseline": [{"name": "Crash Logger 1.27.0"}], "entries": [{"name": "Crash Logger 1.27.0", "enabled": True}]}))
+            _put(ctx.catalogue, json.dumps(_jl(
+                '{"stability_baseline":[{"name":"Crash Logger 1.27.0"}],"entries":[{"name":"Crash Logger 1.27.0","ena'
+                'bled":true}]}'
+            )))
             _put(ctx.mo2 / "mods/BadMeshMod/meshes/clutter/king's_blade.nif", b"NIF")
             _put(ctx.mo2 / "mods/Pandora Output/meshes/actors/character/behaviors/0_master.hkx", b"HKX")
             _put(ctx.profile_dir / "modlist.txt", "+Pandora Output\n+BadMeshMod\n")
@@ -354,14 +360,16 @@ class PropertyW22Invariants(unittest.TestCase):
         # 5. Tier 1000 ships Theo's Render Pipeline & renewal-slots tracks True PBR + TRP upgrades; newer_files guards 1.5.97 & archive filenames
         import modops_nexus_api as nx
         cat = rjson(repo_root / "config/modlist-catalog.json")
-        trp_row = next(e for e in cat["entries"] if e.get("modid") == 192113)
-        ae(1000, trp_row["tier"])
+        ae(1000, next(e for e in cat["entries"] if e.get("modid") == 192113)["tier"])
         ren = rjson(repo_root / "config/renewal-slots.json")
         ain("upscaler-to-trp", {c["id"] for c in ren["upgrade_chains"]})
-        ae([], nx.newer_files({"file_name": "CNO - 1.7.104", "fileid": 10}, [{"fileId": 11, "name": "CNO - 1.5.97", "version": "2.3.0", "category": "MAIN"}],
+        ae([], nx.newer_files({"file_name": "CNO - 1.7.104", "fileid": 10}, [_jl(
+            '{"fileId":11,"name":"CNO - 1.5.97","version":"2.3.0","category":"MAIN"}'
+        )],
             "2.2.0", 10))
-        ae([20], [f["fileId"] for f in nx.newer_files({"file_name": "Sky Sync-153543-1-1-0-1777772776.7z", "fileid": 10}, [{"fileId": 10, "name": "Sky Sync",
-            "version": "1.1.0", "category": "MAIN"}, {"fileId": 20, "name": "Sky Sync", "version": "1.2.0", "category": "MAIN"}], "1.1.0", 10)])
+        ae([20], [f["fileId"] for f in nx.newer_files({"file_name": "Sky Sync-153543-1-1-0-1777772776.7z", "fileid": 10}, [_jl(
+            '{"fileId":10,"name":"Sky Sync","version":"1.1.0","category":"MAIN"}'
+        ), _jl('{"fileId":20,"name":"Sky Sync","version":"1.2.0","category":"MAIN"}')], "1.1.0", 10)])
 
     def test_prop_w29_adversarial_round2_invariants(self):
         import json, struct, modops_add as add, modops_combat_qa as cqa, modops_conflict_patch as cp
@@ -369,12 +377,12 @@ class PropertyW22Invariants(unittest.TestCase):
         import modops_vfs_engine as vfs, modops_worldqa as wqa
         # 1. newer_files: no single-MAIN hijack of OPTIONAL, 2048==2k norm, _ARC_TAIL before _RES_TIER
         ae([], nx.newer_files({"file_name": "Lux - Optional Mesh", "fileid": 99},
-            [{"fileId": 10, "name": "Lux - Main", "version": "7.0", "category": "MAIN"},
-             {"fileId": 99, "name": "Lux - Optional Mesh", "version": "1.0", "category": "OPTIONAL"}], "1.0", 99))
+            [_jl('{"fileId":10,"name":"Lux - Main","version":"7.0","category":"MAIN"}'),
+             _jl('{"fileId":99,"name":"Lux - Optional Mesh","version":"1.0","category":"OPTIONAL"}')], "1.0", 99))
         ae([20], [f["fileId"] for f in nx.newer_files({"file_name": "Mines 2K", "fileid": 10},
-            [{"fileId": 20, "name": "Mines 2048", "version": "2.0", "category": "MAIN"}], "1.0", 10)])
+            [_jl('{"fileId":20,"name":"Mines 2048","version":"2.0","category":"MAIN"}')], "1.0", 10)])
         ae([20], [f["fileId"] for f in nx.newer_files({"file_name": "Helper-2048-1-0-1700000000.7z", "fileid": 10},
-            [{"fileId": 20, "name": "Helper 4K Ready", "version": "1.1", "category": "MAIN"}], "1.0", 10)])
+            [_jl('{"fileId":20,"name":"Helper 4K Ready","version":"1.1","category":"MAIN"}')], "1.0", 10)])
         # 2. conflict_patch: normalized SET_TAGS/KWDA sort, HEDR 1.71 ESL resolve, CIS1 requires CTDA
         p1 = {"type": b"NPC_", "flags": 0, "masters": ["Skyrim.esm", "Dawnguard.esm", "ModA.esp"], "own": "P1.esp",
               "subs": [(b"KWDA", struct.pack("<II", 0x01000800, 0x02000800)), (b"SPLO", struct.pack("<I", 0x01000800)), (b"SPLO", struct.pack("<I", 0x02000800))]}
@@ -393,14 +401,13 @@ class PropertyW22Invariants(unittest.TestCase):
         with self.assertRaises(cp.Skip):
             cp._validate_effects("SPEL", [("OBND", [b"\0" * 12]), ("EFID", [cp.F(("skyrim.esm", 0x800))]), ("EFIT", [b"\0" * 12]), ("CIS1", [b"x\0"])])
         # 3. place_lod_plugins hoists non-master .esp masters of DynDOLOD.esm ahead of DynDOLOD.esm
-        out = lod.place_lod_plugins(["Skyrim.esm", "Early.esp", "BaseWorld.esp", "HoistedWorld.esp", "DynDOLOD.esm", "DynDOLOD.esp"],
+        out = lod.place_lod_plugins(_jl('["Skyrim.esm","Early.esp","BaseWorld.esp","HoistedWorld.esp","DynDOLOD.esm","DynDOLOD.esp"]'),
             lambda n: n.lower().endswith(".esm"), masters_of=lambda n: ["HoistedWorld.esp"] if n == "DynDOLOD.esm" else (["BaseWorld.esp"] if n == "HoistedWorld.esp" else []))
         at((out.index('BaseWorld.esp') < out.index('HoistedWorld.esp')) and (out.index('HoistedWorld.esp') < out.index('DynDOLOD.esm')))
         # 4. ModIndex.winner(base=True) returns highest-priority non-CHT mod; asset_winner keeps /data/ subfolder
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            ctx = SimpleNamespace(mo2=root / "mo2", profile_dir=root / "mo2/profiles/P", game=root / "game")
-            md(ctx.profile_dir)
+            md((ctx := SimpleNamespace(mo2=root / "mo2", profile_dir=root / "mo2/profiles/P", game=root / "game")).profile_dir)
             _put(ctx.mo2 / "mods/ModA_CHT/ModA.esp", b"TES4")
             _put(ctx.mo2 / "mods/ModA_Hotfix/ModA.esp", b"TES4")
             _put(ctx.mo2 / "mods/ModA_Base/ModA.esp", b"TES4")
@@ -413,11 +420,9 @@ class PropertyW22Invariants(unittest.TestCase):
                 idx.asset_winner('\\Data\\meshes\\clutter\\data\\scroll.nif')))
             at(any(r["reason"] == "STALE_GRASS_CACHE" for r in vfs.scan(ctx, [])))
             # _vfs_roots unwraps bound method tagger.tags -> reversed data_roots; Reader prefers plugin.parent when roots=()
-            ff = cp.FileFacts([root / "game/Data", root / "mo2/mods/ModBase", root / "mo2/mods/ModCHT"])
-            tg = cp.Tagger([], {}, None, ff)
+            tg = cp.Tagger([], {}, None, cp.FileFacts([root / "game/Data", root / "mo2/mods/ModBase", root / "mo2/mods/ModCHT"]))
             ae([root / "mo2/mods/ModCHT", root / "mo2/mods/ModBase", root / "game/Data"], cp._vfs_roots(tg.tags))
-            st_no_roots = cp.StringTables(root / "mo2/mods/ModCHT/Foo.esp", (), [root / "game/Data"])
-            ae([root / "mo2/mods/ModCHT", root / "game/Data"], st_no_roots._folders())
+            ae([root / "mo2/mods/ModCHT", root / "game/Data"], cp.StringTables(root / "mo2/mods/ModCHT/Foo.esp", (), [root / "game/Data"])._folders())
             # folder_digest matches WindowsPath case-insensitive component sort order
             import modops_shared as sh
             fd = root / "fd_test"
@@ -429,10 +434,9 @@ class PropertyW22Invariants(unittest.TestCase):
             with _um.patch.object(_mo, "nexus_hash_batch", lambda hs: {h: [] for h in hs}):
                 ae(arc, add.find_source(ctx, "file://localhost/" + arc.as_posix().replace(" ", "%20"), None)[1])
         # 5. Faster HDT-SMP unlocked in fomod_locks; scaled evaluate_perf; log_trp in LABEL_ZH
-        repo_root = Path(__file__).resolve().parents[1]
-        self.assertNotIn("Faster HDT-SMP", rjson(repo_root / "config/modops-rules.json")["fomod_locks"])
+        self.assertNotIn("Faster HDT-SMP", rjson(Path(__file__).resolve().parents[1] / "config/modops-rules.json")["fomod_locks"])
         mon = SimpleNamespace(baseline_mib=1000, peak_mib=1000 + 8000, samples=5)
-        frames = {"frames": 3600, "seconds": 60, "median_fps": 60, "p1_low_fps": 50, "avg_fps": 60, "max_frame_ms": 20}
+        frames = _jl('{"frames":3600,"seconds":60,"median_fps":60,"p1_low_fps":50,"avg_fps":60,"max_frame_ms":20}')
         ae(('FAIL', 'PASS'),
             (cqa.evaluate_perf(frames, mon, vram_total_mib=8192)['status'], cqa.evaluate_perf(frames, mon, vram_total_mib=32768)['status']))
         ain("log_trp", done.LABEL_ZH)
@@ -463,14 +467,14 @@ class PropertyW22Invariants(unittest.TestCase):
         trp_line = '"Intel XeFG presenter; latency owner=XeLL" = "當前幀率"\n'.encode("utf-8")
         trp_out, trp_chg = tr.fill_skse_ui(trp_line, "skse/plugins/theosrenderpipeline/lang/zh-tw.ini", d)
         ae(('"Intel XeFG presenter; latency owner=XeLL" = "目前影格率"\n', 1), (trp_out.decode('utf-8'), len(trp_chg)))
-        drp = b"[HoldRegions]\nHaafingar = Haafingar\nWhiterunHold = Whiterun Hold\nThePale = The Pale\n"
-        drp_out, drp_chg = tr._patch_drp_ini(drp)
+        drp_out, drp_chg = tr._patch_drp_ini(b"[HoldRegions]\nHaafingar = Haafingar\nWhiterunHold = Whiterun Hold\nThePale = The Pale\n")
         at(
             ("海芬加領" in drp_out.decode("utf-8") and "Whiterun Hold, 白漫領, 白漫" in drp_out.decode("utf-8") and "蒼原領" in drp_out.decode("utf-8"))
             and ((3, {})) == ((len(drp_chg), tr._patch_drp_ini(drp_out)[1]))
         )
         # Prompt context carries mod & ctx; focus_qa aborts immediately on desktop refusal
-        pr = json.loads(mt._batch_prompt([{"en": "Charge", "class": "EN", "where": "PERK.FULL M.esp", "mod": "CombatMod", "ctx": "edid=PerkShieldCharge", "terms": []}]))
+        pr = json.loads(mt._batch_prompt([_jl(
+            '{"en":"Charge","class":"EN","where":"PERK.FULL M.esp","mod":"CombatMod","ctx":"edid=PerkShieldCharge","terms":[]}')]))
         ae(("CombatMod", "edid=PerkShieldCharge"), (pr["items"][0]["mod"], pr["items"][0]["ctx"]))
         st = _um.Mock(_foreground_skyrim=lambda pid, allow_alt: (False, "foreground/input changed; refusing Alt fallback"))
         fq = wq.focus_qa(_um.Mock(), 7, st, check=lambda: None, steal=lambda *a: True, sleep=lambda s: None)

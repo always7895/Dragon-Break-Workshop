@@ -4,6 +4,8 @@ from pathlib import Path
 from unittest import mock
 from fixture import CHILD_LIMIT, FakeMO2, modops, put, pm, pn, po, rbytes, rtxt, md, ae, at
 import modops_rules, modops_stability as stability
+import json
+_jl = json.loads
 FAKE_GENERATOR = 'import argparse, os, sys, time\nfrom pathlib import Path\np = argparse.ArgumentParser()\nfor n in (\'data\', \'plugins\', \'out\', \'world\', \'reject\', \'placement\', \'game-ini-dir\', \'seasons\'): p.add_argument(\'--\' + n, required=True)\np.add_argument(\'--write-empty-cells\', action=\'store_true\', required=True)\na = p.parse_args()\nif a.reject != \'cpu\' or a.placement != \'vanilla\': sys.exit(9)\nout = Path(a.out)\nif list(out.iterdir()): sys.exit(8)\nmf = Path(a.data) / \'fake-grass-mode.txt\'\nmode = mf.read_text() if mf.exists() else \'ok\'\nworlds = [(\'Tamriel\', \'0000003C\', [(0, 0), (-1, 2)]), (\'RiftenWorld\', \'00016BB4\', [(0, 0)])]\nif a.world != \'all\': worlds = [w for w in worlds if int(w[1], 16) in {int(x, 16) for x in a.world.split(\',\')}]\nelse: print(f\'{len(worlds)} worldspace(s) with LAND records\')\nif mode == \'missing_world\': worlds = worlds[:1]\ncount = 0\nfor world, fid, cells in worlds:\n    print(f\'world {world} ({fid}): {len(cells)} cell(s) -> {out}\')\n    seasons = [\'plain\', \'WIN\'] if a.seasons == \'on\' else [\'plain\']\n    if len(seasons) > 1: print(\'seasons: pass 1 of 1: plain, WIN\')\n    for x, y in cells:\n        for s in seasons:\n            if (mode == \'missing_cell\' and x == -1) or (mode == \'missing_season\' and s == \'WIN\' and x == -1): continue\n            (out / f\'{world}x{x:04}y{y:04}{"" if s == "plain" else "." + s}.cgid\').write_bytes(b\'\\0\' if mode == \'truncated\' else b\'\\0\' * 4 if mode == \'some_empty\' and x == -1 else b\'\\1\\0\\0\\0B\')\n            count += 1\nif mode == \'changed_input\': (Path(a.data) / \'meshes\' / \'terrain.nif\').write_bytes(b\'changed in generator\')\nif mode == \'timeout\': (Path(a.data) / \'fake-grass-child.pid\').write_text(str(os.getpid()), encoding=\'ascii\'), time.sleep(60)\nif mode == \'nonzero\': sys.exit(7)\nif mode != \'no_summary\': print(f\'{"all " + str(len(worlds)) + " worldspace(s): " if len(worlds) > 1 else ""}wrote {count} file(s), skipped {int(mode == "skipped")}, empty 0, failed {int(mode == "failed")}, blades=0 rejected=0 in 0.01s\')'
 _REAL_POPEN = subprocess.Popen
 class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
@@ -16,7 +18,11 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
         put(self.game / 'Data/Skyrim.esm', b'synthetic plugin input')
         (self.game / 'Data/meshes').mkdir()
         put(self.game / 'Data/meshes/terrain.nif', b'original mesh')
-        self.config = {'backend': 'fasterngio', 'version': '1.6', 'url': 'https://github.com/panthuncia/FasterNGIO/releases/download/1.6/FasterNGIO-Windows.zip', 'worlds': ['all'], 'reject': 'cpu', 'placement': 'vanilla', 'seasons': 'auto', 'empty_cells': 'write', 'output_mod': 'Grass Cache'}
+        self.config = _jl(
+            '{"backend":"fasterngio","version":"1.6","url":"https://github.com/panthuncia/FasterNGIO/releases/dow'
+            'nload/1.6/FasterNGIO-Windows.zip","worlds":["all"],"reject":"cpu","placement":"vanilla","seasons":"a'
+            'uto","empty_cells":"write","output_mod":"Grass Cache"}'
+        )
         put(self.ctx.tools / 'fasterngio/pinned/FasterNGIO.exe', FAKE_GENERATOR.encode('utf-8'))
         self.save_config()
         self.output, self.real_popen, self.commands = (self.mp('Grass Cache'), _REAL_POPEN, [])
@@ -56,8 +62,7 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
             ae('NEEDS_PRECACHE', stability.grass_precache(self.ctx)['status'])
         ae([], self.commands)
         self.setUp()
-        imported = self.mp('Imported Cache')
-        imported.mkdir()
+        (imported := self.mp('Imported Cache')).mkdir()
         modops.write_text(self.pf('modlist.txt'), '+Imported Cache\n')
         self.generate()
         imported.rmdir()
@@ -110,7 +115,7 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
         prev = self.accepted_bytes()
         before = rbytes(self.pf('modlist.txt'))
         self.stale()
-        for mode in ('missing_cell', 'missing_world', 'no_summary', 'truncated', 'nonzero', 'failed', 'skipped', 'changed_input'):
+        for mode in _jl('["missing_cell","missing_world","no_summary","truncated","nonzero","failed","skipped","changed_input"]'):
             with self.subTest(mode=mode):
                 self.mode(mode)
                 with self.assertRaises(ValueError): self.generate()
@@ -134,8 +139,7 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
         with self.assertRaises(ValueError): self.generate()
         self.setUp()
         self.generate()
-        cell = next((self.output / 'Grass').glob('*.cgid'))
-        orig = rbytes(cell)
+        orig = rbytes((cell := next((self.output / 'Grass').glob('*.cgid'))))
         put(cell, b'bad')
         ae('NEEDS_PRECACHE', stability.grass_precache(self.ctx)['status'])
         put(cell, orig)
@@ -157,10 +161,8 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
             with orig_temp(*args, **kwargs) as run:
                 try: yield run
                 finally:
-                    log = run / 'fasterngio.log'
-                    at(log.is_file())
-                    probe = log.with_name('fasterngio.rename-check')
-                    log.rename(probe)
+                    at((log := run / 'fasterngio.log').is_file())
+                    log.rename((probe := log.with_name('fasterngio.rename-check')))
                     probe.rename(log)
                     checked.append(True)
         pid_file = self.game / 'Data/fake-grass-child.pid'
@@ -172,8 +174,7 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
         with pn(stability, 'inherited_temp_dir', inspect_log), pn(stability, '_grass_wait',
             wait_from_its_start), self.assertRaises(subprocess.TimeoutExpired): self.generate(timeout_seconds=CHILD_LIMIT)
         at(checked == [True] and pid_file.is_file())
-        child_pid = int(pid_file.read_text(encoding='ascii'))
-        self.assertGreater(child_pid, 0)
+        self.assertGreater((child_pid := int(pid_file.read_text(encoding='ascii'))), 0)
         if os.name == 'nt':
             import ctypes
             from ctypes import wintypes
@@ -181,8 +182,7 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
             k.OpenProcess.argtypes, k.OpenProcess.restype = ((wintypes.DWORD, wintypes.BOOL, wintypes.DWORD), wintypes.HANDLE)
             k.WaitForSingleObject.argtypes, k.WaitForSingleObject.restype = ((wintypes.HANDLE, wintypes.DWORD), wintypes.DWORD)
             k.CloseHandle.argtypes = (wintypes.HANDLE,)
-            h = k.OpenProcess(1048576, False, child_pid)
-            if h:
+            if (h := k.OpenProcess(1048576, False, child_pid)):
                 try: ae(0, k.WaitForSingleObject(h, 0), 'child still holds the log after timeout')
                 finally: k.CloseHandle(h)
             else: ae(87, ctypes.get_last_error(), 'child status could not be verified')
@@ -214,14 +214,15 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
             with self.subTest(descendant_exits=exits):
                 proc = TimedOutProcess()
                 kern = ExitingChildKernel(exits)
-                run = self.base / f'grass-timeout-{exits}'
-                run.mkdir()
+                (run := self.base / f'grass-timeout-{exits}').mkdir()
                 with mock.patch.object(stability.subprocess, 'Popen', return_value=proc), mock.patch.object(stability, '_grass_windows_descendant_handles', return_value=(kern, [12345])), mock.patch.object(stability, 'terminate_tree') as tree, self.assertRaises(subprocess.TimeoutExpired if exits else RuntimeError) as raised: stability._grass_run(self.ctx, self.game / 'fake.exe', [], 0.1, run)
                 if not exits: self.assertIn('descendant did not exit', str(raised.exception))
                 at((kern.terminated, kern.closed, proc.killed) == ([(12345, 1)], [12345], True) and any((ms > 0 for _, ms in kern.waits)) and tree.called)
     def test_publication_rollback_safety_errors_and_guards(self):
         self.generate()
-        prev, modlist, write_t = (self.accepted_bytes(), self.pf('modlist.txt'), modops.write_text)
+        prev = self.accepted_bytes()
+        modlist = self.pf('modlist.txt')
+        write_t = modops.write_text
         before = rbytes(modlist)
         self.stale()
         fail_p = lambda p, c: (_ for _ in ()).throw(OSError('injected profile write failure')) if p == modlist else write_t(p, c)
@@ -251,8 +252,7 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
         self.generate()
         self.config['worlds'] = ['0x3C']
         self.save_config()
-        rep = self.generate()
-        ae((2, {'Tamrielx0000y0000.cgid', 'Tamrielx-001y0002.cgid'}, 'ALREADY_DONE'), (rep['cgid_count'],
+        ae((2, {'Tamrielx0000y0000.cgid', 'Tamrielx-001y0002.cgid'}, 'ALREADY_DONE'), (self.generate()['cgid_count'],
             {p.name for p in (self.output / 'Grass').glob('*.cgid')}, stability.grass_precache(self.ctx)['status']))
         self.setUp()
         self.mo2_does_nothing = True
@@ -264,23 +264,20 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
         r_cfg = self.generate()
         data = rbytes(ini).decode('utf-8')
         self.assertTrue(('PASS', True, ['Use-grass-cache = true ; owner note', 'Use-grass-cache = false'], 'false', True) == (r_cfg['status'], r_cfg['consumer_config']['enabled'], [l for l in data.splitlines() if l.startswith('Use-grass-cache')], modops.load_json(self.output / '.modops-grass.json')['consumer_config']['previous'], modops.load_json(self.output / '.modops-grass.json')['consumer_config']['enabled_by_publication']) and data.startswith('\ufeff[GrassConfig]\r\n; keep me\r\n'))
-        before = rbytes(ini)
-        put(ini, before.replace(b'Use-grass-cache = true', b'Use-grass-cache = false', 1))
+        put(ini, (before := rbytes(ini)).replace(b'Use-grass-cache = true', b'Use-grass-cache = false', 1))
         flipped = rbytes(ini)
         st = stability.grass_precache(self.ctx)
         at((st['status'], st['cache_status'], rbytes(ini)) == ('NEEDS_CONSUMER_CONFIG', 'ALREADY_DONE',
             flipped) and 'Use-grass-cache = true' in st['note'])
         ae(('ALREADY_DONE', before, 1), (self.generate()['status'], rbytes(ini), len(self.commands)))
         self.setUp()
-        ini2 = self.overwrite_ini()
-        self.assertFalse(ini2.exists())
+        self.assertFalse((ini2 := self.overwrite_ini()).exists())
         self.generate()
         ae(('[GrassConfig]\nUse-grass-cache = true\n', 'ALREADY_DONE'), (rtxt(ini2), stability.grass_precache(self.ctx)['status']))
         put(ini2, '[GrassConfig]\nUse-grass-cache = true\nRay-cast-height = 99\n')
         ae('NEEDS_PRECACHE', stability.grass_precache(self.ctx)['status'])
         self.setUp()
-        g_ini = self.game / 'Data/SKSE/Plugins/GrassControl.ini'
-        md(g_ini.parent)
+        md((g_ini := self.game / 'Data/SKSE/Plugins/GrassControl.ini').parent)
         put(g_ini, '[GrassConfig]\nUse-grass-cache = false\n')
         with self.assertRaises(ValueError) as c_g: self.generate()
         self.assertTrue('Use-grass-cache = true' in str(c_g.exception) and g_ini.read_text() == '[GrassConfig]\nUse-grass-cache = false\n' and (not self.output.exists()) and ((self.ctx.profile_dir / 'modlist.txt').read_text() == '# Owner order\n'))
@@ -293,8 +290,7 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
         ae((prev_cfg, '[GrassConfig]\nUse-grass-cache = false\n'), (self.accepted_bytes(), self.overwrite_ini().read_text()))
     def test_c15_seasons_serialization_is_runtime_state(self):
         self.generate()
-        ser = self.mo2 / 'overwrite/Seasons/Serialization.ini'
-        put(ser, b'[Saves]\nuLoadOrderHash=123\n')
+        put((self.mo2 / 'overwrite/Seasons/Serialization.ini'), b'[Saves]\nuLoadOrderHash=123\n')
         ae('ALREADY_DONE', stability.grass_precache(self.ctx)['status'])
         for path in (self.game / 'Data/Seasons/Rules_WIN.ini', self.mo2 / 'overwrite/Seasons/MainFormSwap_WIN.ini'):
             with self.subTest(path=path.name):
@@ -303,8 +299,7 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
                 path.unlink()
         ae('ALREADY_DONE', stability.grass_precache(self.ctx)['status'])
         rows = lambda: modops_rules.inputs(self.ctx, 'grass')
-        swaps = self.mo2 / 'overwrite/Seasons/MainFormSwap_WIN.ini'
-        put(swaps, b';A|B\n0x1~Skyrim.esm|0x2~Skyrim.esm\n')
+        put((swaps := self.mo2 / 'overwrite/Seasons/MainFormSwap_WIN.ini'), b';A|B\n0x1~Skyrim.esm|0x2~Skyrim.esm\n')
         before = rows()
         put(swaps, b';A|B\n0x1~Skyrim.esm|0x2~Skyrim.esm\n\n;C|D\n0x3~DynDOLOD.esm|0x4~DynDOLOD.esm\n')  # LOD exists now
         ae(before, rows())
@@ -312,8 +307,7 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
         self.assertNotEqual(before, rows())
 class GrassFilesScan(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
+        self.addCleanup((tmp := tempfile.TemporaryDirectory()).cleanup)
         self.root = Path(tmp.name) / 'Grass'
         self.root.mkdir()
     def put(self, name, raw=b'\x00' * 4):
@@ -360,22 +354,24 @@ class Mo2ErrorDialogGuard(unittest.TestCase):
         ae((((0, []), [(77, 5)]), (0, [])),
             ((self.close(verify=lambda pid, start: seen.append((pid, start)) or False, mo2_start=5), seen),
             self.close(verify=lambda pid, start: start == 5, mo2_start=6)))
-        for pid in (True, False, 0, -1, None, 77.0):
+        for pid in _jl('[true,false,0,-1,null,77.0]'):
             with self.subTest(pid=pid): ae((0, []), self.close(pid=pid, verify=lambda *a: self.fail('verified a bad pid')))
     def test_guard_polls_only_real_or_injected_processes(self):
         with po(stability, 'close_mo2_error_dialogs', se=AssertionError('fake proc touched OS windows')) as real:
             with stability.mo2_dialog_guard(SimpleNamespace(pid=77, poll=lambda: None), interval=0.001): threading.Event().wait(0.05)
         real.assert_not_called()
-        calls, done, polls = ([], threading.Event(), iter([None, None, None]))
+        calls = []
+        done = threading.Event()
+        polls = iter([None, None, None])
         def closer(pid):
             calls.append(pid)
             if len(calls) >= 2: done.set()
-        proc = SimpleNamespace(pid=77, poll=lambda: next(polls, 0))
-        with stability.mo2_dialog_guard(proc, interval=0.001, close_fn=closer): at(done.wait(5))
+        with stability.mo2_dialog_guard(SimpleNamespace(pid=77, poll=lambda: next(polls, 0)), interval=0.001, close_fn=closer): at(done.wait(5))
         at((2 <= len(calls) <= 3 and set(calls) == {77}) and (stability.mo2_dialog_guard.__wrapped__.__kwdefaults__['interval'] <= 0.25))
     def test_guard_sweeps_sibling_mo2_pids(self):
         class Proc(subprocess.Popen): pid, _child_created, poll = (77, False, lambda self: 0)
-        swept, hit = ([], threading.Event())
+        swept = []
+        hit = threading.Event()
         def close(pid):
             swept.append(pid)
             if {77, 88} <= set(swept): hit.set()

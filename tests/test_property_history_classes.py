@@ -19,7 +19,9 @@ class TransientFailureNeverLatches(unittest.TestCase):
         r = rng("LATCH")
         for i in range(24):
             with tempfile.TemporaryDirectory() as t, self.subTest(seed=SEED, i=i):
-                ctx, ran, free = SimpleNamespace(profile_dir=Path(t)), [], [False]
+                ctx = SimpleNamespace(profile_dir=Path(t))
+                ran = []
+                free = [False]
                 why = r.choice(("gpu", "lease", "tool"))
                 def lease(_label):
                     if why == "lease" and not free[0]: raise gr.AutogenError("LEASE_DENIED")
@@ -30,8 +32,7 @@ class TransientFailureNeverLatches(unittest.TestCase):
                     return {"status": "PASS"}
                 hooks = ag.Hooks(now=lambda: 0.0, sleep=lambda _s: None, lease=lease, fetch_json=lambda _u: {"queue_running": [1] if why == "gpu" and not free[0] else []})
                 go = lambda budget: ag.grass_after_verify(ctx, {"grass_precache": True, "grass_timeout_seconds": budget, "grass_idle_wait_seconds": 0}, hooks, grass_precache=precache, fingerprint="f")["status"]
-                budget = r.randint(60, 9999)
-                ae("FAILED", go(budget))
+                ae("FAILED", go((budget := r.randint(60, 9999))))
                 free[0] = True
                 ae("ALREADY_TRIED" if why == "tool" else "DONE", go(budget))
                 if why == "tool": ae(("ALREADY_TRIED", "FAILED"), (go(budget - r.randint(0, 50)), go(budget + r.randint(1, 50))))
@@ -46,8 +47,7 @@ class LogGatesReadOnlyThisSession(unittest.TestCase):
     def test_an_older_session_never_changes_the_verdict_of_the_last_one(self):
         r = rng("SESSION")
         for i in range(150):
-            name = r.choice(sorted(self.GOOD))
-            gate, head, body = self.GOOD[name]
+            gate, head, body = self.GOOD[(name := r.choice(sorted(self.GOOD)))]
             pre = "" if name == "skse" else self.CS
             def session(kind):
                 rows = [pre + b for b in body] if kind != "empty" else []
@@ -57,8 +57,7 @@ class LogGatesReadOnlyThisSession(unittest.TestCase):
                 return "\n".join([pre + head, *rows]) + "\n"
             last = r.choice(("good", "bad", "empty"))
             older = [r.choice(("good", "bad", "empty")) for _ in range(r.randint(1, 3))]
-            now = session(last)
-            alone = gate(now)
+            alone = gate((now := session(last)))
             after = gate("".join(map(session, older)) + now)
             with self.subTest(seed=SEED, i=i, gate=name, last=last, older=older):
                 ae(({'good': 'PASS', 'bad': 'FAIL', 'empty': 'UNVERIFIED'}[last], (alone['status'], alone['reason']), 'UNVERIFIED'),
@@ -75,8 +74,10 @@ class LogGatesReadOnlyThisSession(unittest.TestCase):
         r = rng("OLDLOG")
         with tempfile.TemporaryDirectory() as t:
             for i in range(40):
-                p, launch, at, text = Path(t) / "x.log", 1_700_000_000.0, 1_700_000_000 + r.randint(-3, 3), r.choice(("", " \n", "[I] ok"))
-                put(p, text)
+                p = Path(t) / "x.log"
+                launch = 1_700_000_000.0
+                at = 1_700_000_000 + r.randint(-3, 3)
+                put(p, (text := r.choice(("", " \n", "[I] ok"))))
                 os.utime(p, (at, at))
                 with self.subTest(seed=SEED, i=i, at=at, text=text): ae((None, "STALE_LOG") if at < launch else (text, None) if text.strip() else (None,
                     "EMPTY_LOG"), lg.read_run_log(p, launch))
@@ -85,7 +86,8 @@ class ToolCompletionIsNeverGuessed(unittest.TestCase):
     def test_log_wait_equals_the_event_oracle(self):
         r = rng("WAIT")
         for i in range(300):
-            clock, at = [0.0], {k: r.choice((None, r.randint(0, 40))) for k in ("ok", "bad", "exit")}
+            clock = [0.0]
+            at = {k: r.choice((None, r.randint(0, 40))) for k in ("ok", "bad", "exit")}
             limit = r.randint(1, 40)
             poll = r.randint(1, 7)
             seen = lambda k: at[k] is not None and clock[0] >= at[k]
@@ -100,8 +102,7 @@ class ToolCompletionIsNeverGuessed(unittest.TestCase):
     def test_only_the_completion_prompt_gets_a_click_and_never_an_unsafe_button(self):
         r = rng("DIALOG")
         for i in range(300):
-            key = r.choice(sorted(gr.COMPLETION_DIALOGS))
-            spec = gr.COMPLETION_DIALOGS[key]
+            spec = gr.COMPLETION_DIALOGS[(key := r.choice(sorted(gr.COMPLETION_DIALOGS)))]
             tool = {"completion_dialog": gr.COMPLETION_DIALOGS[key]}
             real = {"texgen": "Exit TexGen, check log or restart?", "dyndolod": "Save DynDOLOD plugins, save plugins and zip output, exit DynDOLOD without saving, check the log?"}[key]
             text = r.choice((real, "Unresolved FormID [FE%06X]" % r.randrange(1 << 24), "Deleted large references found", "Item not found: " + word(r)))
@@ -119,13 +120,14 @@ class NamesAreCaseInsensitive(unittest.TestCase):
         for i in range(30):
             names = [f"{word(r, 5).lower()}{n}{r.choice(('.esp', '.esm', '.esl'))}" for n in range(r.randint(2, 7))] + r.sample(["DynDOLOD.esm", "DynDOLOD.esp", "Occlusion.esp", "ModOps - Conflict Patch.esp"], r.randint(0, 4))
             r.shuffle(names)
-            active, tail = {n for n in names if r.random() < 0.7}, [n for n in names if r.random() < 0.2]
-            want, drop = r.sample(names, 2), r.sample(names, 1)
+            active = {n for n in names if r.random() < 0.7}
+            tail = [n for n in names if r.random() < 0.2]
+            want = r.sample(names, 2)
+            drop = r.sample(names, 1)
             def run(spell):
                 with tempfile.TemporaryDirectory() as t:
-                    p = Path(t)
                     is_master = lambda n: str(n).casefold().endswith((".esm", ".esl"))
-                    put(p / "plugins.txt", "".join(("*" if n in active else "") + spell(n) + "\n" for n in names))
+                    put((p := Path(t)) / "plugins.txt", "".join(("*" if n in active else "") + spell(n) + "\n" for n in names))
                     put(p / "loadorder.txt", "".join(spell(n) + "\n" for n in names))
                     out = [low(shared.enable_plugin_lines(p, [spell(n) for n in want], drop=[spell(n) for n in drop]))]
                     lod.lock_lod_order(p, is_master, lambda q, text: q.write_text(text, "utf-8"), tail=[spell(n) for n in tail])
@@ -264,8 +266,7 @@ class MergesLoseNothing(unittest.TestCase):
     def test_three_way_list_merge_equals_the_set_oracle(self):
         r = rng("MERGE")
         for i in range(400):
-            pick = lambda: [(k, r.randint(0, 2)) for k in r.sample("abcdefg", r.randint(0, 6))]
-            base = pick()
+            base = (pick := lambda: [(k, r.randint(0, 2)) for k in r.sample("abcdefg", r.randint(0, 6))])()
             win = pick()
             lose = pick()
             add, remove, change, ordered = (r.random() < 0.5 for _ in range(4))
@@ -304,21 +305,24 @@ class PassNeedsEveryPieceOfEvidence(unittest.TestCase):
 class FingerprintsFollowOnlyMeaning(FakeMO2, unittest.TestCase):
     GRASS = {"backend": "fasterngio", "version": "1.6", "worlds": ["all"]}
     def test_random_edits_move_exactly_the_receipts_that_depend_on_them(self):
-        r, mods, prof = rng("PRINT"), self.mo2 / "mods", self.ctx.profile_dir
+        r = rng("PRINT")
+        mods = self.mo2 / "mods"
+        prof = self.ctx.profile_dir
         plug = lambda n, *changed: plugin_bytes([group("STAT", b"".join(record("STAT", form, [sub("EDID", b"Rock%03d\0" % n)]) for form in (*changed, 0x01000800)))], masters=("Skyrim.esm",))
         for mod, rel, raw in (("Land", "Land.esp", plug(0, 0x900)), ("Land", "meshes/tree.nif", b"T" * 99), ("Armour", "Armour.esp", plug(1, 0x900)), ("Armour", "meshes/armor/x.nif", b"A" * 99), ("ModOps - CHT Fill", "ModOps - CHT Fill.esp", plug(2)),
                               ("PGPatcher Output", "meshes/big.nif", b"B" * 70000), ("Off", "Off.esp", plug(3)),
                               ("ModOps - Conflict Patch", "ModOps - Conflict Patch.esp", plug(4)), ("ModOps - Cleaned Plugins", "Clean.esm", plug(5)), ("DynDOLOD Output", "DynDOLOD.esp", plug(6))): put(mods / mod / rel, raw)
         for name in ("Skyrim.esm", "ccTest.esl"): put(self.game / "Data" / name, plug(9))
         put(self.game / "Skyrim.ccc", "CCTEST.esl\nccGone.esl\n")
-        plugins, base, fade = ["Land.esp", "Armour.esp", "Clean.esm", "ModOps - Conflict Patch.esp", "ModOps - CHT Fill.esp"], [*modops.BASE_MASTERS, "ccTest.esl"], ["7000"]
+        plugins = ["Land.esp", "Armour.esp", "Clean.esm", "ModOps - Conflict Patch.esp", "ModOps - CHT Fill.esp"]
+        base = [*modops.BASE_MASTERS, "ccTest.esl"]
+        fade = ["7000"]
         self.profile_files(modlist="+DynDOLOD Output\n+ModOps - Conflict Patch\n+ModOps - Cleaned Plugins\n+PGPatcher Output\n+ModOps - CHT Fill\n+Armour\n+Land\n-Off\n", plugins="".join(f"*{p}\n" for p in base + plugins))
         ini = lambda key="iMaxGrassTypesPerTexure", v="2", note="": put(self.ini / "Skyrim.ini", f"[Grass]\n{note}{key}={v}\nfGrassStartFadeDistance={fade[0]}\n")
         ini()
         clock = [1_700_000_000]
         def flip(rel):
-            p = mods / rel
-            raw = bytearray(rbytes(p))
+            raw = bytearray(rbytes((p := mods / rel)))
             raw[-2] ^= 1  # same size, new bytes
             put(p, raw)
             stamp(p)
@@ -348,7 +352,8 @@ class MergedLeveledListsKeepTheirWeights(unittest.TestCase):
     def test_every_new_entry_keeps_the_count_its_author_gave_it(self):
         r = rng("LEVELED")
         for i in range(200):
-            names, key = [f"m{n}.esp" for n in range(r.randint(3, 5))], ("m0.esp", 0x800)
+            names = [f"m{n}.esp" for n in range(r.randint(3, 5))]
+            key = ("m0.esp", 0x800)
             new = lambda n: [[(f"m{n}.esp", 0x900 + r.randint(0, 2)), r.randint(1, 2), 1, None, (0, 0, 0)] for _ in range(r.randint(0, 5))]
             base = [[("m0.esp", 0x900 + k), 1, 1, None, (0, 0, 0)] for k in range(2)]
             lists = {n: base + (new(k) if k else []) for k, n in enumerate(names)}
@@ -362,7 +367,10 @@ class HungToolIsToldFromASlowOne(unittest.TestCase):
     def test_only_a_stretch_without_new_files_counts_as_a_stall(self):
         r = rng("STALL")
         for i in range(60):
-            clock, files, plan, limit = [0.0], [0], [r.choice((0, 0, 1, 5)) for _ in range(80)], r.randint(300, 2400)
+            clock = [0.0]
+            files = [0]
+            plan = [r.choice((0, 0, 1, 5)) for _ in range(80)]
+            limit = r.randint(300, 2400)
             def communicate(timeout):
                 clock[0] += timeout
                 files[0] += plan[min(int(clock[0] // 30), 79)]
@@ -415,8 +423,7 @@ class ActionPassMeansTheActionsHappened(unittest.TestCase):
     def test_a_state_left_over_from_before_the_click_is_not_evidence(self):
         r = rng("ATTACK")
         for i in range(300):
-            power = r.random() < 0.5
-            key = "power_attack_events" if power else "attack_events"
+            key = "power_attack_events" if (power := r.random() < 0.5) else "attack_events"
             base, now = ({key: r.choice((None, 0, 3, 9)), "attack_state": r.choice((None, 0, 1, 2))} for _ in range(2))
             fresh = type(now[key]) is int and now[key] > (base[key] or 0) or base["attack_state"] == 0 and (now["attack_state"] or 0) > 0
             with self.subTest(seed=SEED, i=i, base=base, now=now): self.assertIs(bool(fresh), wq.qa_attack_evidence(power, base, now))
@@ -427,7 +434,10 @@ class HarvestedTranslationBelongsToItsRecord(unittest.TestCase):
         words = {"CHT": "\u9435\u528d\u8207\u76fe\u724c", "KANA": "\u9244\u306e\u5263\u3068\u76fe", "EN": "Iron Sword"}
         clean = 0
         for i in range(300):
-            kind, same, digits, holder = r.choice(sorted(words)), r.random() < 0.7, r.choice(("5", "5", "6")), r.choice(("%s", "%s", "%d"))
+            kind = r.choice(sorted(words))
+            same = r.random() < 0.7
+            digits = r.choice(("5", "5", "6"))
+            holder = r.choice(("%s", "%s", "%d"))
             field = ("a.esp", 0x800, "FULL", 0)
             old = {"name": "A.esp", "mod": "Old CHT", "priority": 2, "cht": 9, "en": 0, "texts": {field: ("EN" if kind == "EN" else "JP" if kind == "KANA" else "CHT", f"{words[kind]} {digits} {holder}")}, "meta": {field: ("WEAP", "Iron" if same else r.choice(("Steel", None)))}}
             if kind == "KANA": old["texts"][field] = ("CHT", old["texts"][field][1])  # a classifier slip must still be caught

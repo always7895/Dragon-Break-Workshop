@@ -6,8 +6,7 @@ import modops_requirements, modops_stability
 
 class ReadonlyCacheSmoke(FakeMO2, unittest.TestCase):
     def cache(self):
-        folder = self.base / "shared-cache"
-        md(folder)
+        md((folder := self.base / "shared-cache"))
         self.ctx.download_cache = folder
         modops.check_download_cache_paths(self.ctx)
         return folder
@@ -22,15 +21,12 @@ class ReadonlyCacheSmoke(FakeMO2, unittest.TestCase):
     def test_precedence_overlap_refusals_and_direct_github_cache_hits(self):
         self.assertIsNone(self.ctx.download_cache)
         row = self.entry("Default", kind="direct", archive="default.zip", url="https://example.test/default.zip")
-        path = self.archive(self.ctx.downloads / "default.zip")
-        row["sha256"] = modops.sha256(path)
+        row["sha256"] = modops.sha256((path := self.archive(self.ctx.downloads / "default.zip")))
         with po(modops.urllib.request, "urlopen", se=AssertionError("no network")):
             ae(path, modops.acquire(self.ctx, [row], wait_seconds=0)["Default"])
-        cfg_c = self.base / "configured-cache"
         env_c = self.base / "env-cache"
         cli_c = self.base / "cli-cache"
-        settings = self.base / "read-only-settings.json"
-        modops.write_json(settings, {"download_cache_dir": str(cfg_c)})
+        modops.write_json((settings := self.base / "read-only-settings.json"), {"download_cache_dir": str((cfg_c := self.base / "configured-cache"))})
         with mock.patch.dict(os.environ, {"MODOPS_LOCAL_SETTINGS": str(settings), "MODOPS_DOWNLOAD_CACHE": ""}):
             ae(cfg_c, modops.Context(self.args).download_cache)
             with mock.patch.dict(os.environ, {"MODOPS_DOWNLOAD_CACHE": str(env_c)}):
@@ -50,8 +46,7 @@ class ReadonlyCacheSmoke(FakeMO2, unittest.TestCase):
             with self.assertRaisesRegex(modops.ModopsError, "overlaps writable"):
                 act()
             ae(orig, rbytes(prot))
-        cache = self.cache()
-        dpath = self.archive(cache / "direct.zip")
+        dpath = self.archive((cache := self.cache()) / "direct.zip")
         put(cache / "direct.zip.meta", b"keep")
         before = self.snapshot(cache)
         drow = self.entry("Direct Cache", kind="direct", archive="direct.zip", url="https://example.test/direct.zip", sha256=modops.sha256(dpath))
@@ -63,8 +58,7 @@ class ReadonlyCacheSmoke(FakeMO2, unittest.TestCase):
         modops.prune(self.ctx, [drow], archives=True)
         ae((before, False), (self.snapshot(cache, include_index=False), (cache / ".modops-nexus-cache.json").exists()))  # seconds old: maybe still written
         valid = self.archive(self.ctx.downloads / "local.zip", b"valid")
-        bad = self.archive(cache / "local.zip", b"wrong")
-        bad_b = rbytes(bad)
+        bad_b = rbytes((bad := self.archive(cache / "local.zip", b"wrong")))
         frow = self.entry("Direct fallback", kind="https", archive="local.zip", url="https://example.test/local.zip", sha256=modops.sha256(valid))
         with po(modops.urllib.request, "urlopen", se=AssertionError("no network")):
             ae(valid, modops.acquire(self.ctx, [frow])["Direct fallback"])
@@ -78,11 +72,11 @@ class ReadonlyCacheSmoke(FakeMO2, unittest.TestCase):
         ae(rbytes(gh_p), rbytes(cache / "release.zip"))
 
     def test_nexus_cache_resolution_fallbacks_and_nested_browser_downloads(self):
-        cache = self.cache()
-        path = self.archive(cache / "manual.zip")
+        path = self.archive((cache := self.cache()) / "manual.zip")
         put(cache / "manual.zip.meta", b"owner metadata")
         row = self.entry("Manual Cache", kind="nexus", modid=101, fileid=202, archive=path.name)
-        digest, installed = modops.md5(path), []
+        digest = modops.md5(path)
+        installed = []
         with po(modops, "nexus_hash_batch", se=lambda vs: {d: ([{"modId": 101, "fileId": 202}] if d == digest else []) for d in vs}), \
              po(modops.shutil, "move", se=AssertionError("cache must not be moved")):
             found = modops.acquire(self.ctx, [row], wait_seconds=0, on_ready=lambda e, a: installed.append(a) or at(modops.install_one(self.ctx, e, a)))
@@ -91,17 +85,20 @@ class ReadonlyCacheSmoke(FakeMO2, unittest.TestCase):
                         and not (cache / "modops-nexus-click.html").exists() and not (self.ctx.downloads / path.name).exists())
         bad = self.archive(cache / "m2.zip", b"unmatched")
         good = self.archive(self.ctx.downloads / "m2.zip", b"matching")
-        b2, r2, d2 = self.snapshot(cache), self.entry("Nexus fallback", kind="nexus", modid=201, fileid=301, archive=good.name), modops.md5(good)
+        b2 = self.snapshot(cache)
+        r2 = self.entry("Nexus fallback", kind="nexus", modid=201, fileid=301, archive=good.name)
+        d2 = modops.md5(good)
         with po(modops, "nexus_hash_batch", se=lambda vs: {d: ([{"modId": 201, "fileId": 301}] if d == d2 else []) for d in vs}):
             f2 = modops.resolve_nexus(self.ctx, [r2], wait_seconds=0)
         ae((good, b2, b"unmatched"), (f2[r2["name"]], self.snapshot(cache), zipfile.ZipFile(bad).read("Data/Shared.esp")))
 
     def test_nested_browser_downloads_in_cache(self):
-        cache = self.cache()
-        browser = cache / "browser"
+        browser = (cache := self.cache()) / "browser"
         browser.mkdir()
         bp = self.archive(browser / "m3.zip")
-        b3, r3, d3 = self.snapshot(cache), self.entry("Nested Browser", kind="nexus", modid=401, fileid=402, archive=bp.name), modops.md5(bp)
+        b3 = self.snapshot(cache)
+        r3 = self.entry("Nested Browser", kind="nexus", modid=401, fileid=402, archive=bp.name)
+        d3 = modops.md5(bp)
         with mock.patch.dict(os.environ, {"MODOPS_BROWSER_DOWNLOADS": str(browser)}), \
              po(modops, "nexus_hash_batch", se=lambda vs: {d: ([{"modId": 401, "fileId": 402}] if d == d3 else []) for d in vs}), \
              po(modops.shutil, "move", se=AssertionError("nested cache must not be moved")):

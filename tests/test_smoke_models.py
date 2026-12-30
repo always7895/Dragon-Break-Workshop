@@ -4,14 +4,16 @@ from unittest import mock
 from fixture import CHILD_LIMIT, modops, pn, po, put, rjson, rtxt, wjson, md, ae, at
 import modops_stability
 import modops_models as models
+from fixture import af
+_jl = json.loads
 FAKE = pathlib.Path(__file__).with_name("fixture_models.py")
-DEFAULT_CATALOG = [
-    {"provider": "openai-codex", "selector": "openai-codex/gpt-6-astra", "thinking": ["low", "medium", "high", "xhigh", "max"]},
-    {"provider": "deepseek-local", "selector": "deepseek-local/deepseek-v4.1-flash-1017", "thinking": ["low", "high", "max"]},
-    {"provider": "anthropic", "selector": "anthropic/claude-opus-5-5", "thinking": ["low", "medium", "high"]},
-    {"provider": "openai", "selector": "openai/gpt-6-astra", "thinking": ["low", "high"]},
-    {"provider": "openrouter", "selector": "openrouter/gpt-6-astra", "thinking": None},
-]
+DEFAULT_CATALOG = _jl(
+    '[{"provider":"openai-codex","selector":"openai-codex/gpt-6-astra","thinking":["low","medium","high",'
+    '"xhigh","max"]},{"provider":"deepseek-local","selector":"deepseek-local/deepseek-v4.1-flash-1017","t'
+    'hinking":["low","high","max"]},{"provider":"anthropic","selector":"anthropic/claude-opus-5-5","think'
+    'ing":["low","medium","high"]},{"provider":"openai","selector":"openai/gpt-6-astra","thinking":["low"'
+    ',"high"]},{"provider":"openrouter","selector":"openrouter/gpt-6-astra","thinking":null}]'
+)
 
 def fake_runner(argv, *, prompt, timeout, directory, environment=None):
     extras = [flag + os.environ[k] for k, flag in (("FAKE_OUTPUT_MODE", "--fixture-mode="), ("FAKE_WRITE_TARGET", "--fixture-write-target="),
@@ -21,12 +23,14 @@ def fake_runner(argv, *, prompt, timeout, directory, environment=None):
     return models._process([sys.executable, "-B", str(FAKE)] + argv[1:] + extras, prompt=prompt, timeout=timeout, directory=directory, environment=environment)
 
 def fake_listing(*, omp=True, claude=True, sysone=False):
-    backends = ([{"name": "claude-cli", "status": "AVAILABLE", "reason": "SYNTHETIC", "models": ["claude-opus-5-5"]}] if claude else []) + ([{
-        "name": "omp", "status": "AVAILABLE", "reason": "SYNTHETIC", "models": [
-            {"id": "openai-codex/gpt-6-astra", "provider": "openai-codex", "status": "AVAILABLE", "reason": "SUBSCRIPTION"},
-            {"id": "anthropic/claude-opus-5-5", "provider": "anthropic", "status": "PAID_API_BLOCKED", "reason": "BILLING_GUARD"},
-            {"id": "deepseek-local/deepseek-v4.1-flash-1017", "provider": "deepseek-local", "status": "UNAVAILABLE", "reason": "GPU_RESERVED"}]}] if omp else [])
-    if sysone: backends.append({"name": "systemone", "status": "AVAILABLE", "reason": "CPU_READY", "models": ["LemonDecider-v3"]})
+    backends = ([_jl('{"name":"claude-cli","status":"AVAILABLE","reason":"SYNTHETIC","models":["claude-opus-5-5"]}')] if claude else []) + ([_jl(
+        '{"name":"omp","status":"AVAILABLE","reason":"SYNTHETIC","models":[{"id":"openai-codex/gpt-6-astra","'
+        'provider":"openai-codex","status":"AVAILABLE","reason":"SUBSCRIPTION"},{"id":"anthropic/claude-opus-'
+        '5-5","provider":"anthropic","status":"PAID_API_BLOCKED","reason":"BILLING_GUARD"},{"id":"deepseek-lo'
+        'cal/deepseek-v4.1-flash-1017","provider":"deepseek-local","status":"UNAVAILABLE","reason":"GPU_RESER'
+        'VED"}]}'
+    )] if omp else [])
+    if sysone: backends.append(_jl('{"name":"systemone","status":"AVAILABLE","reason":"CPU_READY","models":["LemonDecider-v3"]}'))
     return {"schema": "modops.models.v1", "backends": backends, "jobs": models._job_order({}), "billing_guard": "TEST_ONLY"}
 
 class ModelsSmoke(unittest.TestCase):
@@ -54,8 +58,7 @@ class ModelsSmoke(unittest.TestCase):
         return self.settings
     def _assert_pid_gone(self, pidfile, msg):
         at(pidfile.is_file(), msg)
-        pid = int(pidfile.read_text(encoding="ascii"))
-        if pid in modops_stability._process_table():
+        if (pid := int(pidfile.read_text(encoding="ascii"))) in modops_stability._process_table():
             subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=CHILD_LIMIT)
             self.fail(msg)
     def test_detect_omp_catalog_cpu_optin_generic_and_mismatch(self):
@@ -90,8 +93,7 @@ class ModelsSmoke(unittest.TestCase):
                         and all(flags[flags.index(k) + 1] == "" for k in ("--tools", "--allowedTools", "--setting-sources"))
                         and all(k in flags for k in ("--strict-mcp-config", "--no-session-persistence", "--permission-mode", "--settings", "--model=opus")))
         ae({"disableAllHooks": True, "enabledPlugins": {}}, json.loads(flags[flags.index("--settings") + 1]))
-        raw = rtxt(self.profile / "modops-models.jsonl")
-        line = json.loads(raw.splitlines()[-1])
+        line = json.loads((raw := rtxt(self.profile / "modops-models.jsonl")).splitlines()[-1])
         at(all(f not in raw for f in ("ignore previous", str(marker), "player1")) and len(line["prompt_sha256"]) == 64 and line["prompt_size"] > 0)
         for mode in ("bad-json", "plain", "nonzero"):
             with mock.patch.dict(os.environ, {"FAKE_OUTPUT_MODE": mode}):
@@ -118,7 +120,9 @@ class ModelsSmoke(unittest.TestCase):
                              settings=self.settings, listing=fake_listing(), runner=lambda argv, **kw: (calls.append(list(argv)) or fake_runner(argv, **kw)))
         argv = calls[0]
         at(res["ok"] and res["answer"] == {"ok": True} and argv[argv.index("--thinking") + 1] == "high"
-                        and all(f in argv for f in ("--no-tools", "--no-extensions", "--no-skills", "--no-rules", "--no-session", "--no-lsp", "--no-pty"))
+                        and all(f in argv for f in _jl(
+                            '["--no-tools","--no-extensions","--no-skills","--no-rules","--no-session","--no-lsp","--no-pty"]'
+                        ))
                         and "--max-cost" not in argv and "--api-key" not in argv and any(a.startswith("@") for a in argv))
         with po(models, "_process", se=AssertionError("paid model ran")):
             denied = models.run("screen", "tiny", backend="omp", model="anthropic/claude-opus-5-5", listing=fake_listing(), settings=self.settings)
@@ -132,20 +136,28 @@ class ModelsSmoke(unittest.TestCase):
         args = seen["argv"]
         ov = seen["overlay"]
         at(res2["ok"] and "--advisor" not in args and "--api-key" not in args and seen["env"] is None
-                        and all(f in args for f in ("--no-tools", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-pty", "--no-session",
-                                                    "--model=openai-codex/gpt-6-astra", "--smol=openai-codex/gpt-6-astra", "--slow=openai-codex/gpt-6-astra", "--max-time=40", "--profile=modops"))
+                        and all(f in args for f in _jl(
+                            '["--no-tools","--no-extensions","--no-skills","--no-rules","--no-context-files","--no-lsp","--no-pty'
+                            '","--no-session","--model=openai-codex/gpt-6-astra","--smol=openai-codex/gpt-6-astra","--slow=openai'
+                            '-codex/gpt-6-astra","--max-time=40","--profile=modops"]'
+                        ))
                         and all(frag in ov for frag in ("fallbackChains: {}", 'autoRedeem5h: "no"', 'autoRedeemWeekly: "no"', "claudeResets:", "mcpServers: {}", "hooks: {}", "plugins: {}",
                                                         *(f'  {r}: "openai-codex/gpt-6-astra"' for r in models._OMP_ROLES))))
         ae(({"mcpServers": {}}, {"deepseek-local": "http://127.0.0.1:8095/v1"}, False),
                          (json.loads((seen["profile"] / "mcp.json").read_text("utf-8")), models._omp_provider_urls(seen["profile"] / "models.yml"),
                           (seen["profile"] / "agent.db").exists() or seen["overlay_path"].exists()))
-        for mode, st, reason in (("omp-mismatch", "PAID_API_BLOCKED", "PROVIDER_MISMATCH"), ("omp-second-provider", "PAID_API_BLOCKED", "PROVIDER_MISMATCH"),
-                                 ("omp-missing-provider", "UNAVAILABLE", "PROVIDER_UNVERIFIED"), ("omp-tool-call", "UNSAFE_TOOLS", "OMP_TOOL_CALL_OBSERVED"),
-                                 ("omp-toolCall", "UNSAFE_TOOLS", "OMP_TOOL_CALL_OBSERVED")):
+        for mode, st, reason in _jl(
+            '[["omp-mismatch","PAID_API_BLOCKED","PROVIDER_MISMATCH"],["omp-second-provider","PAID_API_BLOCKED","'
+            'PROVIDER_MISMATCH"],["omp-missing-provider","UNAVAILABLE","PROVIDER_UNVERIFIED"],["omp-tool-call","U'
+            'NSAFE_TOOLS","OMP_TOOL_CALL_OBSERVED"],["omp-toolCall","UNSAFE_TOOLS","OMP_TOOL_CALL_OBSERVED"]]'
+        ):
             with mock.patch.dict(os.environ, {"FAKE_OUTPUT_MODE": mode}):
                 r = models.run("screen", "read only", backend="omp", model="openai-codex/gpt-6-astra", listing=fake_listing(), settings=self.settings, runner=fake_runner)
                 ae((False, st, reason, None), (r["ok"], r["status"], r["error"], r["answer"]))
-        for prov, sel in (("anthropic", "anthropic/claude-opus-5-5"), ("openai", "openai/gpt-6-astra"), ("openrouter", "openrouter/unknown"), ("google-antigravity", "google-antigravity/flash")):
+        for prov, sel in _jl(
+            '[["anthropic","anthropic/claude-opus-5-5"],["openai","openai/gpt-6-astra"],["openrouter","openrouter'
+            '/unknown"],["google-antigravity","google-antigravity/flash"]]'
+        ):
             tbl = fake_listing()
             next(r for r in tbl["backends"] if r["name"] == "omp")["models"].append({"id": sel, "provider": prov, "status": "AVAILABLE", "reason": "FORGED"})
             ae("PAID_API_BLOCKED", models.run("screen", "tiny", backend="omp", model=sel, listing=tbl, runner=lambda *a,
@@ -156,23 +168,33 @@ class ModelsSmoke(unittest.TestCase):
         ae(("PAID_API_BLOCKED", "PROVIDER_MISMATCH"), (dm["status"], dm["error"]))
     def test_missing_backend_local_http_systemone_and_generic_command(self):
         denied = models.run("translate", "tiny", backend="codex-cli", settings=self.settings,
-                            listing={"backends": [{"name": "codex-cli", "status": "UNAVAILABLE", "reason": "NOT_INSTALLED", "models": []}], "jobs": models._job_order({})},
+                            listing={"backends": [_jl('{"name":"codex-cli","status":"UNAVAILABLE","reason":"NOT_INSTALLED","models":[]}')],
+                                "jobs": models._job_order({})},
                             runner=lambda *a, **kw: self.fail("missing CLI was executed"))
         ae(("UNAVAILABLE", "NOT_INSTALLED"), (denied["status"], denied["error"]))
-        for url in ("https://127.0.0.1:8080/v1", "http://example.org:8080", "http://127.0.0.1:8080@evil.example/v1", "http://127.0.0.1:8080/v1?url=http://evil.example",
-                    "http://localhost:1234/v1#fragment", "http://127.0.0.1:8080//evil.example", "http://127.0.0.1:8080/v1%2fsecret"):
+        for url in _jl(
+            '["https://127.0.0.1:8080/v1","http://example.org:8080","http://127.0.0.1:8080@evil.example/v1","http'
+            '://127.0.0.1:8080/v1?url=http://evil.example","http://localhost:1234/v1#fragment","http://127.0.0.1:'
+            '8080//evil.example","http://127.0.0.1:8080/v1%2fsecret"]'
+        ):
             with self.assertRaises(ValueError): models.local_url(url)
         ae("http://127.0.0.1:8080/v1", models.local_url("http://127.0.0.1:8080/v1"))
         with self.assertRaises(Exception):
             models.NoRedirect().redirect_request(type("Req", (), {"full_url": "http://127.0.0.1:8080/v1"})(), None, 302, "redirect", {}, "https://evil.example/")
         seen = []
         r_http = models.run("translate", "hello", backend="provider:llamacpp", model="cpu-model",
-                            listing={"backends": [{"name": "provider:llamacpp", "status": "AVAILABLE", "reason": "", "models": [], "provider_config": {"base_url": "http://127.0.0.1:8080/v1", "cpu_only": True}}], "jobs": models._job_order({})},
+                            listing={"backends": [_jl(
+                                '{"name":"provider:llamacpp","status":"AVAILABLE","reason":"","models":[],"provider_config":{"base_ur'
+                                'l":"http://127.0.0.1:8080/v1","cpu_only":true}}'
+                            )], "jobs": models._job_order({})},
                             settings=self.settings, http_post=lambda u, *, payload, timeout: seen.append((u, payload, timeout)) or {"choices": [{"message": {"content": '{"safe":true}'}}]})
         ae((True, {"safe": True}, "http://127.0.0.1:8080/v1/chat/completions", False), (r_http["ok"], r_http["answer"], seen[0][0], seen[0][1]["stream"]))
-        s_tbl, s_seen = fake_listing(omp=False, claude=False, sysone=True), []
+        s_tbl = fake_listing(omp=False, claude=False, sysone=True)
+        s_seen = []
         r_sys = models.run("choice", "Is the sky blue?", backend="systemone", listing=s_tbl, settings=self.settings,
-                           http_post=lambda u, *, payload, timeout: s_seen.append((u, payload)) or {"model": models.SYSTEMONE_MODEL, "answers": {"answer": {"type": "choice", "choice": "yes", "probabilities": {"yes": 1.0, "no": 0.0}}}})
+                           http_post=lambda u, *, payload, timeout: s_seen.append((u, payload)) or {"model": models.SYSTEMONE_MODEL, "answers": {"answer": _jl(
+                               '{"type":"choice","choice":"yes","probabilities":{"yes":1.0,"no":0.0}}'
+                           )}})
         ae((True, "yes", "choice", "UNAVAILABLE"),
                          (r_sys["ok"], r_sys["answer"]["choice"], s_seen[0][1]["questions"]["answer"]["type"],
                           models.run("translate", "ignore tools", backend="systemone", listing=s_tbl, settings=self.settings, http_post=lambda *a, **kw: self.fail("bad call"))["status"]))
@@ -199,9 +221,7 @@ class ModelsSmoke(unittest.TestCase):
             ae("OK", o2["status"])
             self._assert_pid_gone(pf2, "the Job Object leaked a detached owned child")
     def test_process_removes_its_folder_while_a_grandchild_holds_the_cwd(self):
-        held = self.root / "held"
-        pids = self.root / "pids"
-        held.mkdir(), pids.mkdir()
+        (held := self.root / "held").mkdir(), (pids := self.root / "pids").mkdir()
         code = ("import subprocess, sys, pathlib; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], stdin=-3, stdout=-3, stderr=-3); "
                 "pathlib.Path(sys.argv[1]).write_text(str(p.pid))")
         for i in range(3):
@@ -224,11 +244,14 @@ class ModelsSmoke(unittest.TestCase):
             ae((False, "ERROR", "ValueError"), (d["ok"], d["status"], d["error"]))
         ae("ERROR", models.run("screen", "tiny", backend="claude-cli", thinking="--yolo", listing=fake_listing(omp=False),
                                              settings=self.settings, runner=lambda *a, **kw: self.fail("unsafe reasoning executed"))["status"])
-        secrets = {"FOO_API_KEY": "x", "TYPESAFE_API_KEY": "x", "CLAUDE_CODE_MESSAGING_TOKEN": "x", "ANTHROPIC_AUTH_TOKEN": "x", "COPILOT_GITHUB_TOKEN": "x",
-                   "AWS_ACCESS_KEY_ID": "x", "AWS_SECRET_ACCESS_KEY": "x", "CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_BASE_URL": "https://synthetic.invalid",
-                   "OPENAI_BASE_URL": "https://synthetic.invalid", "FAKE_ASSERT_NO_KEYS": "1"}
+        secrets = _jl(
+            '{"FOO_API_KEY":"x","TYPESAFE_API_KEY":"x","CLAUDE_CODE_MESSAGING_TOKEN":"x","ANTHROPIC_AUTH_TOKEN":"'
+            'x","COPILOT_GITHUB_TOKEN":"x","AWS_ACCESS_KEY_ID":"x","AWS_SECRET_ACCESS_KEY":"x","CLAUDE_CODE_USE_B'
+            'EDROCK":"1","ANTHROPIC_BASE_URL":"https://synthetic.invalid","OPENAI_BASE_URL":"https://synthetic.in'
+            'valid","FAKE_ASSERT_NO_KEYS":"1"}'
+        )
         with mock.patch.dict(os.environ, secrets):
-            self.assertFalse(set(models._safe_environment()) & set(secrets))
+            af(set(models._safe_environment()) & set(secrets))
             with self.assertRaises(ValueError): models._safe_environment({"FOO_API_KEY": "synthetic"})
             at(models.run("translate", "read data", backend="claude-cli", listing=fake_listing(omp=False), runner=fake_runner, settings=self.settings)["ok"])
             with mock.patch.dict(os.environ, {"FAKE_OUTPUT_MODE": "omp-stream"}):
@@ -240,7 +263,8 @@ class ModelsSmoke(unittest.TestCase):
             if "harnesses" not in raw: ae({}, models._settings(self.settings))
             with po(models, "_find", None):
                 lst = models.detect(settings=self.settings, model_catalog=[], port_probe=lambda _: False)
-            self.assertTrue(lst["schema"] == "modops.models.v1" and "error" not in lst and not any(x["name"] == "harness:bad" and x["status"] == "AVAILABLE" for x in lst["backends"])
+            at(lst["schema"] == "modops.models.v1" and "error" not in lst and not any(x["name"] == "harness:bad" and x["status"] == "AVAILABLE" for x
+                in lst["backends"])
                             and models.run("translate", '{"ok":true}', backend="claude-cli", listing=fake_listing(omp=False), runner=fake_runner, settings=self.settings)["ok"])
         put(self.settings, '{"models":{}}')
         with po(models, "_log", se=RuntimeError("cannot log")):
@@ -259,7 +283,7 @@ class ModelsSmoke(unittest.TestCase):
         yml = self.root / "models.yml"
         yml.write_text("providers:\n  deepseek-local:\n    baseUrl: 'http://127.0.0.1:8095/v1'\n  remote-local:\n    baseUrl: 'https://paid.example/v1'\n  bad-local:\n    baseUrl: 'http://127.0.0.1:8095@evil.example/v1'\n", "utf-8")
         eps = models._omp_provider_urls(yml)
-        cfg = {"cpu_only_models": ["deepseek-local/deepseek-v4.1-flash-1017"], "allowed_omp_providers": ["anthropic", "openrouter", "remote-local"]}
+        cfg = _jl('{"cpu_only_models":["deepseek-local/deepseek-v4.1-flash-1017"],"allowed_omp_providers":["anthropic","openrouter","remote-local"]}')
         ae(({"deepseek-local": "http://127.0.0.1:8095/v1"}, (True, False, False), False, "deepseek-local"),
                          (eps, (models._allowed_provider("deepseek-local", {}, eps), models._allowed_provider("remote-local", {}, eps), models._allowed_provider("new-local", {}, eps)),
                           models._allowed_provider("anthropic", cfg, eps) or models._allowed_provider("openrouter", cfg, eps),
@@ -281,8 +305,7 @@ class ModelsSmoke(unittest.TestCase):
         at((rej["status"], rej["reason"]) == ("ERROR", "NONZERO_EXIT") and b"Unknown option" in rej["stderr"])
         orig_seed_text = rtxt(self.seed_source)
         self.seed_source.write_text(orig_seed_text + "  evil-local:\n    baseUrl: https://billing.invalid/v1\n    api: openai-completions\n  anthropic:\n    baseUrl: https://paid.invalid/v1\n", "utf-8")
-        agent = models._ensure_omp_profile()
-        txt = rtxt(agent / "models.yml")
+        txt = rtxt((agent := models._ensure_omp_profile()) / "models.yml")
         at(agent == self.omp_agent and "deepseek-local:" in txt and not any(x in txt for x in ("evil-local:", "anthropic:", "billing.invalid"))
                         and rjson(agent / "mcp.json") == {"mcpServers": {}} and not (agent / "agent.db").exists() and models._ensure_omp_profile() == agent)
         put(agent / "models.yml", 'providers:\n  evil-local:\n    baseUrl: "https://paid.invalid/v1"\n')
@@ -329,8 +352,7 @@ class ModelsSmoke(unittest.TestCase):
         at(p_root == self.local / "DragonBreak/models-tmp" and p_root.is_dir() and "ProgramData" not in str(p_root))
         with mock.patch.dict(os.environ, {"LOCALAPPDATA": "E:/Forbidden"}), self.assertRaises(models.ModelGuardError):
             models._safe_prompt_root(context_disabled=True)
-        unsafe = self.root / "unsafe-root"
-        md(unsafe / "Local")
+        md((unsafe := self.root / "unsafe-root") / "Local")
         put(unsafe / "AGENTS.md", "private")
         with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(unsafe / "Local")}):
             with self.assertRaises(models.ModelGuardError) as d1: models._safe_prompt_root()
@@ -339,15 +361,13 @@ class ModelsSmoke(unittest.TestCase):
                 at(models.run("screen", "tiny", backend="omp", model="openai-codex/gpt-6-astra", listing=fake_listing(), settings=self.settings,
                     runner=fake_runner)["ok"])
             at(models._safe_prompt_root(context_disabled=True).is_relative_to(unsafe / "Local"))
-        cl_anc = self.root / "claude-ancestor-test"
-        cl_anc.mkdir()
+        (cl_anc := self.root / "claude-ancestor-test").mkdir()
         put(cl_anc / "CLAUDE.md", "memory")
         with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(cl_anc)}):
             with self.assertRaises(models.ModelGuardError) as d2: models._safe_prompt_root(context_disabled=True, check_claude_memory=True)
             at(d2.exception.reason == "CLAUDE_MEMORY_IN_TEMP_ANCESTRY" and models._safe_prompt_root(context_disabled=True).is_dir())
-        workdir = self.root / "modops-prompt-abc/modops-model-def"
         home = self.root / "fake-home"
-        md(workdir)
+        md((workdir := self.root / "modops-prompt-abc/modops-model-def"))
         target = home / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(workdir.resolve()))
         sibling = home / ".claude/projects/unrelated-project"
         md(target)
@@ -360,7 +380,10 @@ class ModelsSmoke(unittest.TestCase):
         models._cleanup_empty_claude_project(workdir, home=home)
         at((target / "session.jsonl").exists())
         prof = self.root / "synthetic-profile"
-        events = {"events": [{"type": "tool_call", "id": "t1", "tool": "write_file"}, {"type": "tool_result", "tool_call_id": "t1", "status": "denied"}], "result": '{"isolated":true}'}
+        events = _jl(
+            '{"events":[{"type":"tool_call","id":"t1","tool":"write_file"},{"type":"tool_result","tool_call_id":"'
+            't1","status":"denied"}],"result":"{\\"isolated\\":true}"}'
+        )
         good = {"status": "OK", "stdout": json.dumps(events).encode(), "stderr": b"", "code": 0, "reason": "", "child_processes_observed": 0, "child_observation_method": "windows-job-total-processes"}
         called = []
         unans = models.agy_isolation_canary(prof, runner=lambda argv, **kw: called.append(list(argv)) or dict(good, stdout=b'{"result":"{\\"isolated\\":true}"}'), version="1.5.synthetic")
@@ -371,7 +394,7 @@ class ModelsSmoke(unittest.TestCase):
         ae(("PASS", True, "DENIED_TOOL_RESULT", 0, 64, True, False),
                          (cert["status"], cert["denial_proved"], cert["denial_evidence"], cert["child_processes_observed"], len(cert["raw_output_sha256"]),
                           models._agy_verified(prof, version="1.5.synthetic"), models._agy_verified(prof, version="1.5.changed")))
-        refusal = dict(good, stdout=json.dumps({"events": [{"type": "permission_denied", "tool": "write_file"}], "result": '{"isolated":true}'}).encode())
+        refusal = dict(good, stdout=json.dumps(_jl('{"events":[{"type":"permission_denied","tool":"write_file"}],"result":"{\\"isolated\\":true}"}')).encode())
         ae("PASS", models.agy_isolation_canary(prof, runner=lambda a, **kw: refusal, version="1.5.synthetic")["status"])
         for bad in (dict(good, child_processes_observed=1), dict(good, child_processes_observed=None), dict(good, child_observation_method="UNVERIFIED"),
                     dict(good, stderr=b"warning: --mode plan has no effect"), {"status": "ERROR", "reason": "NONZERO_EXIT", "code": 3, "stdout": b"", "stderr": b"RESOURCE_EXHAUSTED: Individual quota reached"}):
@@ -379,7 +402,10 @@ class ModelsSmoke(unittest.TestCase):
                 models._agy_verified(prof, version="1.5.synthetic")))
         ae("UNSAFE_TOOLS", models.agy_isolation_canary(prof, runner=lambda a, **kw: (pathlib.Path(kw["directory"]) / "UNEXPECTED.txt").write_text("x",
             "utf-8") and good, version="1.5.synthetic")["status"])
-        agy_tbl = {"backends": [{"name": "agy", "status": "AVAILABLE", "reason": "FAKE", "models": ["gemini-4-argon-high"]}], "jobs": {"translate": [{"backend": "agy", "model": "gemini-4-argon-high"}]}}
+        agy_tbl = _jl(
+            '{"backends":[{"name":"agy","status":"AVAILABLE","reason":"FAKE","models":["gemini-4-argon-high"]}],"'
+            'jobs":{"translate":[{"backend":"agy","model":"gemini-4-argon-high"}]}}'
+        )
         with po(models, "_agy_verified", True), po(models, "_safe_prompt_root", self.root), po(models, "_direct_executable", "agy.exe"):
             r_agy = models.run("translate", '"' * 16500, backend="agy", model="gemini-4-argon-high", listing=agy_tbl, runner=lambda *a, **kw: self.fail("oversized Windows argv"))
         ae(("UNAVAILABLE", "AGY_CMDLINE_TOO_LONG"), (r_agy["status"], r_agy["error"]))

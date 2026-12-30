@@ -5,10 +5,12 @@ from unittest import mock
 from xml.etree import ElementTree
 from fixture import _REAL_BUILD_IDENTITY, FakeMO2, go_stubs, modops, put, zip_file as _zip, pm, pn, po, rbytes, rtxt, md, ae, af, at
 import modops_stability, modops_worldqa
+import json
+_jl = json.loads
 
 def fake_plain_single_launch(ctx, **_kwargs):
     modops.game_save_backup(ctx), modops.game_launch_claim(ctx), modops.game_pid_observed(ctx, {4242})
-    ctx._last_game_launch = {"booted": True, "game_closed": True, "focus_incidents": [], "ime": {"status": "IME_UNVERIFIED"}}
+    ctx._last_game_launch = _jl('{"booted":true,"game_closed":true,"focus_incidents":[],"ime":{"status":"IME_UNVERIFIED"}}')
     return True
 def _ab_xml():
     return "<config><installSteps><installStep name='Pick'><optionalFileGroups><group name='Variant' type='SelectExactlyOne'><plugins><plugin name='A'><files><folder source='A' destination=''/></files></plugin><plugin name='B'><files><folder source='B' destination=''/></files></plugin></plugins></group></optionalFileGroups></installStep></installSteps></config>"
@@ -30,132 +32,129 @@ def _go_patches(base, *, launch_mock=None, mock_acquire=True):
 
 class InstallSmoke(FakeMO2, unittest.TestCase):
     def test_zip_nexus_rules_and_preferences(self):
-        arc = _zip(self.base / "fake.zip", {"Data/Smoke.esp": b"TES4" + bytes(200), "Data/textures/texture.dds": b"pixels"})
+        _mp = self.mp
+        _cx = self.ctx
+        arc = _zip((bs := self.base) / "fake.zip", {"Data/Smoke.esp": b"TES4" + bytes(200), "Data/textures/texture.dds": b"pixels"})
         row = self.entry("Example Mod")
-        at(modops.install_one(self.ctx, row, arc) and (self.mp(row["name"]) / "Smoke.esp").is_file() and not modops.install_one(self.ctx, row,
-            arc) and modops.sha256(arc) == modops.installed_meta(self.ctx, row)["sha256"])
+        at(modops.install_one(_cx, row, arc) and (_mp(row["name"]) / "Smoke.esp").is_file() and not modops.install_one(_cx, row,
+            arc) and modops.sha256(arc) == modops.installed_meta(_cx, row)["sha256"])
         pinned = self.entry("Owner Pin", kind="nexus", modid=89496, fileid=807132, archive="unavailable.zip", plugins=["Owner.esp"])
-        folder = self.mp(pinned["name"])
-        put(folder / "Owner.esp", b"TES4")
-        self.ctx.rules = {"fomod_choices": {"89496:807132": ["Pick / Choice"]}}
-        with pm("builtins.print") as out: af(modops.requires_install(self.ctx, pinned))
+        put((folder := _mp(pinned["name"])) / "Owner.esp", b"TES4")
+        _cx.rules = {"fomod_choices": {"89496:807132": ["Pick / Choice"]}}
+        with pm("builtins.print") as out: af(modops.requires_install(_cx, pinned))
         out.assert_not_called()
-        ae(({}, False, b"TES4"), (modops.acquire(self.ctx, [pinned], wait_seconds=0), (self.mo2 / 'downloads/modops-nexus-click.html').exists(),
+        ae(({}, False, b"TES4"), (modops.acquire(_cx, [pinned], wait_seconds=0), (self.mo2 / 'downloads/modops-nexus-click.html').exists(),
             rbytes(folder / "Owner.esp")))
         nrow = self.entry("Nexus Pin", kind="nexus", modid=32, fileid=54, archive="nexus-pin.zip")
         narc = _zip(self.mo2 / "downloads" / nrow["archive"], {"fomod/ModuleConfig.xml": _ab_xml(), "A/selected.txt": b"A", "B/selected.txt": b"B"})
-        self.ctx.rules, self.ctx.verified_nexus_md5 = {"fomod_choices": {"32:54": ["Pick / Variant / A"]}}, {nrow["name"]: modops.md5(narc)}
-        at(modops.install_one(self.ctx, nrow, narc))
-        sel = self.mp(nrow["name"]) / "selected.txt"
-        ae((b"A", False), (rbytes(sel), modops.requires_install(self.ctx, nrow)))
-        self.ctx.rules["fomod_choices"]["32:54"] = ["Pick / Variant / B"]
+        _cx.rules, _cx.verified_nexus_md5 = {"fomod_choices": {"32:54": ["Pick / Variant / A"]}}, {nrow["name"]: modops.md5(narc)}
+        at(modops.install_one(_cx, nrow, narc))
+        ae((b"A", False), (rbytes((sel := _mp(nrow["name"]) / "selected.txt")), modops.requires_install(_cx, nrow)))
+        _cx.rules["fomod_choices"]["32:54"] = ["Pick / Variant / B"]
         narc_bytes = rbytes(narc)
         narc.unlink()
-        with pm("builtins.print") as out: af(modops.requires_install(self.ctx, nrow))
+        with pm("builtins.print") as out: af(modops.requires_install(_cx, nrow))
         out.assert_any_call("[install] Nexus Pin: rule change pending archive")
-        ae(({}, False, b"A"), (modops.acquire(self.ctx, [nrow], wait_seconds=0), (self.mo2 / 'downloads/modops-nexus-click.html').exists(),
+        ae(({}, False, b"A"), (modops.acquire(_cx, [nrow], wait_seconds=0), (self.mo2 / 'downloads/modops-nexus-click.html').exists(),
             rbytes(sel)))
         put(narc, narc_bytes)
-        at(modops.requires_install(self.ctx, nrow) and modops.install_one(self.ctx, nrow, narc, replace=True) and (rbytes(sel),
-            modops.requires_install(self.ctx, nrow)) == (b"B", False))
+        at(modops.requires_install(_cx, nrow) and modops.install_one(_cx, nrow, narc, replace=True) and (rbytes(sel),
+            modops.requires_install(_cx, nrow)) == (b"B", False))
         for kind, modid, fid, esp, msg_name in (("missing_payload", 401, 501, "Required.esp", "Broken Nexus Pin"), ("fileid_update", 402, 502, "Current.esp", "Updated Nexus Pin")):
             r = self.entry(msg_name, kind="nexus", modid=modid, fileid=fid, archive=f"missing-{kind}.zip", plugins=[esp])
-            a = _zip(self.base / f"{kind}.zip", {esp: b"TES4"})
-            self.ctx.rules, self.ctx.verified_nexus_md5 = {"fomod_choices": {f"{modid}:{fid}": ["Original choice"]}}, {r["name"]: modops.md5(a)}
-            at(modops.install_one(self.ctx, r, a) and not modops.requires_install(self.ctx, r))
+            a = _zip(bs / f"{kind}.zip", {esp: b"TES4"})
+            _cx.rules, _cx.verified_nexus_md5 = {"fomod_choices": {f"{modid}:{fid}": ["Original choice"]}}, {r["name"]: modops.md5(a)}
+            at(modops.install_one(_cx, r, a) and not modops.requires_install(_cx, r))
             if kind == "missing_payload":
-                (self.mp(r["name"]) / esp).unlink()
-                self.ctx.rules["fomod_choices"][f"{modid}:{fid}"] = ["Changed choice"]
-            else: r["fileid"], self.ctx.rules = 503, {}
-            with pm("builtins.print") as out2: at(modops.requires_install(self.ctx, r))
+                (_mp(r["name"]) / esp).unlink()
+                _cx.rules["fomod_choices"][f"{modid}:{fid}"] = ["Changed choice"]
+            else: r["fileid"], _cx.rules = 503, {}
+            with pm("builtins.print") as out2: at(modops.requires_install(_cx, r))
             out2.assert_any_call(f"[install] {msg_name}: rule change pending archive")
-            af((self.ctx.downloads / "modops-nexus-click.html").exists())
+            af((_cx.downloads / "modops-nexus-click.html").exists())
         srow = self.entry("Pin Swap", kind="direct", modid=31, fileid=52)
-        sarc = _zip(self.base / "pin-swap.zip", {"fomod/ModuleConfig.xml": _ab_xml(), "A/selected.txt": b"A", "B/selected.txt": b"B"})
-        self.ctx.rules = {"fomod_choices": {"31:52": ["Pick / Variant / A"]}}
-        at(modops.install_one(self.ctx, srow, sarc))
-        target = self.mp(srow["name"])
-        receipt = self.mp(srow["name"]) / ".modops-install.json"
-        ae((["Pick / Variant / A"], False), (modops.load_json(receipt)["install_rule_inputs"]["fomod_choices"], modops.requires_install(self.ctx, srow)))
-        self.ctx.rules["fomod_choices"]["31:52"] = ["Pick / Variant / B"]
-        at(modops.requires_install(self.ctx, srow) and modops.install_one(self.ctx, srow, sarc,
-            replace=True) and (rbytes(target / "selected.txt"), modops.requires_install(self.ctx, srow)) == (b"B", False))
+        sarc = _zip(bs / "pin-swap.zip", {"fomod/ModuleConfig.xml": _ab_xml(), "A/selected.txt": b"A", "B/selected.txt": b"B"})
+        _cx.rules = {"fomod_choices": {"31:52": ["Pick / Variant / A"]}}
+        at(modops.install_one(_cx, srow, sarc))
+        target = _mp(srow["name"])
+        receipt = _mp(srow["name"]) / ".modops-install.json"
+        ae((["Pick / Variant / A"], False), (modops.load_json(receipt)["install_rule_inputs"]["fomod_choices"], modops.requires_install(_cx, srow)))
+        _cx.rules["fomod_choices"]["31:52"] = ["Pick / Variant / B"]
+        at(modops.requires_install(_cx, srow) and modops.install_one(_cx, srow, sarc,
+            replace=True) and (rbytes(target / "selected.txt"), modops.requires_install(_cx, srow)) == (b"B", False))
         modops.write_json(receipt, {k: v for k, v in modops.load_json(receipt).items() if k != "install_rule_inputs"})
-        at(modops.requires_install(self.ctx, srow) and modops.install_one(self.ctx, srow, sarc,
-            replace=True) and (rbytes(target / "selected.txt"), modops.requires_install(self.ctx, srow)) == (b"B", False))
-        self.ctx.rules = {}  # M3: an unpinned two-way group escalates instead of taking the first option
-        with self.assertRaises(modops.FomodEscalation): modops.install_one(self.ctx, srow, sarc, replace=True)
+        at(modops.requires_install(_cx, srow) and modops.install_one(_cx, srow, sarc,
+            replace=True) and (rbytes(target / "selected.txt"), modops.requires_install(_cx, srow)) == (b"B", False))
+        _cx.rules = {}  # M3: an unpinned two-way group escalates instead of taking the first option
+        with self.assertRaises(modops.FomodEscalation): modops.install_one(_cx, srow, sarc, replace=True)
         ae(b"B", rbytes(target / "selected.txt"))
         modops.write_json(receipt, {k: v for k, v in modops.load_json(receipt).items() if k != "install_rule_inputs"})
-        af(modops.requires_install(self.ctx, srow))
+        af(modops.requires_install(_cx, srow))
         vrow = self.entry("Variant Swap", kind="direct", modid=33, fileid=44)
-        varc = _zip(self.base / "variant-swap.zip", {"A/Example.esp": b"A", "B/Example.esp": b"B"})
-        self.ctx.rules = {"variant_subdir": {"33:44": "A"}}
-        modops.install_one(self.ctx, vrow, varc)
-        vtgt = self.mp(vrow["name"])
-        self.ctx.rules["variant_subdir"]["33:44"] = "missing"
-        at(modops.requires_install(self.ctx, vrow))
-        with self.assertRaisesRegex(modops.ModopsError, "variant_subdir.*found 0"): modops.install_one(self.ctx, vrow, varc, replace=True)
+        varc = _zip(bs / "variant-swap.zip", {"A/Example.esp": b"A", "B/Example.esp": b"B"})
+        _cx.rules = {"variant_subdir": {"33:44": "A"}}
+        modops.install_one(_cx, vrow, varc)
+        vtgt = _mp(vrow["name"])
+        _cx.rules["variant_subdir"]["33:44"] = "missing"
+        at(modops.requires_install(_cx, vrow))
+        with self.assertRaisesRegex(modops.ModopsError, "variant_subdir.*found 0"): modops.install_one(_cx, vrow, varc, replace=True)
         ae(b"A", rbytes(vtgt / "Example.esp"))
-        self.ctx.rules["variant_subdir"]["33:44"] = "B"
-        at(modops.requires_install(self.ctx, vrow) and modops.install_one(self.ctx, vrow, varc, replace=True) and (rbytes(vtgt / "Example.esp"),
-            modops.requires_install(self.ctx, vrow)) == (b"B", False))
+        _cx.rules["variant_subdir"]["33:44"] = "B"
+        at(modops.requires_install(_cx, vrow) and modops.install_one(_cx, vrow, varc, replace=True) and (rbytes(vtgt / "Example.esp"),
+            modops.requires_install(_cx, vrow)) == (b"B", False))
         erow = self.entry("Flag Swap", kind="direct", modid=10, fileid=11)
         body = b"HEDR" + struct.pack("<HfII", 12, 1.71, 1, 0x800)
-        earc = _zip(self.base / "flag-swap.zip", {"SimpleTaxes_Extended.esp": struct.pack("<4sIIIII", b"TES4", len(body), 0x200, 0, 0, 44) + body})
-        self.ctx.rules = {}
-        modops.install_one(self.ctx, erow, earc)
-        dst = self.mp(erow["name"]) / "SimpleTaxes_Extended.esp"
+        earc = _zip(bs / "flag-swap.zip", {"SimpleTaxes_Extended.esp": struct.pack("<4sIIIII", b"TES4", len(body), 0x200, 0, 0, 44) + body})
+        _cx.rules = {}
+        modops.install_one(_cx, erow, earc)
+        dst = _mp(erow["name"]) / "SimpleTaxes_Extended.esp"
         for new_rules, exp_flag in (({"clear_esl_flags": {"10:11": ["SimpleTaxes_Extended.esp"]}}, 0), ({}, 0x200)):
-            self.ctx.rules = new_rules
-            at(modops.requires_install(self.ctx, erow))
-            modops.install_one(self.ctx, erow, earc, replace=True)
-            ae((exp_flag, False), (struct.unpack_from("<I", rbytes(dst), 8)[0], modops.requires_install(self.ctx, erow)))
+            _cx.rules = new_rules
+            at(modops.requires_install(_cx, erow))
+            modops.install_one(_cx, erow, earc, replace=True)
+            ae((exp_flag, False), (struct.unpack_from("<I", rbytes(dst), 8)[0], modops.requires_install(_cx, erow)))
         prow = self.entry("Pref Target", kind="direct", modid=45, fileid=46)
-        self.ctx.rules = {"fomod_preferences": [{"mod_glob": "Pref*", "group": "Variant", "option_substring": " B"}]}
-        modops.install_one(self.ctx, prow, sarc)
-        ptgt = self.mp(prow["name"])
-        ae((b"B", False), (rbytes(ptgt / "selected.txt"), modops.requires_install(self.ctx, prow)))
-        self.ctx.rules["fomod_preferences"][0]["option_substring"] = " A"
-        at(modops.requires_install(self.ctx, prow))
-        modops.install_one(self.ctx, prow, sarc, replace=True)
-        ae((b"A", False), (rbytes(ptgt / "selected.txt"), modops.requires_install(self.ctx, prow)))
+        _cx.rules = {"fomod_preferences": [{"mod_glob": "Pref*", "group": "Variant", "option_substring": " B"}]}
+        modops.install_one(_cx, prow, sarc)
+        ae((b"B", False), (rbytes((ptgt := _mp(prow["name"])) / "selected.txt"), modops.requires_install(_cx, prow)))
+        _cx.rules["fomod_preferences"][0]["option_substring"] = " A"
+        at(modops.requires_install(_cx, prow))
+        modops.install_one(_cx, prow, sarc, replace=True)
+        ae((b"A", False), (rbytes(ptgt / "selected.txt"), modops.requires_install(_cx, prow)))
 
     def test_declared_variants_unicode_esl_and_go_prelaunch(self):
+        _mp = self.mp
         from modops_vfs_engine import _plugin_header
         from modops_stability import measure_plugin_budget
-        rules = modops.load_json(modops.ROOT / 'config/modops-rules.json')
-        self.ctx.rules = rules
+        self.ctx.rules = (rules := modops.load_json(modops.ROOT / 'config/modops-rules.json'))
         for modid, fileid, selected, other, plugin in ((121068, 563859, "預設（Default）", "吼聲之道（The Way of the Voice）", "Environs - Tundra Farmhouse.esp"), (121211, 563867, "Dragon Rising - Pilgrim", "Dragon Rising", "Environs - Greenwood Shack.esp")):
             with self.subTest(modid=modid):
                 arc = _zip(self.base / f"variant-{modid}.zip", {f"{selected}/{plugin}": b"selected", f"{other}/{plugin}": b"other"})
                 row = self.entry(f"Environs synthetic {modid}", kind="local", modid=modid, fileid=fileid, plugins=[plugin])
                 at(modops.install_one(self.ctx, row, arc))
-                tgt = self.mp(row["name"])
+                tgt = _mp(row["name"])
                 ae((b"selected", False, False, False, modops.sha256(arc)), (rbytes(tgt / plugin), (tgt / selected).exists(),
                     (tgt / other).exists(), modops.install_one(self.ctx, row, arc), modops.load_json(tgt / ".modops-install.json")["sha256"]))
         ae(["Environs - The Greenwood Shack / Main Files / Default - Pilgrim Version"], rules["fomod_choices"]["73732:529073"])
         varc = _zip(self.base / "variants.zip", {"Dragon Rising/Example.esp": b"normal", "Dragon Rising - Pilgrim/Example.esp": b"pilgrim"})
         self.ctx.rules = {"variant_subdir": {"1:2": "No such variant"}}
         with self.assertRaisesRegex(modops.ModopsError, "variant_subdir.*found 0"): modops.install_one(self.ctx, self.entry("Missing variant", kind="local", modid=1, fileid=2), varc)
-        af((self.mp('Missing variant')).exists())
+        af((_mp('Missing variant')).exists())
         self.ctx.rules = {}
         at(modops.install_one(self.ctx, self.entry("No pinned variant", kind="local", modid=1, fileid=2), varc)
-                        and (rbytes(self.mp('No pinned variant/Dragon Rising/Example.esp')),
-                            rbytes(self.mp('No pinned variant/Dragon Rising - Pilgrim/Example.esp'))) == (b"normal", b"pilgrim"))
+                        and (rbytes(_mp('No pinned variant/Dragon Rising/Example.esp')),
+                            rbytes(_mp('No pinned variant/Dragon Rising - Pilgrim/Example.esp'))) == (b"normal", b"pilgrim"))
         aarc = _zip(self.base / "accent.zip", {"Cafe\u0301/Selected.esp": b"selected", "Other/Wrong.esp": b"wrong"})
         self.ctx.rules = {"variant_subdir": {"9:8": "CAFÉ"}}
         at(modops.install_one(self.ctx, self.entry("Accent", kind="local", modid=9, fileid=8),
-            aarc) and rbytes(self.mp('Accent/Selected.esp')) == b"selected")
+            aarc) and rbytes(_mp('Accent/Selected.esp')) == b"selected")
         body = b"HEDR" + struct.pack("<HfII", 12, 1.71, 1, 0x800)
-        plug = struct.pack("<4sIIIII", b"TES4", len(body), 0x200, 0, 0, 44) + body
-        tarc = _zip(self.base / "taxes.zip", {"SimpleTaxes_Extended.esp": plug})
+        tarc = _zip(self.base / "taxes.zip", {"SimpleTaxes_Extended.esp": (plug := struct.pack("<4sIIIII", b"TES4", len(body), 0x200, 0, 0, 44) + body)})
         orig_sha, self.ctx.rules = modops.sha256(tarc), rules
         trow = self.entry("Synthetic Taxes", kind="local", modid=179401, fileid=760053, light=True, plugins=["SimpleTaxes_Extended.esp"])
         at(modops.install_one(self.ctx, trow, tarc))
-        tgt = self.mp(trow["name"])
-        installed = tgt / "SimpleTaxes_Extended.esp"
-        copy = rbytes(installed)
+        tgt = _mp(trow["name"])
+        copy = rbytes((installed := tgt / "SimpleTaxes_Extended.esp"))
         rec = modops.load_json(tgt / ".modops-install.json")["esl_flag_clears"][0]
         again = modops.apply_declared_esl_flag_clears(tgt, rules, trow)
         with zipfile.ZipFile(tarc) as z: ae(plug, z.read("SimpleTaxes_Extended.esp"))
@@ -169,7 +168,7 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
         marc = _zip(self.base / "missing-tax.zip", {"Other.esp": b"TES4" + bytes(20)})
         self.ctx.rules = {"clear_esl_flags": {"1:2": ["Missing.esp"]}}
         with self.assertRaisesRegex(modops.ModopsError, "declared ESL flag target missing"): modops.install_one(self.ctx, self.entry("Missing declared ESL", kind="local", modid=1, fileid=2), marc)
-        af((self.mp('Missing declared ESL')).exists())
+        af((_mp('Missing declared ESL')).exists())
         self.setUp()
         self.official_font_assets()
         arc = _zip(self.base / "fixture.zip", {"Data/Smoke.esp": b"TES4" + bytes(200)})
@@ -180,7 +179,7 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
             for p in (*_go_patches(self.base, mock_acquire=False), po(modops, "download_verified", arc)): st.enter_context(p)
             ae(0, modops.main(args))
         rep = modops.load_json(self.mo2 / 'profiles/Smoke/modops-verify.json')
-        at((self.mp('Fixture/Smoke.esp')).is_file() and (self.mo2 / 'profiles/Smoke/plugins.txt').is_file()
+        at((_mp('Fixture/Smoke.esp')).is_file() and (self.mo2 / 'profiles/Smoke/plugins.txt').is_file()
                         and (rep["schema"], rep["mode"], rep["result"], rep["launch_attempts"], rep["game_pids"], rep["game_closed"], rep["prune"]["ran"], Path(rep["backup"]["manifest"]).is_file()) == ("modops.verify.v1", "BOOT_ONLY", "BOOT_ONLY_PASS", 1, [4242], True, False, True))
         self.setUp()
         self.official_font_assets()
@@ -200,16 +199,16 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
 
 class ToolsAndGeneratorsSmoke(FakeMO2, unittest.TestCase):
     def test_profile_pandora_pgpatcher_xedit_and_skse(self):
+        _mp = self.mp
+        _pf = self.pf
         self.catalog([self.entry()])
         self.ctx.profile_dir.mkdir()
-        sentinel = put(self.pf("modlist.txt"), "+DO NOT TOUCH\\n")
+        sentinel = put(_pf("modlist.txt"), "+DO NOT TOUCH\\n")
         with po(modops, "repair_mod_acls"), self.assertRaisesRegex(modops.ModopsError, "existing MO2 profile"): modops.run_go(self.args)
         ae("+DO NOT TOUCH\\n", rtxt(sentinel))
-        entry = self.entry("Pandora Engine")
-        (self.mp(entry["name"])).mkdir()
+        (_mp((entry := self.entry("Pandora Engine"))["name"])).mkdir()
         put(sentinel, "+Pandora Engine\\n")
-        exe = put(self.base / "Pandora.exe", b"synthetic")
-        self.ctx.pandora = exe
+        self.ctx.pandora = (exe := put(self.base / "Pandora.exe", b"synthetic"))
         with po(modops.subprocess, "Popen") as proc:
             proc.return_value.wait.return_value = 0
             at(modops.generate(self.ctx, [entry]))
@@ -217,33 +216,31 @@ class ToolsAndGeneratorsSmoke(FakeMO2, unittest.TestCase):
         at((argv[3:5], argv[6]) == (["run", "--arguments"], str(exe)) and all(tok in argv[5] for tok in ("--auto_run", "--auto_close", "-o")))
         self.setUp()
         pg_entry = self.entry("PGPatcher Output", kind="generated")
-        put(self.pf("modlist.txt"), "+PGPatcher Output\\n")
+        put(_pf("modlist.txt"), "+PGPatcher Output\\n")
         pg_exe = put(self.base / "PGPatcher.exe", b"synthetic")
         with mock.patch.dict(os.environ, {"MODOPS_PGPATCHER_EXE": str(pg_exe)}), po(modops.subprocess, "Popen") as proc:
-            proc.side_effect = lambda *a, **k: ((self.mp('PGPatcher Output/PGPatcher.esp')).write_bytes(b"TES4"), mock.Mock(returncode=0,
+            proc.side_effect = lambda *a, **k: ((_mp('PGPatcher Output/PGPatcher.esp')).write_bytes(b"TES4"), mock.Mock(returncode=0,
                 poll=mock.Mock(return_value=0)))[1]
             at(modops.generate(self.ctx, [pg_entry]))
         argv = proc.call_args.args[0]
         ae((["run", "--arguments"], "--autostart", True), (argv[3:5], argv[5],
-            (self.mp('PGPatcher Output/.modops-generate.json')).is_file()))
-        put(self.mp('PGPatcher 2.1.1/PGPatcher/cfg/settings.json'), '{"params": {}}')
-        exe2 = put(self.mp('PGPatcher 2.4.0/PGPatcher/PGPatcher.exe'), b"synthetic")
-        ae(exe2, modops.find_pgpatcher(self.ctx))
+            (_mp('PGPatcher Output/.modops-generate.json')).is_file()))
+        put(_mp('PGPatcher 2.1.1/PGPatcher/cfg/settings.json'), '{"params": {}}')
+        ae((exe2 := put(_mp('PGPatcher 2.4.0/PGPatcher/PGPatcher.exe'), b"synthetic")), modops.find_pgpatcher(self.ctx))
         modops.carry_pgpatcher_settings(self.ctx, exe2)
         carried = modops.load_json(exe2.parent / 'cfg/settings.json')
-        ae(({}, str(self.mp('PGPatcher Output')), True), (
+        ae(({}, str(_mp('PGPatcher Output')), True), (
             carried.get("params"), carried["output"]["dir"], (self.mo2 / 'modops/pgpatcher-settings.json').is_file()))
-        out = self.mp('PGPatcher Output')
-        put(out / 'meshes/armor/original.nif', b"\\x00kept-original\\xff")
+        put((out := _mp('PGPatcher Output')) / 'meshes/armor/original.nif', b"\\x00kept-original\\xff")
         put(out / "meta.ini", b"[General]\\nname=original\\n")
         before = {p.relative_to(out): rbytes(p) for p in out.rglob("*") if p.is_file()}
         with po(modops, "find_pgpatcher", pg_exe), po(modops, "run_mo2_generator", se=RuntimeError("injected failure")), self.assertRaisesRegex(RuntimeError,
             "injected failure"):
             modops.generate(self.ctx, [pg_entry])
-        self.assertTrue(before == {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()} and not (self.mo2 / "mods" / "PGPatcher Output.modops-prev").exists())
+        at(before == {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+            and not (self.mo2 / "mods" / "PGPatcher Output.modops-prev").exists())
         self.setUp()
-        folder = self.mp('Dirty')
-        put(folder / "Dirty.esp", b"TES4" + bytes(24))
+        put((folder := _mp('Dirty')) / "Dirty.esp", b"TES4" + bytes(24))
         put(folder / ".modops-install.json", '{"name": "Dirty"}')
         ae("SKIP", modops.run_quick_auto_clean(self.ctx, ["Dirty.esp"], ["Dirty"], allowlist=["Dirty.esp"])[0]["status"])
         put(self.ini / "Skyrim.ini", "[General]\n")
@@ -257,51 +254,46 @@ class ToolsAndGeneratorsSmoke(FakeMO2, unittest.TestCase):
             "Dirty.esp")))
         self.setUp()
         from modops_stability import parse_skse_version, skse_scan
-        ok = self.base / "exact.dll"
         bad = self.base / "old.dll"
         indep = self.base / "independent.dll"
-        put(ok, fake_pe_skse_dll("Exact"))
+        put((ok := self.base / "exact.dll"), fake_pe_skse_dll("Exact"))
         put(bad, fake_pe_skse_dll("Old", runtime=(1 << 24) | (6 << 16) | (1170 << 4)))
         put(indep, fake_pe_skse_dll("Indep", independent=True))
-        self.assertTrue(parse_skse_version(ok)["compatible"] and parse_skse_version(ok)["exact_runtime_match"] and not parse_skse_version(bad)["compatible"] and parse_skse_version(indep)["address_library_independent"])
+        at(parse_skse_version(ok)["compatible"] and parse_skse_version(ok)["exact_runtime_match"] and not parse_skse_version(bad)["compatible"]
+            and parse_skse_version(indep)["address_library_independent"])
         self.ctx.profile_dir.mkdir()
-        modlist = "+Good\n+Old\n+Unknown\n"
-        modops.write_text(self.pf("modlist.txt"), modlist)
-        for m in ("Good", "Old", "Unknown"): md(self.mp(m) / 'SKSE/Plugins')
+        modops.write_text(_pf("modlist.txt"), (modlist := "+Good\n+Old\n+Unknown\n"))
+        for m in ("Good", "Old", "Unknown"): md(_mp(m) / 'SKSE/Plugins')
         wrong = fake_pe_skse_dll("Conflict", runtime=(1 << 24) | (6 << 16) | (1170 << 4))
-        put(self.mp('Old/SKSE/Plugins/old.dll'), wrong)
-        put(self.mp('Good/SKSE/Plugins/good.dll'), fake_pe_skse_dll("Conflict"))
-        put(self.mp('Unknown/SKSE/Plugins/unknown.dll'), b"unreadable version data")
-        snap = mock.Mock()
-        rep = skse_scan(self.ctx, fix=True, snapshot_fn=snap)
+        put(_mp('Old/SKSE/Plugins/old.dll'), wrong)
+        put(_mp('Good/SKSE/Plugins/good.dll'), fake_pe_skse_dll("Conflict"))
+        put(_mp('Unknown/SKSE/Plugins/unknown.dll'), b"unreadable version data")
+        rep = skse_scan(self.ctx, fix=True, snapshot_fn=(snap := mock.Mock()))
         at((rep["duplicates"], rep["would_disable"], rep["disabled"], next(x["status"] for x in rep["dlls"] if x["mod"] == "Unknown")) == ([], [], [],
             "UNKNOWN") and any(x["mod"] == "Old" for x in rep["incompatible"]))
-        put(self.mp('Old/SKSE/Plugins/good.dll'), wrong)
+        put(_mp('Old/SKSE/Plugins/good.dll'), wrong)
         rep2 = skse_scan(self.ctx, fix=True, snapshot_fn=snap)
         ae((1, ["Good"], [], [], modlist), (len(rep2["duplicates"]), [x["mod"] for x in rep2["dlls"] if x["dll"] == "good.dll" and x["effective"]],
             rep2["disabled"], rep2["would_disable"], (self.ctx.profile_dir / "modlist.txt").read_text("utf-8")))
         snap.assert_not_called()
-        modops.write_text(self.pf("modlist.txt"), "+Rejected\n+Shadow\n")
+        modops.write_text(_pf("modlist.txt"), "+Rejected\n+Shadow\n")
         for n in ("Rejected", "Shadow"):
-            d = self.mp(n) / 'SKSE/Plugins'
-            put(d / "shared.dll", fake_pe_skse_dll("Shared"))
+            put((d := _mp(n) / 'SKSE/Plugins') / "shared.dll", fake_pe_skse_dll("Shared"))
             os.utime(d / "shared.dll", (10, 10))
         log = put(self.ini / "SKSE" / "skse64.log", "SKSE64 runtime: initialize (version = 2.3.1 01070680 01DC0000)\nplugin shared.dll (00000001 Shared 00000007) reported as incompatible during load 0 (handle 0)\n")
         os.utime(log, (20, 20))
-        snap2 = mock.Mock(return_value=self.base / "snapshot")
-        rep3 = skse_scan(self.ctx, fix=True, snapshot_fn=snap2, exempt_mods=("Rejected",))
-        c = rtxt(self.pf("modlist.txt"))
+        rep3 = skse_scan(self.ctx, fix=True, snapshot_fn=(snap2 := mock.Mock(return_value=self.base / "snapshot")), exempt_mods=("Rejected",))
+        c = rtxt(_pf("modlist.txt"))
         at((rep3["would_disable"], rep3["disabled"], [x["mod"] for x in rep3["incompatible"]], rep3["snapshot"]) == (["Rejected"], ["Rejected"], ["Rejected"],
             str(self.base / "snapshot")) and "-Rejected" in c and "+Shadow" in c)
         snap2.assert_called_once_with()
         self.setUp()
         self.ctx.profile_dir.mkdir()
-        modops.write_text(self.pf("modlist.txt"), "+CBPC\n")
-        plugins = self.mp('CBPC/SKSE/Plugins')
-        md(plugins)
+        modops.write_text(_pf("modlist.txt"), "+CBPC\n")
+        md((plugins := _mp('CBPC/SKSE/Plugins')))
         dll = plugins / "cbp.dll"
         log = self.ini / 'SKSE/skse64.log'
-        receipt = self.mp('CBPC/.modops-install.json')
+        receipt = _mp('CBPC/.modops-install.json')
         put(dll, fake_pe_skse_dll("CBPC", runtime=(1 << 24) | (6 << 16) | (1179 << 4)))
         os.utime(dll, (20, 20))
         md(log.parent)
@@ -318,18 +310,20 @@ class ToolsAndGeneratorsSmoke(FakeMO2, unittest.TestCase):
         put(log, "SKSE64 runtime: initialize (version = 2.2.6 01064920 01DC0000)\n" + loaded)
         os.utime(log, (50, 50))
         ae(("HEADER_BAD", [], "LOADED", [], "HEADER_BAD", "HEADER_BAD", False), (rep1["dlls"][0]["status"], rep1["would_disable"],
-            rep2["dlls"][0]["status"], rep2["incompatible"], s3, skse_scan(self.ctx)["dlls"][0]["status"], (self.pf("modops-skse-proven.json")).exists()))
+            rep2["dlls"][0]["status"], rep2["incompatible"], s3, skse_scan(self.ctx)["dlls"][0]["status"], (_pf("modops-skse-proven.json")).exists()))
 
 class ScaleTuneCleanupSmoke(FakeMO2, unittest.TestCase):
     def test_tune_skse_repair_baseline_loot_disk_and_cleanup(self):
+        _mp = self.mp
+        _pf = self.pf
         from modops_stability import LOOT_PIN, baseline_status, disk_preflight, loot_sort, tune
-        eng = self.mp('Engine/SKSE/Plugins/EngineFixes.toml')
-        disp = self.mp('Display/SKSE/Plugins/SSEDisplayTweaks.ini')
+        eng = _mp('Engine/SKSE/Plugins/EngineFixes.toml')
+        disp = _mp('Display/SKSE/Plugins/SSEDisplayTweaks.ini')
         md(eng.parent)
         md(disp.parent)
         put(eng, "[Patches]\nbMaxStdIO = false\niSaveGameMaxSize = 64\nbCustomDefault = true\n[MemoryManager]\nbOverrideMemoryManager = false\n")
         put(disp, "[Render]\nFramerateLimit=240\nCustomSetting=true\n")
-        modops.write_text(self.pf("modlist.txt"), "+Engine\n+Display\n")
+        modops.write_text(_pf("modlist.txt"), "+Engine\n+Display\n")
         put(self.ini / "Skyrim.ini", "[Papyrus]\nfUpdateBudgetMS=100\n")
         put(self.ini / "SkyrimPrefs.ini", "[Display]\nbFull Screen=1\n")
         old_eng = rbytes(eng)
@@ -337,39 +331,37 @@ class ScaleTuneCleanupSmoke(FakeMO2, unittest.TestCase):
         at(all(tok in rtxt(eng) for tok in ("bMaxStdIO = true", "iSaveGameMaxSize = 128", "bOverrideMemoryManager = true",
             "bCustomDefault = true"))
                         and "FramerateLimit = 60" in rtxt(disp) and "Borderless = true" in rtxt(disp)
-                        and "LocalSettings = true" in rtxt(self.pf("settings.ini"))
-                        and "bAlwaysActive = 1" in rtxt(self.pf("Skyrim.ini")))
+                        and "LocalSettings = true" in rtxt(_pf("settings.ini"))
+                        and "bAlwaysActive = 1" in rtxt(_pf("Skyrim.ini")))
         tune(self.ctx, fps=60, hardware={"refresh_hz": 60})
-        ae(1, rtxt(self.pf("SkyrimPrefs.ini")).count("bFull Screen"))
+        ae(1, rtxt(_pf("SkyrimPrefs.ini")).count("bFull Screen"))
         modops.restore(Path(res["snapshot"]))
         ae(old_eng, rbytes(eng))
         for name, files, exp in (("SKSE Only", {"SKSE/Plugins/Logger.dll": b"fixture"}, "SKSE/Plugins/Logger.dll"), ("Wrapped", {"Wrapper 1.0/SKSE/Plugins/Logger.dll": b"fixture"}, "SKSE/Plugins/Logger.dll")):
             arc = _zip(self.base / f"{name}.zip", files)
-            at(modops.install_one(self.ctx, self.entry(name, kind="direct", archive=arc.name), arc) and (self.mp(name) / exp).is_file())
-        flat = self.mp('Flat')
-        put(flat / "Plugin.esp", b"x")
+            at(modops.install_one(self.ctx, self.entry(name, kind="direct", archive=arc.name), arc) and (_mp(name) / exp).is_file())
+        put((flat := _mp('Flat')) / "Plugin.esp", b"x")
         af(modops.flattened_install(flat))
         put(flat / "Logger.dll", b"x")
         at(modops.flattened_install(flat))
         with pm("builtins.print"): at(modops.requires_install(self.ctx, self.entry("Flat", kind="direct", archive="flat.zip", version="1.0")))
-        prog = self.mp('ProgEngine')
-        md(prog / "Nemesis_Engine")
+        md((prog := _mp('ProgEngine')) / "Nemesis_Engine")
         for fn in ("Pandora Behaviour Engine+.exe", "Avalonia.dll", "FNIS.esp"): put(prog / fn, b"x")
         at(not modops.flattened_install(prog) and not modops.repair_flattened_skse(prog) and (prog / "Avalonia.dll").is_file())
-        fskse = self.mp('FlatSKSE')
-        md(fskse / "Sub")
+        md((fskse := _mp('FlatSKSE')) / "Sub")
         for fn in ("Logger.dll", "Logger.ini", "meta.ini"): put(fskse / fn, b"x")
         put(fskse / 'Sub/cfg.json', b"x")
         with pm("builtins.print"): modops.requires_install(self.ctx, self.entry("FlatSKSE", kind="nexus", archive="x.7z", version="1.0"))
-        self.assertTrue((fskse / "SKSE/Plugins/Logger.dll").is_file() and (fskse / "SKSE/Plugins/Logger.ini").is_file() and (fskse / "SKSE/Plugins/Sub/cfg.json").is_file() and (fskse / "meta.ini").is_file() and not modops.flattened_install(fskse))
+        at((fskse / "SKSE/Plugins/Logger.dll").is_file() and (fskse / "SKSE/Plugins/Logger.ini").is_file()
+            and (fskse / "SKSE/Plugins/Sub/cfg.json").is_file() and (fskse / "meta.ini").is_file() and not modops.flattened_install(fskse))
         gh = _zip(self.base / "gh.zip", {"SKSE/Plugins/Logger.dll": b"fixture"})
         gh_row = self.entry("GitHub Mod", kind="github", archive="gh.zip", version="1.0", sha256=modops.sha256(gh), repo="o/r", tag="v1.0")
         at(modops.install_one(self.ctx, gh_row, gh) and not modops.requires_install(self.ctx, gh_row))
-        for f in (self.mp('GitHub Mod')).rglob("*.dll"): f.unlink()
+        for f in (_mp('GitHub Mod')).rglob("*.dll"): f.unlink()
         at(modops.requires_install(self.ctx, gh_row) and modops.install_one(self.ctx, gh_row, gh, replace=True))
-        (self.mp('GitHub Mod/.modops-install.json')).unlink()
+        (_mp('GitHub Mod/.modops-install.json')).unlink()
         af(modops.requires_install(self.ctx, gh_row))
-        modops.write_json(self.mp('GitHub Mod/.modops-install.json'), {"sha256": "0" * 64})
+        modops.write_json(_mp('GitHub Mod/.modops-install.json'), {"sha256": "0" * 64})
         at(modops.requires_install(self.ctx, gh_row))
         self.setUp()
         res_arc = _zip(self.base / "resume.zip", {"Data/file.txt": b"fixture"})
@@ -377,17 +369,21 @@ class ScaleTuneCleanupSmoke(FakeMO2, unittest.TestCase):
             res_arc) and not modops.requires_install(self.ctx, self.entry("Resume", kind="direct", archive="resume.zip", version="1.2")))
         states = list((self.mo2 / 'modops/states').glob("*.json"))
         ae((1, "COMPLETE", modops.sha256(res_arc)), (len(states), modops.load_json(states[0])["status"], modops.load_json(states[0])["archive_sha256"]))
-        one = self.entry("BaseEng", version="1", kind="local")
-        self.catalog([one])
+        self.catalog([(one := self.entry("BaseEng", version="1", kind="local"))])
         src_cat = modops.load_json(self.base / "catalog.json")
-        src_cat["stability_baseline"] = [{"id": "BaseEng", "name": "BaseEng", "version": "1", "source_page": "https://example.org/", "verification": "UNVERIFIED", "install_kind": "mod", "root_files": [], "runtime": "1.7.104"}]
+        src_cat["stability_baseline"] = [_jl(
+            '{"id":"BaseEng","name":"BaseEng","version":"1","source_page":"https://example.org/","verification":"'
+            'UNVERIFIED","install_kind":"mod","root_files":[],"runtime":"1.7.104"}'
+        )]
         modops.write_json(self.base / "catalog.json", src_cat)
         ae((False, "MISSING"), (baseline_status(self.ctx, [one])["ready"], baseline_status(self.ctx, [one])["blockers"][0]["status"]))
-        (self.mp('BaseEng')).mkdir()
-        modops.write_text(self.pf("modlist.txt"), "+BaseEng\n")
-        put(self.mp('BaseEng/meta.ini'), "[General]\nversion=1\n")
+        (_mp('BaseEng')).mkdir()
+        modops.write_text(_pf("modlist.txt"), "+BaseEng\n")
+        put(_mp('BaseEng/meta.ini'), "[General]\nversion=1\n")
         ae((True, ["BaseEng"]), (baseline_status(self.ctx, [one])["ready"], baseline_status(self.ctx, [one])["unverified"]))
-        lexe, obs, hashes = self.base / "LOOT.exe", [], iter(("old-sha", "new-sha"))
+        lexe = self.base / "LOOT.exe"
+        obs = []
+        hashes = iter(("old-sha", "new-sha"))
         put(lexe, b"fake")
         def popen(cmd, **kw):
             obs.append(cmd)
@@ -402,7 +398,8 @@ class ScaleTuneCleanupSmoke(FakeMO2, unittest.TestCase):
             dp1 = disk_preflight(self.ctx, [self.entry("Large", kind="github", archive="large.zip", archive_size_bytes=10000)])
         self.catalog([self.entry("Missing", kind="github", archive="x.zip", repo="o/r", tag="v1")])
         dp2 = disk_preflight(self.ctx, [self.entry("Missing", kind="github")])
-        self.assertTrue(dp1["required_free_bytes_at_2_5x"] == 25000 and "FREE_SPACE_BELOW_ARCHIVES_2_5X" in dp1["warnings"] and dp2["unknown_archives"] == 1 and "UNKNOWN_ARCHIVE_SIZES:1" in dp2["warnings"])
+        at(dp1["required_free_bytes_at_2_5x"] == 25000 and "FREE_SPACE_BELOW_ARCHIVES_2_5X" in dp1["warnings"] and dp2["unknown_archives"] == 1
+            and "UNKNOWN_ARCHIVE_SIZES:1" in dp2["warnings"])
         lp = mock.Mock(pid=4101)
         lp.poll.side_effect, lp.communicate.side_effect = [None, 0], subprocess.TimeoutExpired("MO2", 150)
         with po(modops_stability, "ensure_loot_data", self.base / "loot-data"), po(modops_stability.subprocess, "Popen", lp), po(modops_stability.subprocess,
@@ -431,7 +428,9 @@ class HotPathAndFomodSmoke(FakeMO2, unittest.TestCase):
             modops.game_launch_claim(ctx)
             modops.game_pid_observed(ctx, {4242})
             return {"startup": {"status": "PASS", "reason": "STARTUP_PASS"}, "profile_restored": True, "game_closed": True, **world}
-        wqa, prune, lines = mock.Mock(side_effect=single_world), mock.Mock(), []
+        wqa = mock.Mock(side_effect=single_world)
+        prune = mock.Mock()
+        lines = []
         with contextlib.ExitStack() as st:
             for p in _go_patches(self.base): st.enter_context(p)
             st.enter_context(pn(modops_worldqa, "world_qa", wqa))
@@ -448,15 +447,22 @@ class HotPathAndFomodSmoke(FakeMO2, unittest.TestCase):
             ae(0, modops.run_go(self.args))
         out.assert_any_call("[launch] single plain-profile BOOT_ONLY")
         with self.assertRaisesRegex(modops.ModopsError, r"NEW_CRASH_LOG\); probable mod: Dynamic String Distributor \(stack-scan frame\)"):
-            self.go_with_world({"status": "CRASH", "reason": "NEW_CRASH_LOG", "attempts": [], "crash": {"mapping": {"probable_mod": "Dynamic String Distributor", "stack_source": "S"}}})
-        w1, p1, l1, c1 = self.go_with_world({"status": "UNVERIFIED", "reason": "WORLD_UNCALIBRATED", "advisory": [], "attempts": [{"mode": "ini", "reason": "WORLD_UNCALIBRATED"}]})
-        self.assertTrue((c1, w1.call_args.kwargs["review"]) == (1, False) and "[world] UNVERIFIED (WORLD_UNCALIBRATED; attempts ini: WORLD_UNCALIBRATED): in-world stability not proven; see modops-world.json" in l1)
+            self.go_with_world(_jl(
+                '{"status":"CRASH","reason":"NEW_CRASH_LOG","attempts":[],"crash":{"mapping":{"probable_mod":"Dynamic'
+                ' String Distributor","stack_source":"S"}}}'
+            ))
+        w1, p1, l1, c1 = self.go_with_world(_jl(
+            '{"status":"UNVERIFIED","reason":"WORLD_UNCALIBRATED","advisory":[],"attempts":[{"mode":"ini","reason'
+            '":"WORLD_UNCALIBRATED"}]}'
+        ))
+        at((c1, w1.call_args.kwargs["review"]) == (1,
+            False) and "[world] UNVERIFIED (WORLD_UNCALIBRATED; attempts ini: WORLD_UNCALIBRATED): in-world stability not proven; see modops-world.json" in l1)
         p1.assert_not_called()
         w2, p2, _, c2 = self.go_with_world({}, no_world_qa=True)
         ae(0, c2)
         w2.assert_not_called()
         p2.assert_not_called()
-        w3, p3, _, c3 = self.go_with_world({"status": "PASS", "reason": "ALIVE", "advisory": [], "attempts": []}, no_world_qa=False, world_review=True)
+        w3, p3, _, c3 = self.go_with_world(_jl('{"status":"PASS","reason":"ALIVE","advisory":[],"attempts":[]}'), no_world_qa=False, world_review=True)
         ae((True, 0, "VERIFY_PASS"), (w3.call_args.kwargs["review"], c3, modops.load_json(self.pf("modops-verify.json"))["result"]))
         p3.assert_called_once()
         for missing in ("missing_bsa", "interface/fonts_cn.swf", "interface/fontconfig_cn.txt"):
@@ -499,9 +505,8 @@ class HotPathAndFomodSmoke(FakeMO2, unittest.TestCase):
                         and (self.mo2 / 'downloads/modops-nexus-click.html').exists() and not (self.mo2 / 'downloads/x.7z.meta').exists()
                         and left == ["saves-20261104T000000Z-aaa", "snapshot-20261106T000000Z-aaa"])
         def run_fomod(xml, folders, rules, entry, **kw):
-            src = self.base / "src"
             tgt = self.base / "out"
-            md(src / "fomod")
+            md((src := self.base / "src") / "fomod")
             md(tgt)
             for folder, files in folders.items():
                 md(src / folder)

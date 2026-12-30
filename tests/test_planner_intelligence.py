@@ -9,16 +9,19 @@ from fixture import FakeCuration, FakeMO2, modops, put, pm, pn, po, rbytes, rtxt
 import modops_add as add
 import modops_size as size
 import modops_sources as src
+from fixture import af
+_jl = json.loads
 
 class AntiFillerAndMainSelection(unittest.TestCase):
     def setUp(self):
-        self.existing = [
-            {"name": "Unofficial Skyrim Special Edition Patch", "enabled": True, "tier": 1000, "category": "1 Fixes, engine and SKSE frameworks"},
-            {"name": "Vanilla PBR AIO 1.33.1", "enabled": True, "tier": 1000, "category": "3 Textures: landscape, architecture, clutter"},
-            {"name": "SMIM SE 2-08", "enabled": True, "tier": 1000, "category": "3 Textures: landscape, architecture, clutter"},
-            {"name": "Tomato's Whiterun PBR", "enabled": True, "tier": 1000, "category": "3 Textures: landscape, architecture, clutter"},
-            {"name": "Northern Roads 1.3.1", "enabled": True, "tier": 1000, "category": "3 Textures: landscape, architecture, clutter"},
-        ]
+        self.existing = _jl(
+            '[{"name":"Unofficial Skyrim Special Edition Patch","enabled":true,"tier":1000,"category":"1 Fixes, e'
+            'ngine and SKSE frameworks"},{"name":"Vanilla PBR AIO 1.33.1","enabled":true,"tier":1000,"category":"'
+            '3 Textures: landscape, architecture, clutter"},{"name":"SMIM SE 2-08","enabled":true,"tier":1000,"ca'
+            'tegory":"3 Textures: landscape, architecture, clutter"},{"name":"Tomato\'s Whiterun PBR","enabled":tr'
+            'ue,"tier":1000,"category":"3 Textures: landscape, architecture, clutter"},{"name":"Northern Roads 1.'
+            '3.1","enabled":true,"tier":1000,"category":"3 Textures: landscape, architecture, clutter"}]'
+        )
 
     def test_rejects_orphan_patches_non_mods_filler_bad_dlls_and_shadowed_textures(self):
         cat3 = "3 Textures: landscape, architecture, clutter"
@@ -63,10 +66,9 @@ class AntiFillerAndMainSelection(unittest.TestCase):
         ae(10, src._pick_main(norm_1k, "4K")["fileId"])
 
     def test_wrong_build_and_safe_name_counterexamples_fixed(self):
-        bad_dll = {"name": "CoolSKSE.dll", "version": "1.0", "description": "1.5.97 only! Requires Address Library 2 or higher."}
-        at(src.wrong_build(bad_dll))
+        at(src.wrong_build({"name": "CoolSKSE.dll", "version": "1.0", "description": "1.5.97 only! Requires Address Library 2 or higher."}))
         safe = src._safe_name("LPT9.esp", 76504, set())
-        self.assertFalse(safe.split(".")[0].upper() in {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))})
+        af(safe.split(".")[0].upper() in {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))})
 
 class TaxonomyBalanceAndAutoEdges(unittest.TestCase):
     def test_mece_55_subcategories_and_cat3_overweight_detection(self):
@@ -75,13 +77,13 @@ class TaxonomyBalanceAndAutoEdges(unittest.TestCase):
         cat3 = "3 Textures: landscape, architecture, clutter"
         entries = [
             {"name": f"Wall PBR {i}", "enabled": True, "category": cat3} for i in range(15)
-        ] + [
-            {"name": "SSE Engine Fixes", "enabled": True, "category": "1 Fixes, engine and SKSE frameworks"},
-            {"name": "SkyUI", "enabled": True, "category": "2 UI, HUD, QoL"},
-            {"name": "RS Children Overhaul", "enabled": True, "category": "6 NPC and creature appearance, AI, behaviour"},
-            {"name": "Skyrim's Got Talent", "enabled": True, "category": "10 Audio, music, immersion"},
-            {"name": "Dragon War", "enabled": True, "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing"},
-        ]
+        ] + _jl(
+            '[{"name":"SSE Engine Fixes","enabled":true,"category":"1 Fixes, engine and SKSE frameworks"},{"name"'
+            ':"SkyUI","enabled":true,"category":"2 UI, HUD, QoL"},{"name":"RS Children Overhaul","enabled":true,"'
+            'category":"6 NPC and creature appearance, AI, behaviour"},{"name":"Skyrim\'s Got Talent","enabled":tr'
+            'ue,"category":"10 Audio, music, immersion"},{"name":"Dragon War","enabled":true,"category":"8 Gamepl'
+            'ay: perks, magic, economy, survival, alchemy, smithing"}]'
+        )
         bal = size.audit_taxonomy_balance(entries, cfg)
         at(
             ((len(entries), len(entries))) == ((bal['total'], sum(bal['subcategories'].values()))) and (cat3) in (bal["overweight_categories"])
@@ -96,7 +98,7 @@ class TaxonomyBalanceAndAutoEdges(unittest.TestCase):
             {"name": "SkyUI", "enabled": True, "category": "2 UI, HUD, QoL"}
         ]
         bal = size.audit_taxonomy_balance(existing, cfg)
-        bard = {"name": "Playable Bard Lute Overhaul", "category": "10 Audio, music, immersion", "plugins": ["Bard.esl"]}
+        bard = _jl('{"name":"Playable Bard Lute Overhaul","category":"10 Audio, music, immersion","plugins":["Bard.esl"]}')
         brick = {"name": "Another Brick 2K", "category": cat3, "plugins": ["Brick.esp"]}
         self.assertGreater(
             src.score_candidate_quality(bard, existing, texture_tier="4K", balance=bal, cfg=cfg),
@@ -104,30 +106,31 @@ class TaxonomyBalanceAndAutoEdges(unittest.TestCase):
         )
 
     def test_auto_wire_edges_covers_frameworks_pbr_hierarchy_patches_and_anchors(self):
-        existing = [
-            {"name": "Unofficial Skyrim Special Edition Patch", "enabled": True, "tier": 1000, "category": "1 Fixes, engine and SKSE frameworks"},
-            {"name": "Address Library for SKSE Plugins", "enabled": True, "tier": 1000, "category": "1 Fixes, engine and SKSE frameworks"},
-            {"name": "SMIM SE 2-08", "enabled": True, "tier": 1000, "category": "3 Textures: landscape, architecture, clutter"},
-            {"name": "Vanilla PBR AIO 1.33.1", "enabled": True, "tier": 1000, "category": "3 Textures: landscape, architecture, clutter"},
-            {"name": "Open Animation Replacer", "enabled": True, "tier": 1000, "category": "7 Animation, combat, movement (OAR/BFCO-compatible)"},
-            {"name": "Spell Perk Item Distributor (SPID)", "enabled": True, "tier": 1000, "category": "11 Armour, weapons, items (distributed by SPID/KID)"},
-            {"name": "Northern Roads 1.3.1", "enabled": True, "tier": 1000, "category": "3 Textures: landscape, architecture, clutter"},
-            {"name": "Future Tier Mod", "enabled": True, "tier": 4500, "category": "9 Quests, new lands, dungeons, followers"},
-        ]
+        existing = _jl(
+            '[{"name":"Unofficial Skyrim Special Edition Patch","enabled":true,"tier":1000,"category":"1 Fixes, e'
+            'ngine and SKSE frameworks"},{"name":"Address Library for SKSE Plugins","enabled":true,"tier":1000,"c'
+            'ategory":"1 Fixes, engine and SKSE frameworks"},{"name":"SMIM SE 2-08","enabled":true,"tier":1000,"c'
+            'ategory":"3 Textures: landscape, architecture, clutter"},{"name":"Vanilla PBR AIO 1.33.1","enabled":'
+            'true,"tier":1000,"category":"3 Textures: landscape, architecture, clutter"},{"name":"Open Animation '
+            'Replacer","enabled":true,"tier":1000,"category":"7 Animation, combat, movement (OAR/BFCO-compatible)'
+            '"},{"name":"Spell Perk Item Distributor (SPID)","enabled":true,"tier":1000,"category":"11 Armour, we'
+            'apons, items (distributed by SPID/KID)"},{"name":"Northern Roads 1.3.1","enabled":true,"tier":1000,"'
+            'category":"3 Textures: landscape, architecture, clutter"},{"name":"Future Tier Mod","enabled":true,"'
+            'tier":4500,"category":"9 Quests, new lands, dungeons, followers"}]'
+        )
         # 1. Specialized PBR pack wires after + overwrites over SMIM & Vanilla PBR AIO
-        pbr = {"name": "Tomato's Solitude True PBR", "tier": 4000, "category": "3 Textures: landscape, architecture, clutter", "requires": []}
+        pbr = _jl('{"name":"Tomato\'s Solitude True PBR","tier":4000,"category":"3 Textures: landscape, architecture, clutter","requires":[]}')
         src.auto_wire_edges(pbr, existing)
         at(('SMIM SE 2-08' in pbr['after']) and ('Vanilla PBR AIO 1.33.1' in pbr['overwrites']))
         # 2. OAR animation wires requires + after OAR
-        anim = {"name": "Vanargand OAR Moveset", "tier": 4000, "category": "7 Animation, combat, movement (OAR/BFCO-compatible)", "requires": []}
+        anim = _jl('{"name":"Vanargand OAR Moveset","tier":4000,"category":"7 Animation, combat, movement (OAR/BFCO-compatible)","requires":[]}')
         src.auto_wire_edges(anim, existing)
         at(('Open Animation Replacer' in anim['requires']) and ('Open Animation Replacer' in anim['after']))
         # 3. Patch wires patch_for + requires + after
-        patch = {"name": "Northern Roads - PBR Compatibility Patch", "tier": 4000, "category": "Patches", "requires": []}
-        src.auto_wire_edges(patch, existing)
+        src.auto_wire_edges((patch := _jl('{"name":"Northern Roads - PBR Compatibility Patch","tier":4000,"category":"Patches","requires":[]}')), existing)
         at(('Northern Roads 1.3.1' in patch['patch_for']) and ('Northern Roads 1.3.1' in patch['requires']))
         # 4. Generic quest gets USSEP anchor and never points to higher-tier Future Tier Mod
-        quest = {"name": "The Whispering Crypt", "tier": 4000, "category": "9 Quests, new lands, dungeons, followers", "requires": []}
+        quest = _jl('{"name":"The Whispering Crypt","tier":4000,"category":"9 Quests, new lands, dungeons, followers","requires":[]}')
         src.auto_wire_edges(quest, existing)
         at(('Unofficial Skyrim Special Edition Patch' in quest['after']) and ('Future Tier Mod' not in quest.get('after', [])))
         # 5. ENTRY_FIELDS preserves after and overwrites
@@ -162,9 +165,8 @@ class HardwareCeilingAndRenewalGuards(FakeMO2, unittest.TestCase):
         ]
         self.catalog(rows)
         put(self.pf("modlist.txt"), "+Custom Fortress True PBR 4K\n")
-        self.ctx.rules = {"exclusive_groups": [{"group": "fort", "modids": [88801, 88802]}]}
-        spec = src.discover_renewal_spec(self.ctx, discover=False)
-        ae(1, len(spec["slots"]["exclusive-fort"]["candidates"]))
+        self.ctx.rules = {"exclusive_groups": [_jl('{"group":"fort","modids":[88801,88802]}')]}
+        ae(1, len(src.discover_renewal_spec(self.ctx, discover=False)["slots"]["exclusive-fort"]["candidates"]))
 
 class CurateBatchIntelligence(FakeCuration, unittest.TestCase):
     def test_curate_batch_throttles_cat3_and_auto_wires_edges(self):
@@ -172,8 +174,7 @@ class CurateBatchIntelligence(FakeCuration, unittest.TestCase):
         base = [self.entry("Unofficial Skyrim Special Edition Patch", modid=266, fileid=1, category="1 Fixes, engine and SKSE frameworks")]
         base += [self.entry(f"Wall Tex {i}", modid=100 + i, fileid=10 + i, category=cat3) for i in range(25)]
         self.catalog(base)
-        slots = self.base / "slots.json"
-        wjson(slots, {
+        wjson((slots := self.base / "slots.json"), {
             **src._slots_cfg(),
             "slots": [],
             "tier_expansion_categories": [
@@ -181,10 +182,10 @@ class CurateBatchIntelligence(FakeCuration, unittest.TestCase):
                 {"nexus_category": "Audio", "category": "10 Audio, music, immersion", "quota": 10},
             ],
         })
-        nodes = {
-            "Models and Textures": [{"modId": 5001, "name": "Extra Wall 4K PBR", "summary": "PBR", "version": "1.0"}],
-            "Audio": [{"modId": 5002, "name": "Tavern Bard Lute Songs", "summary": "Bard music", "version": "1.0"}],
-        }
+        nodes = _jl(
+            '{"Models and Textures":[{"modId":5001,"name":"Extra Wall 4K PBR","summary":"PBR","version":"1.0"}],"'
+            'Audio":[{"modId":5002,"name":"Tavern Bard Lute Songs","summary":"Bard music","version":"1.0"}]}'
+        )
         qfn = lambda q, _v=None: {"mods": {"nodes": nodes["Audio" if "Audio" in q else "Models and Textures"]}}
         files = {5001: [{"fileId": 50010, "name": "Extra Wall 4K PBR", "category": "MAIN"}],
                  5002: [{"fileId": 50020, "name": "Tavern Bard Lute Songs", "category": "MAIN"}]}
@@ -206,10 +207,8 @@ class Blueprint5000Readiness(unittest.TestCase):
     def test_5000_blueprint_invariants_when_present(self):
         if not self.PLAN_FILE.is_file():
             self.skipTest("plan-5000-flagship.json not present in this checkout")
-        doc = json.loads(rbytes(self.PLAN_FILE).decode("utf-8"))
-        ae("modops.plan-5000-flagship.v1", doc["schema"])
-        proof = doc["final_5000_proof"]
-        ae(5000, proof["total_mods"])
+        ae("modops.plan-5000-flagship.v1", (doc := json.loads(rbytes(self.PLAN_FILE).decode("utf-8")))["schema"])
+        ae(5000, (proof := doc["final_5000_proof"])["total_mods"])
         at(
             (proof['full_ok'] and proof['full_plugins'] <= 244) and (proof['light_ok'] and proof['light_plugins'] <= 3800)
             and (proof['ref_handles_ok'] and proof['ref_handles'] < 800000) and (proof['vram_ok'] and proof['vram_rtx5090_4k_mib'] <= 27680)
@@ -226,21 +225,17 @@ class Blueprint5000Readiness(unittest.TestCase):
 
 class ZeroNotFoundLookupGuards(unittest.TestCase):
     def test_nexus_file_contents_and_file_rows_raise_on_api_error_when_requested(self):
-        err = modops.ModopsError("rate limited")
-        with po(modops, "nexus_query", se=err):
+        with po(modops, "nexus_query", se=modops.ModopsError("rate limited")):
             at((add.nexus_file_contents(94863, 406162) is None) and (add.file_rows(94863, 406162) is None))
             with self.assertRaises(modops.ModopsError):
                 add.nexus_file_contents(94863, 406162, raise_on_api_error=True)
             with self.assertRaises(modops.ModopsError):
                 add.file_rows(94863, 406162, raise_on_api_error=True)
         seen_q = []
-        small = {
-            "all": {"totalCount": 2, "nodes": [
-                {"modId": 94863, "filePath": "SKSE/Plugins/demo_SWAP.ini"},
-                {"modId": 94863, "filePath": "meshes/a.nif"},
-            ]},
-            "sel": {"totalCount": 0, "nodes": []},
-        }
+        small = _jl(
+            '{"all":{"totalCount":2,"nodes":[{"modId":94863,"filePath":"SKSE/Plugins/demo_SWAP.ini"},{"modId":948'
+            '63,"filePath":"meshes/a.nif"}]},"sel":{"totalCount":0,"nodes":[]}}'
+        )
         with po(modops, "nexus_query", se=lambda q, v: (seen_q.append(q), small)[1]):
             got = add.nexus_file_contents(94863, 406162)
         at((2) == (len(got)) and ('{value:".ESP"}') in (seen_q[0]))
@@ -251,11 +246,10 @@ class ZeroNotFoundLookupGuards(unittest.TestCase):
             {"fileId": 100000, "name": "Old Build", "category": "OLD_VERSION"},
         ]
         ae((406162, 406162), (add.choose_file(opt_only)[0]['fileId'], src._pick_main(opt_only)['fileId']))
-        main_vs_fix = [
-            {"fileId": 10, "name": "Dragon Mod", "category": "MAIN"},
-            {"fileId": 20, "name": "Dragon Mod - Hotfix", "category": "MAIN"},
-            {"fileId": 30, "name": "Dragon Mod (French)", "category": "MAIN"},
-        ]
+        main_vs_fix = _jl(
+            '[{"fileId":10,"name":"Dragon Mod","category":"MAIN"},{"fileId":20,"name":"Dragon Mod - Hotfix","cate'
+            'gory":"MAIN"},{"fileId":30,"name":"Dragon Mod (French)","category":"MAIN"}]'
+        )
         ae(10, add.choose_file(main_vs_fix)[0]["fileId"])
 
     def test_find_source_progressive_fallback_finds_tagged_and_punctuated_titles(self):
@@ -293,14 +287,12 @@ class SmartAddThreeOutcomes(FakeMO2, unittest.TestCase):
 
     def installed(self, name, mid, paths=(), **kw):
         for p in paths:
-            dst = self.mp(name) / p
-            put(dst, b"x")
+            put((self.mp(name) / p), b"x")
         return self.entry(name, kind="nexus", modid=mid, fileid=mid + 1000, **kw)
 
     def check_mod(self, mid, *, replace=False, replace_targets=None, opinion=None):
-        cat = modops.load_json(self.ctx.catalogue)
         return add.check(
-            self.ctx, cat, f"{self.URL}{mid}", replace=replace, replace_targets=replace_targets,
+            self.ctx, modops.load_json(self.ctx.catalogue), f"{self.URL}{mid}", replace=replace, replace_targets=replace_targets,
             nexus=self.pages.__getitem__, contents=lambda _m, f: self.files.get(f),
             opinion=opinion or (lambda *_: {}),
         )
@@ -391,17 +383,14 @@ class SmartAddThreeOutcomes(FakeMO2, unittest.TestCase):
 
         # Write state and run accept(): snapshot, disable + supersede old & orphans, prune hub, reclaim folders
         sha = add.hash_file(self.ctx.catalogue)
-        plan_json = json.loads(json.dumps(plan))
-        card["token"] = add._token(plan_json, card, sha)
+        card["token"] = add._token((plan_json := json.loads(json.dumps(plan))), card, sha)
         modops.write_json(self.pf(add.STATE), {
             "token": card["token"], "catalogue_sha256": sha, "card": card, "plan": plan_json,
         })
         # Pre-seed stale snap_root collision dir to prove accept() never nests old/old
-        stale = self.pf("modops-replace-snapshots") / card["token"][:12] / old_q["name"]
-        md(stale)
+        md((stale := self.pf("modops-replace-snapshots") / card["token"][:12] / old_q["name"]))
         put(stale / "stale.tmp", b"old")
-        acc = add.accept(self.ctx, card["token"], allow_replace=True)
-        at((Path(acc['backup']).is_file()) and (not ((stale / old_q['name']).exists())))
+        at((Path((acc := add.accept(self.ctx, card["token"], allow_replace=True))['backup']).is_file()) and (not ((stale / old_q['name']).exists())))
         ae(((['Destroy The Dark Brotherhood - Quest Expansion 1.03'], 2), 3),
             ((acc['replaced'], len(acc['cascade_disabled'])), len(acc['reclaimed'])))
         rows = {e["name"]: e for e in modops.load_json(self.ctx.catalogue)["entries"]}
@@ -420,8 +409,7 @@ class SmartAddThreeOutcomes(FakeMO2, unittest.TestCase):
         at((b'\r\n' not in ml_raw) and ('-Destroy The Dark Brotherhood - Quest Expansion 1.03' in ml_raw.decode('utf-8')))
 
         # Rollback on failure restores catalogue, folders, and modlist.txt cleanly
-        rolled = add.settle(self.ctx, 1, "Penitus_Oculatus.esp caused CTD")
-        ae(1, len(rolled))
+        ae(1, len(add.settle(self.ctx, 1, "Penitus_Oculatus.esp caused CTD")))
         restored = {e["name"]: e for e in modops.load_json(self.ctx.catalogue)["entries"]}
         at(
             (restored['Destroy The Dark Brotherhood - Quest Expansion 1.03']['enabled'])
@@ -479,11 +467,10 @@ class SmartAddThreeOutcomes(FakeMO2, unittest.TestCase):
         ae(("replaces", "REPLACE", [ls["name"]]), (c_bg["kind"], p_bg["decision"], c_bg["replaces"]))
 
         # 2. Z2P-HIGH-05: choose_file resolves sole primary OPTIONAL over hotfix/update supplement when MAIN is empty
-        opt_files = [
-            {"fileId": 100, "name": "My Patch Pack", "category": "OPTIONAL"},
-            {"fileId": 101, "name": "My Patch Pack - Hotfix", "category": "UPDATE"},
-            {"fileId": 102, "name": "My Patch Pack (French)", "category": "OPTIONAL"},
-        ]
+        opt_files = _jl(
+            '[{"fileId":100,"name":"My Patch Pack","category":"OPTIONAL"},{"fileId":101,"name":"My Patch Pack - H'
+            'otfix","category":"UPDATE"},{"fileId":102,"name":"My Patch Pack (French)","category":"OPTIONAL"}]'
+        )
         ae(100, add.choose_file(opt_files)[0]["fileId"])
 
         # 3. Z2P-HIGH-06: active save preserves MO2/mods/<old> and modlist.txt during accept()
@@ -493,17 +480,14 @@ class SmartAddThreeOutcomes(FakeMO2, unittest.TestCase):
         )
         self.catalog([old_q])
         md(self.ctx.profile_dir)
-        ml = self.pf("modlist.txt")
-        put(ml, f"+{old_q['name']}\n")
+        put((ml := self.pf("modlist.txt")), f"+{old_q['name']}\n")
         self.page(365, "The Paarthurnax Dilemma", ["The Paarthurnax Dilemma.esp"], nexus_category="Quests and Adventures")
         c_rep, p_rep = self.check_mod(365, replace=True)
         ae(("replaces", True), (c_rep["kind"], c_rep["new_game"]))
         sha = add.hash_file(self.ctx.catalogue)
-        pj = json.loads(json.dumps(p_rep))
-        c_rep["token"] = add._token(pj, c_rep, sha)
+        c_rep["token"] = add._token((pj := json.loads(json.dumps(p_rep))), c_rep, sha)
         modops.write_json(self.pf(add.STATE), {"token": c_rep["token"], "catalogue_sha256": sha, "card": c_rep, "plan": pj})
-        fake_save = {"path": Path("save.ess"), "key": ["save.ess", 1], "plugins": {"paarthurnaxquestexpansion.esp"}}
-        with pm("modops_saves.playthrough", fake_save):
+        with pm("modops_saves.playthrough", {"path": Path("save.ess"), "key": ["save.ess", 1], "plugins": {"paarthurnaxquestexpansion.esp"}}):
             acc = add.accept(self.ctx, c_rep["token"], allow_replace=True)
         at(
             ((acc["deferred_for_save"]) and ([]) == (acc["reclaimed"])) and (((self.mp(old_q['name'])).is_dir()) and (f"+{old_q['name']}" in rtxt(ml)))
@@ -527,8 +511,7 @@ class SmartAddThreeOutcomes(FakeMO2, unittest.TestCase):
         )
         self.catalog([old_q, sole_dep, other_base, hub])
         md(self.ctx.profile_dir)
-        ml = self.pf("modlist.txt")
-        put(ml, "+Multi Patch Hub\n+SurvivingAddon\n+oldquest 1.0\n+OtherBase\n")
+        put((ml := self.pf("modlist.txt")), "+Multi Patch Hub\n+SurvivingAddon\n+oldquest 1.0\n+OtherBase\n")
 
         # _dependents & _replace_cascade match mixed-case requires
         active = modops.load_json(self.ctx.catalogue)["entries"]
@@ -542,8 +525,7 @@ class SmartAddThreeOutcomes(FakeMO2, unittest.TestCase):
         c0, p0 = self.check_mod(96005, replace=False)
         ae(("replaces", "REPLACE", False), (c0["kind"], p0["decision"], p0["allow_replace"]))
         sha = add.hash_file(self.ctx.catalogue)
-        p0j = json.loads(json.dumps(p0))
-        c0["token"] = add._token(p0j, c0, sha)
+        c0["token"] = add._token((p0j := json.loads(json.dumps(p0))), c0, sha)
         modops.write_json(self.pf(add.STATE), {"token": c0["token"], "catalogue_sha256": sha, "card": c0, "plan": p0j})
         with self.assertRaisesRegex(modops.ModopsError, "allow_replace"):
             add.accept(self.ctx, c0["token"])
@@ -554,8 +536,7 @@ class SmartAddThreeOutcomes(FakeMO2, unittest.TestCase):
         # R2-CE-1B: check WITH --replace -> accept(allow_replace=False) still refuses, while accept() (allow_replace=None) succeeds!
         card, plan = self.check_mod(96005, replace=True)
         ae(("replaces", "REPLACE", True), (card["kind"], plan["decision"], plan["allow_replace"]))
-        pj = json.loads(json.dumps(plan))
-        card["token"] = add._token(pj, card, sha)
+        card["token"] = add._token((pj := json.loads(json.dumps(plan))), card, sha)
         modops.write_json(self.pf(add.STATE), {"token": card["token"], "catalogue_sha256": sha, "card": card, "plan": pj})
         with self.assertRaisesRegex(modops.ModopsError, "allow_replace"):
             add.accept(self.ctx, card["token"], allow_replace=False)

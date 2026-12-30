@@ -21,13 +21,11 @@ class ACLSmoke(FakeMO2, unittest.TestCase):
         af(stage.exists())
         with self.assertRaisesRegex(RuntimeError, "original failure"):
             with modops.staging_dir(self.mo2 / "mods", ".stage-") as stage2:
-                payload = stage2 / "readonly.dat"
-                payload.write_bytes(b"archive data")
+                (payload := stage2 / "readonly.dat").write_bytes(b"archive data")
                 os.chmod(payload, stat.S_IREAD)
                 raise RuntimeError("original failure")
         af(stage2.exists())
-        outside = self.base / "Outside"
-        outside.mkdir()
+        (outside := self.base / "Outside").mkdir()
         with self.assertRaisesRegex(modops.ModopsError, "outside MO2"):
             modops._acl_check_tree(self.ctx, outside)
 
@@ -40,8 +38,7 @@ class ACLSmoke(FakeMO2, unittest.TestCase):
         run.assert_called_once_with(["icacls", str(self.mo2 / "mods"), "/reset", "/T", "/C", "/Q"], **kw)
         ae({"mods": 0}, modops.load_json(receipt)["exit_codes"])
         receipt.unlink()
-        overwrite = self.mo2 / "overwrite"
-        overwrite.mkdir()
+        (overwrite := self.mo2 / "overwrite").mkdir()
         with po(modops.subprocess, "run", mock.Mock(returncode=0)) as run, pm("builtins.print") as printed:
             modops.repair_mod_acls(self.ctx)
             modops.repair_mod_acls(self.ctx)
@@ -59,15 +56,13 @@ class ACLSmoke(FakeMO2, unittest.TestCase):
             modops.repair_mod_acls(self.ctx)
         ae((4, {"mods": 0, "overwrite": 0}), (run.call_count, modops.load_json(receipt)["exit_codes"]))
         receipt.unlink()
-        marker = self.mp('Candidate/link')
-        md(marker)
+        md((marker := self.mp('Candidate/link')))
         orig_rep = modops._acl_reparse_point
         with po(modops, "_acl_reparse_point", se=lambda p: p == marker or orig_rep(p)), po(modops.subprocess, "run") as run, pm("builtins.print") as printed:
             modops.repair_mod_acls(self.ctx)
         at(run.call_count == 0 and not receipt.exists() and "reparse point" in printed.call_args.args[0])
         self.windows_admin(False)
-        blocked = self.mp('Blocked')
-        blocked.mkdir()
+        (blocked := self.mp('Blocked')).mkdir()
         orig_scan = os.scandir
         with po(modops.os, "scandir", se=lambda p: (_ for _ in ()).throw(PermissionError("denied")) if str(p) == str(blocked) else orig_scan(p)), \
              po(modops.subprocess, "run") as run, pm("builtins.print") as printed:

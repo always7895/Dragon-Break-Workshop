@@ -40,8 +40,7 @@ class SmokeTierTests(unittest.TestCase):
             modops._require_smoke_plan(self.ctx, rows[:-1])
         with patch.object(modops, "plugin_budget", return_value={"full": 245, "light": 0}):
             at(modops_size.tier_budget_table(self.catalogue, max_size=0)[0]["over"])
-        args = SimpleNamespace(save_check=False, no_save_check=False, play=False, no_world_qa=False, _smoke=True)
-        at(modops._go_save_check_enabled(args, {}))
+        at(modops._go_save_check_enabled((args := SimpleNamespace(save_check=False, no_save_check=False, play=False, no_world_qa=False, _smoke=True)), {}))
         args._smoke = False
         af(modops._go_save_check_enabled(args, {}))
         args.no_save_check, args._smoke = True, True
@@ -82,8 +81,7 @@ class SmokeTierTests(unittest.TestCase):
         at(res.returncode == 0 and "DRY-RUN: 14 enabled entries" in res.stdout and "[save-check] enabled by smoke" in res.stdout, res.stderr)
         ref = subprocess.run(base + ["--no-world-qa"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=CHILD_LIMIT)
         at(ref.returncode != 0 and "smoke requires world QA" in ref.stdout + ref.stderr)
-        profile = Path(self.tmp.name) / 'profiles/Smoke'
-        md(profile)
+        md((profile := Path(self.tmp.name) / 'profiles/Smoke'))
         modops.write_json(profile / "modops-size.json", {"schema": "modops.size.v1", "size": "smoke"})
         env = dict(os.environ, MODOPS_LOCAL_SETTINGS=str(Path(self.tmp.name) / "missing-settings.json"))
         base2 = [sys.executable, "-B", str(ROOT / 'tools/modops.py'), "go", "--profile", "Smoke", "--mo2", self.tmp.name, "--dry-run", "--no-save-check"]

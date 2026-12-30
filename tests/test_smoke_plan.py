@@ -11,8 +11,7 @@ class DryRunSmoke(FakeMO2, unittest.TestCase):
                               "--mo2", str(self.mo2), "--game-root", str(self.game), "--ini-dir", str(self.ini)], capture_output=True, text=True, env=env, timeout=CHILD_LIMIT)
         self.assertEqual((0, before), (res.returncode, {str(p) for p in self.base.rglob("*")}), res.stderr)
         data = json.loads((ROOT / "config" / "modlist-catalog.json").read_text("utf-8"))
-        names = {e["name"] for e in data["entries"]}
-        self.assertFalse({"Accurate Projectile Collision 2.0.0", "MapMarkerFramework 2.2.2 (CoMAP DLL)"} & names)
+        self.assertFalse({"Accurate Projectile Collision 2.0.0", "MapMarkerFramework 2.2.2 (CoMAP DLL)"} & (names := {e["name"] for e in data["entries"]}))
         if "Scrambled Updates 1.2.0" in names:
             self.assertIn("Scrambled Bugs 21", names)
         self.assertTrue(all(x.get("enabled", True) or (x.get("keep_installed") is True and x.get("disabled_reason")) or x.get("exclude_reason") for x in data["entries"]))

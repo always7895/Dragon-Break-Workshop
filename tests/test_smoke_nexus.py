@@ -26,8 +26,7 @@ class CataloguePatchSmoke(FakeMO2, unittest.TestCase):
         base = [self.entry("Mod A"), self.entry("Mod B")]
         source = {"name": "A+B Patch", "kind": "nexus", "modid": 34567, "fileid": 89012, "archive": "patch.zip", "version": "1", "plugins": ["AB.esp"]}
         self.catalog(base)
-        data = modops.load_json(self.base / "catalog.json")
-        data["patches"] = [{"requires-all": ["Mod A", "Mod B"], "patch": source}]
+        (data := modops.load_json(self.base / "catalog.json"))["patches"] = [{"requires-all": ["Mod A", "Mod B"], "patch": source}]
         modops.write_json(self.base / "catalog.json", data)
         (self.mp('Mod A')).mkdir()
         chosen, skipped = modops.patch_entries(self.ctx, ["Mod A"])
@@ -42,15 +41,13 @@ class CataloguePatchSmoke(FakeMO2, unittest.TestCase):
         b = self.entry("Mod B", priority=1)
         patch = self.entry("A+B Patch", priority=2, kind="direct", archive="patch.zip", url="https://example.org/patch.zip", sha256="f" * 64)
         self.catalog([a, b])
-        cat = modops.load_json(self.base / "catalog.json")
-        cat["patches"] = [{"requires_all": ["Mod A", "Mod B"], "patch": patch}]
+        (cat := modops.load_json(self.base / "catalog.json"))["patches"] = [{"requires_all": ["Mod A", "Mod B"], "patch": patch}]
         modops.write_json(self.base / "catalog.json", cat)
         for n in ("Mod A", "Mod B"):
             md(self.mp(n))
             put(self.mp(n) / "shared.dds", n.encode())
         modops.write_profile(self.ctx, [a, b])
-        zp = self.base / "patch.zip"
-        with zipfile.ZipFile(zp, "w") as z:
+        with zipfile.ZipFile((zp := self.base / "patch.zip"), "w") as z:
             z.writestr("Data/AB.esp", b"TES4" + bytes(200))
             z.writestr("Data/shared.dds", b"patched")
         with po(modops, "acquire", {"A+B Patch": zp}):

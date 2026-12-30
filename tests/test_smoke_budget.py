@@ -4,14 +4,12 @@ from modops_stability import measure_plugin_budget
 from test_smoke_sort import real_tes4
 
 def _light_tes4(**kw):
-    b = bytearray(real_tes4(**kw))
-    struct.pack_into("<I", b, 8, 0x200)
+    struct.pack_into("<I", (b := bytearray(real_tes4(**kw))), 8, 0x200)
     return bytes(b)
 
 class PluginBudgetSmoke(FakeMO2, unittest.TestCase):
     def put_plugin(self, provider, name, data):
-        p = self.mo2 / "mods" / provider / name
-        p.parent.mkdir(parents=True, exist_ok=True)
+        (p := self.mo2 / "mods" / provider / name).parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data)
         return p
 
@@ -103,12 +101,10 @@ class PluginBudgetSmoke(FakeMO2, unittest.TestCase):
             p.unlink()
         (data / "Creation.esl").write_bytes(real_tes4())
         (self.game / "Skyrim.ccc").write_text("Creation.esl\n", "utf-8")
-        names = [f"Baseline{i:03d}.esp" for i in range(184)]
-        for n in names:
+        for n in (names := [f"Baseline{i:03d}.esp" for i in range(184)]):
             self.put_plugin("Baseline", n, _light_tes4())
         self.profile(["+Baseline"])
-        baseline = self.entry("Baseline", plugins=names)
-        self.catalog([baseline])
+        self.catalog([(baseline := self.entry("Baseline", plugins=names))])
         cand = {"name": "New", "kind": "nexus", "modid": 123, "fileid": 456, "version": "1", "file_name": "Main", "file_version": "1",
                 "plugins": [f"New{i:02d}.esp" for i in range(12)], "light": None, "category": "2 UI, HUD, QoL", "requires": [], "cht": None, "runtime_evidence": "unverified", "why": "test"}
         res, adds, _, bud = modops.grow_plan({"entries": [baseline]}, {"entries": [cand]}, ctx=self.ctx)

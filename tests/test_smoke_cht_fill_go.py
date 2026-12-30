@@ -26,15 +26,12 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         put(self.pf("plugins.txt"), plugins)
         put(self.pf("loadorder.txt"), plugins.replace("*", ""))
     def mod(self, name, filename, text):
-        folder = self.mp(name)
-        md(folder)
+        md((folder := self.mp(name)))
         put(folder / filename, plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z(text))]))]))
     def resource_inputs(self):
-        folder = self.mp('B')
-        put(folder / "B.esp", plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", struct.pack("<I", 1))]))], localized=True))
-        rel = "strings/b_english.strings"
+        put((folder := self.mp('B')) / "B.esp", plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", struct.pack("<I", 1))]))], localized=True))
         ui = folder / 'Interface/Translations/UI_english.txt'
-        put(folder / "B.bsa", bsa_file({rel: strings_file([(1, "Iron Sword")])}))
+        put(folder / "B.bsa", bsa_file({(rel := "strings/b_english.strings"): strings_file([(1, "Iron Sword")])}))
         put(ui, "\ufeff$Name\tSteel Sword\r\n".encode("utf-16-le"))
         return rel, ui
     def read_profile(self): return {n: rbytes(self.pf(n)) for n in ("modlist.txt", "plugins.txt", "loadorder.txt")}
@@ -54,8 +51,7 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
                              ({p.name for p in self.output.iterdir() if p.suffix.lower() in (".esp", ".esm", ".esl")},
                               (len(first["plugins"]), first["cached"], len(self.receipt()["plugins"]), len(self.receipt()["inputs"]["active_plugins"])),
                               all(tr.plugin_header(self.output / p)["esl"] for p in first["plugins"])))
-            prof = self.read_profile()
-            mod_lines = prof["modlist.txt"].decode().splitlines()
+            mod_lines = (prof := self.read_profile())["modlist.txt"].decode().splitlines()
             ae((["+" + tr.FILL_MOD, "-自動產生（請勿刪除）_separator"], True, ["*" + p for p in first["plugins"]], first["plugins"]),
                              (mod_lines[:2], modops._separator_managed(self.mp(mod_lines[1][1:])), prof["plugins.txt"].decode().splitlines()[-2:],
                                  prof["loadorder.txt"].decode().splitlines()[-2:]))
@@ -72,8 +68,8 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         sync.assert_called_once_with(self.ctx, self.ctx.profile_dir, self.dictionary)
         with po(mt, "sync_hand_dictionary", se=OSError("locked")):
             ae(2, len(modops.generate_cht_fill(self.ctx)["plugins"]))
-        sep = self.mp('自動產生（請勿刪除）（續 2）_separator')
-        sep.mkdir()
+        (sep := self.mp('自動產生（請勿刪除）（續 2）_separator')
+).mkdir()
         put(sep / ".modops-separator", "Skyrim-ModOps separator\n")
         put(sep / "meta.ini", "[General]\ncategory=0\n")
         self.profile("+B\n-自動產生（請勿刪除）（續 2）_separator\n+A\n", "*A.esp\n*B.esp\n")
@@ -97,15 +93,12 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         (self.mp('B/A.esp')).unlink()
         (self.game / 'Data/Unused.esp').unlink()
         self.profile("+B\n+A\n", "*B.esp\n*A.esp\n")
-        res = modops.generate_cht_fill(self.ctx)
-        af(res["cached"])
-        plugin = self.output / res["plugins"][0]
-        put(plugin, b"damaged")
+        af((res := modops.generate_cht_fill(self.ctx))["cached"])
+        put((plugin := self.output / res["plugins"][0]), b"damaged")
         ae((False, True), (modops.generate_cht_fill(self.ctx)["cached"], tr.plugin_header(plugin)["esl"]))
         put(self.output / "stale.txt", "stale")
         af(modops.generate_cht_fill(self.ctx)["cached"] or (self.output / "stale.txt").exists())
-        fit = self.pf('modops-translate/cht-fit.json')
-        fit.unlink()
+        (fit := self.pf('modops-translate/cht-fit.json')).unlink()
         at(not modops.generate_cht_fill(self.ctx)["cached"] and fit.is_file())
         old = set(first["plugins"])
         before_files = {p.relative_to(self.output): rbytes(p) for p in self.output.rglob("*") if p.is_file()}
@@ -130,16 +123,13 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         self.output.rmdir()
         with mock.patch("modops_stability.LIGHT_LIMIT", 0): self.assertIsNone(modops.go_cht_fill(self.ctx))
         ae((False, before), (self.output.exists(), self.read_profile()))
-        path_b = self.mp('B/B.esp')
-        orig_b = rbytes(path_b)
+        orig_b = rbytes((path_b := self.mp('B/B.esp')))
         put(path_b, plugin_bytes([group("WEAP", record("WEAP", 0x01000800, [sub("FULL", z("Steel Sword"))]))], masters=["A.esp"]))
         self.profile("+B\n+A\n", "*B.esp\n*A.esp\n")
-        b1 = self.read_profile()
-        ae((None, False, b1), (modops.go_cht_fill(self.ctx), self.output.exists(), self.read_profile()))
+        ae((None, False, self.read_profile()), (modops.go_cht_fill(self.ctx), self.output.exists(), self.read_profile()))
         self.profile("+B\n+A\n", "*A.esp\n*B.esp\n")
         put(self.pf("loadorder.txt"), "B.esp\nA.esp\n")
-        b2 = self.read_profile()
-        ae((None, False, b2), (modops.go_cht_fill(self.ctx), self.output.exists(), self.read_profile()))
+        ae((None, False, self.read_profile()), (modops.go_cht_fill(self.ctx), self.output.exists(), self.read_profile()))
         put(path_b, orig_b)
         self.profile("+B\n+A\n", "*A.esp\n*B.esp\n")
         gen = modops.generate_cht_fill(self.ctx)
@@ -158,16 +148,14 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
             t)), pm("builtins.print") as pr:
             self.assertIsNone(modops.go_cht_fill(self.ctx))
         at(any("deactivation failed" in str(c) for c in pr.call_args_list) and self.read_profile() == before)
-        other = self.mp('Other') / gen["plugins"][0]
-        other.parent.mkdir()
+        (other := self.mp('Other') / gen["plugins"][0]).parent.mkdir()
         put(other, plugin_bytes([]))
         with po(tr, "cht_pipeline", se=ValueError("pipeline broke")), pm("builtins.print") as pr:
             self.assertIsNone(modops.go_cht_fill(self.ctx))
         self.assert_disabled(before, gen["plugins"][1:])
         at(rbytes(other) == plugin_bytes([]) and any("shared plugin names left unchanged" in str(c) for c in pr.call_args_list))
     def test_implicit_and_ccc_masters(self):
-        data = self.game / "Data"
-        put(data / "Skyrim.esm", plugin_bytes([]))
+        put((data := self.game / "Data") / "Skyrim.esm", plugin_bytes([]))
         put(self.mp('A/A.esp'), plugin_bytes([group("WEAP", record("WEAP", 0x01000800, [sub("FULL", z("Iron Sword"))]))],
             masters=["Skyrim.esm"]))
         res = modops.generate_cht_fill(self.ctx)
@@ -195,16 +183,15 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         ae((None, before), (modops.go_cht_fill(self.ctx), self.read_profile()))
     def test_resources_bsa_rollback_and_path_safety(self):
         rel, _ = self.resource_inputs()
-        before_init, pipe = self.read_profile(), tr.cht_pipeline
+        before_init = self.read_profile()
+        pipe = tr.cht_pipeline
         for mode in ("traversal", "dup", "link"):
             def bad_pipe(view, out_dir, dictionary_path, m=mode):
                 res = pipe(view, out_dir=out_dir, dictionary_path=dictionary_path)
                 if m == "traversal": res["fill"]["resource_files"][0]["relative"] = "../escape"
                 elif m == "dup": res["fill"]["resource_files"].append({**res["fill"]["resource_files"][0], "relative": res["fill"]["resource_files"][0]["relative"].swapcase()})
                 else:
-                    p = Path(res["fill"]["resource_files"][0]["path"])
-                    tgt = Path(out_dir) / "link-target"
-                    put(tgt, rbytes(p))
+                    put((tgt := Path(out_dir) / "link-target"), rbytes((p := Path(res["fill"]["resource_files"][0]["path"]))))
                     p.unlink()
                     try: p.symlink_to(tgt)
                     except (OSError, NotImplementedError): self.skipTest("file symlinks unavailable")
@@ -214,8 +201,7 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
             ae((before_init, False), (self.read_profile(), self.output.exists()))
         with po(tr, "cht_pipeline", wraps=tr.cht_pipeline) as p_spy:
             modops.generate_cht_fill(self.ctx)
-            summary = modops.load_json(self.pf('modops-translate/cht-fill-summary.json'))
-            resources = summary["fill"]["resource_files"]
+            resources = (summary := modops.load_json(self.pf('modops-translate/cht-fill-summary.json')))["fill"]["resource_files"]
             ae(({"translation_txt", "localized_strings"}, {"plugin_text": 1, "translation_txt": 1, "localized_strings": 1}),
                              ({r["surface"] for r in resources}, summary["fill"]["surface_strings"]))
             for row in resources:
@@ -225,8 +211,7 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
             ae((tr.FILL_MOD, tr.FILL_MOD, "鐵劍".encode(), "鋼劍"),
                              (scan.winners[rel][0], scan.winners["interface/translations/ui_english.txt"][0],
                               tr.parse_strings(scan.winners[rel][1].read_bytes(), "strings")[1], tr.parse_translation_txt(scan.winners["interface/translations/ui_english.txt"][1])["$name"]))
-            lines = rtxt(self.pf("modlist.txt")).splitlines()
-            lines.remove("+" + tr.FILL_MOD)
+            (lines := rtxt(self.pf("modlist.txt")).splitlines()).remove("+" + tr.FILL_MOD)
             lines.insert(1, "+" + tr.FILL_MOD)
             put(self.pf("modlist.txt"), "\n".join(lines) + "\n")
             self.assertTrue(modops.generate_cht_fill(self.ctx)["cached"] and p_spy.call_count == 1 and (self.ctx.profile_dir / "modlist.txt").read_text().splitlines()[0] == "+" + tr.FILL_MOD)

@@ -33,24 +33,20 @@ class AddURLSmoke(FakeMO2, unittest.TestCase):
         row = self.screen()
         ae(("ACCEPT", "Clean.esp", 990, "Example author", True),
                          (row["verdict"], row["entry"]["plugins"][0], row["entry"]["fileid"], row["author"], row["manifest"]["known"]))
-        item = self.entry("Already", modid=888, fileid=990, plugins=[])
-        ae("ALREADY_INSTALLED", self.screen([item])["verdict"])
+        ae("ALREADY_INSTALLED", self.screen([(item := self.entry("Already", modid=888, fileid=990, plugins=[]))])["verdict"])
         item["fileid"] = 900
         ae("UPDATE_AVAILABLE", self.screen([item])["verdict"])
-        unver = self.screen(info=self.info(contents=None))
-        ae("REVIEW", unver["verdict"])
+        ae("REVIEW", (unver := self.screen(info=self.info(contents=None)))["verdict"])
         ain("archive contents unverified", " ".join(unver["reasons"]))
         ae("ACCEPT", self.screen(info=self.info(contents=["SKSE/Plugins/Test.dll"],
             files=[{"fileId": 990, "category": "MAIN", "name": "NG AE 1.6.1170+ build", "version": "1.2"}]))["verdict"])
         ae("REVIEW", self.screen(info=self.info(contents=["SKSE/Plugins/Test.dll"], description="Untested build", name="Unknown DLL"))["verdict"])
         ae("REJECT", self.screen(info=self.info(contents=["SKSE/Plugins/Test.dll"],
             files=[{"fileId": 990, "category": "MAIN", "name": "SE 1.5.97 only", "version": "1.2"}]))["verdict"])
-        existing = self.entry("Installed", modid=14, plugins=["Clean.esp"])
-        ae("REJECT", self.screen([existing])["verdict"])
+        ae("REJECT", self.screen([(existing := self.entry("Installed", modid=14, plugins=["Clean.esp"]))])["verdict"])
         existing["plugins"] = []
         ae("REVIEW", self.screen([existing], rules={"exclusive_groups": [{"group": "ui-skin", "modids": [14, 888]}]})["verdict"])
-        cap = self.screen([self.entry("Mass", plugins=[f"P{i}.esp" for i in range(244)], light=False)])
-        ae("REJECT", cap["verdict"])
+        ae("REJECT", (cap := self.screen([self.entry("Mass", plugins=[f"P{i}.esp" for i in range(244)], light=False)]))["verdict"])
         ain("capacity exceeded", " ".join(cap["reasons"]))
 
     def test_requirements_github_and_apply_flows(self):
@@ -76,8 +72,7 @@ class AddURLSmoke(FakeMO2, unittest.TestCase):
         gh = {"name": "Tool", "author": "a", "version": "v1", "updated": "", "adult": False, "metadata_complete": True,
               "description": "General assets", "contents": ["Textures/tool.dds"],
               "files": [{"name": "tool.zip", "digest": "sha256:" + "a" * 64, "browser_download_url": "https://github.com/a/tool/releases/download/v1/tool.zip"}]}
-        gh_url = "https://github.com/a/tool/releases/tag/v1"
-        r_gh = addon.screen_one(gh_url, self.catalogue(), github=lambda *x: gh, ctx=self.ctx)
+        r_gh = addon.screen_one((gh_url := "https://github.com/a/tool/releases/tag/v1"), self.catalogue(), github=lambda *x: gh, ctx=self.ctx)
         ae(("ACCEPT", "a/tool"), (r_gh["verdict"], r_gh["entry"]["repo"]))
         gh["files"][0]["digest"] = None
         ae("REVIEW", addon.screen_one(gh_url, self.catalogue(), github=lambda *x: gh, ctx=self.ctx)["verdict"])

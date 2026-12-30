@@ -726,8 +726,46 @@ namespace
         return ref ? ref->As<RE::Actor>() : nullptr;
     }
     float faceDistanceNow = 0.0f;
+    float faceHeadX = -1.0f, faceHeadY = -1.0f, faceNeckX = -1.0f, faceNeckY = -1.0f;
+    bool faceInView = false;
+    bool hudFrozenByQa = false, hudMenusHiddenByQa = false, lastHudCamValid = false;
+    RE::NiPoint3 lastHudCamPos{ 0.0f, 0.0f, 0.0f };
+    float hudCamDelta = 999.0f;
     bool faceSubjectLoaded = false;
     RE::FormID faceMovedFor = 0, faceFramedFor = 0;   // cleared by EndFaceCamera
+    void ProjectFaceBones(RE::Actor* subject) {
+        faceHeadX = faceHeadY = faceNeckX = faceNeckY = -1.0f;
+        faceInView = false;
+        auto* root3d = subject ? subject->Get3D() : nullptr;
+        auto* cam = RE::Main::WorldRootCamera();
+        if (!root3d || !cam) return;
+        static const RE::BSFixedString kHeadBone("NPC Head [Head]");
+        static const RE::BSFixedString kNeckBone("NPC Neck [Neck]");
+        auto* head = root3d->GetObjectByName(kHeadBone);
+        auto* neck = root3d->GetObjectByName(kNeckBone);
+        if (!head || !neck) return;
+        float hx = -1.0f, hy = -1.0f, hz = -1.0f, nx = -1.0f, ny = -1.0f, nz = -1.0f;
+        const bool hOk = cam->WorldPtToScreenPt3(head->world.translate, hx, hy, hz, 1e-5f);
+        const bool nOk = cam->WorldPtToScreenPt3(neck->world.translate, nx, ny, nz, 1e-5f);
+        if (hOk && std::isfinite(hx) && std::isfinite(hy)) { faceHeadX = hx; faceHeadY = hy; }
+        if (nOk && std::isfinite(nx) && std::isfinite(ny)) { faceNeckX = nx; faceNeckY = ny; }
+        faceInView = hOk && nOk && hx >= 0.0f && hx <= 1.0f && hy >= 0.0f && hy <= 1.0f && hz > 0.0f && hz < 1.0f;
+    }
+    void UpdateHudCamDelta() {
+        auto* camera = RE::PlayerCamera::GetSingleton();
+        if (!camera || !camera->cameraRoot) { hudCamDelta = 999.0f; return; }
+        const RE::NiPoint3 cur = camera->cameraRoot->world.translate;
+        hudCamDelta = lastHudCamValid ? Finite(cur.GetDistance(lastHudCamPos)) : 999.0f;
+        lastHudCamPos = cur;
+        lastHudCamValid = true;
+    }
+    bool IsMarkerErrorName(const char* text) {
+        if (!text || !*text) return false;
+        std::string low;
+        for (const char* p = text; *p && low.size() < 260; ++p)
+            low.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(*p))));
+        return low.find("marker_error.nif") != std::string::npos || low.find("marker_error") != std::string::npos;
+    }
     bool FrameFace(RE::PlayerCharacter* player, int which) {
         auto* subject = FaceSubject(which);
         faceSubjectLoaded = false;
@@ -757,6 +795,7 @@ namespace
             if (std::isfinite(now) && now <= kFaceKeepDistance) {
                 if (auto* camera = RE::PlayerCamera::GetSingleton(); camera && !camera->IsInFirstPerson()) camera->ForceFirstPerson();
                 faceDistanceNow = now;
+                ProjectFaceBones(subject);
                 return true;
             }
         }
@@ -817,6 +856,7 @@ namespace
         if (auto* camera = RE::PlayerCamera::GetSingleton()) { camera->ForceFirstPerson(); faceCameraActive = true; }
         faceDistanceNow = Finite(player->GetPosition().GetDistance(subject->GetPosition()));
         faceFramedFor = subject->GetFormID();
+        ProjectFaceBones(subject);
         return true;
     }
     // Dialogue QA: bring Sigrid in front of the player, then activate her the way the player does.
@@ -866,6 +906,8 @@ namespace
         }
         faceSavedValid = false;
         faceMovedFor = faceFramedFor = 0;
+        faceHeadX = faceHeadY = faceNeckX = faceNeckY = -1.0f;
+        faceInView = false;
     }
 
     // Frame-time sampler. BSTimer is the game's main-loop timer: its fields change once per rendered
@@ -1154,6 +1196,15 @@ namespace
         Vista(false);
         QuietCourier(false);
         RestoreKillMove(player);
+        if (hudFrozenByQa) {
+            if (auto* main = RE::Main::GetSingleton()) main->GetRuntimeData().freezeTime = false;
+            hudFrozenByQa = false;
+        }
+        if (hudMenusHiddenByQa) {
+            if (auto* ui = RE::UI::GetSingleton()) ui->ShowMenus(true);
+            hudMenusHiddenByQa = false;
+        }
+        lastHudCamValid = false;
         combatNoTgm = false;
         const bool flyRestored = L3Fly(player, false);
         const bool equipment = RestoreEquipment(player) && flyRestored;
@@ -1347,7 +1398,7 @@ namespace
         std::string lastEvent;
         { std::lock_guard<std::mutex> lock(lastEventMutex); lastEvent = lastGraphEvent; }
         return fmt::format(
-            R"("dummy_present":{},"dummy_ref":{},"dummy_loaded":{},"dummy_dead":{},"dummy_health":{},"dummy_health_max":{},"dummy_distance":{},"dummy_staggered":{},"dummy_ragdoll":{},"dummy_stagger_latched":{},"dummy_stagger_events":{},"dummy_ai_held":{},"dummy_ai_enabled":{},"horse_present":{},"horse_loaded":{},"mounted":{},"tdm_lock_known":{},"tdm_target_lock":{},"tk_dodging_known":{},"tk_dodging":{},"tk_dodge_events":{},"dodge_notify":{},"last_graph_event":"{}","attack_events":{},"power_attack_events":{},"attack_event_age_ms":{},"player_in_killmove":{},"killmove_events":{},"killmove_age_ms":{},"killmove_prep_active":{},"killmove_random":{},"shout_recovery":{},"right_weapon_type":{},"right_is_sword":{},"right_empty":{},"face_loaded":{},"face_distance":{},"face_camera":{},"perf_active":{},"perf_frames":{},"perf_seconds":{},"perf_median_fps":{},"perf_p1_low_fps":{},"perf_avg_fps":{},"perf_max_frame_ms":{})",
+            R"("dummy_present":{},"dummy_ref":{},"dummy_loaded":{},"dummy_dead":{},"dummy_health":{},"dummy_health_max":{},"dummy_distance":{},"dummy_staggered":{},"dummy_ragdoll":{},"dummy_stagger_latched":{},"dummy_stagger_events":{},"dummy_ai_held":{},"dummy_ai_enabled":{},"horse_present":{},"horse_loaded":{},"mounted":{},"tdm_lock_known":{},"tdm_target_lock":{},"tk_dodging_known":{},"tk_dodging":{},"tk_dodge_events":{},"dodge_notify":{},"last_graph_event":"{}","attack_events":{},"power_attack_events":{},"attack_event_age_ms":{},"player_in_killmove":{},"killmove_events":{},"killmove_age_ms":{},"killmove_prep_active":{},"killmove_random":{},"shout_recovery":{},"right_weapon_type":{},"right_is_sword":{},"right_empty":{},"face_loaded":{},"face_distance":{},"face_camera":{},"face_head_xy":[{},{}],"face_neck_xy":[{},{}],"face_in_view":{},"perf_active":{},"perf_frames":{},"perf_seconds":{},"perf_median_fps":{},"perf_p1_low_fps":{},"perf_avg_fps":{},"perf_max_frame_ms":{})",
             present, dummyRef, loaded, dead, health, healthMax, distance, staggered, ragdoll,
             dummyStaggerLatched.load(), dummyStaggerEvents.load(), dummyAiHeld, present && dummy->IsAIEnabled(),
             ActorUsable(horse), horse && horse->Is3DLoaded(), ready && player->IsOnMount(),
@@ -1358,6 +1409,7 @@ namespace
             ready ? Finite(player->GetVoiceRecoveryTime()) : 0.0f,
             weaponType, ready && Sword() && player->GetEquippedObject(false) == Sword(),
             ready && !player->GetEquippedObject(false), faceSubjectLoaded, faceDistanceNow, faceCameraActive,
+            Finite(faceHeadX), Finite(faceHeadY), Finite(faceNeckX), Finite(faceNeckY), faceInView,
             perfActive.load(), perf.frames, Finite(perf.seconds), Finite(perf.medianFps), Finite(perf.p1LowFps),
             Finite(perf.avgFps), Finite(perf.maxMs));
     }
@@ -1427,9 +1479,10 @@ namespace
     constexpr std::array kTourMenus{ "Crafting Menu"sv, "BarterMenu"sv, "ContainerMenu"sv, "Lockpicking Menu"sv, "Training Menu"sv,
         "LevelUp Menu"sv, "RaceSex Menu"sv, "MapMenu"sv, "StatsMenu"sv, "Sleep/Wait Menu"sv, "Journal Menu"sv, "InventoryMenu"sv };
     void Survey(RE::PlayerCharacter* player) {
-        std::uint32_t refs = 0, actors = 0, unloaded = 0, floating = 0;
-        std::string suspects, seen;
-        int suspectRows = 0, seenRows = 0;
+        std::uint32_t refs = 0, actors = 0, unloaded = 0, floating = 0, missingMeshCount = 0;
+        float maxActorBoundR = 0.0f;
+        std::string suspects, seen, missingMeshRefs;
+        int suspectRows = 0, seenRows = 0, missingRows = 0;
         auto* tes = RE::TES::GetSingleton();
         auto* cell = player->GetParentCell();
         auto* world = cell->GetbhkWorld();
@@ -1441,9 +1494,26 @@ namespace
             auto* actor = ref->As<RE::Actor>();
             if (actor) ++actors;
             auto* model = base->As<RE::TESModel>();
+            auto* ref3d = ref->Get3D();
+            if (actor && !actor->IsDead() && ref3d) {
+                const float baseR = (std::max)(32.0f, Finite(actor->GetHeight()) * 0.65f);
+                const float rRatio = Finite(ref3d->worldBound.radius / baseR);
+                if (rRatio > maxActorBoundR) maxActorBoundR = rRatio;
+            }
+            const bool hasModelPath = model && model->GetModel() && *model->GetModel();
+            if (!actor && hasModelPath && !base->IsMarker() &&
+                ref->GetPosition().GetDistance(player->GetPosition()) < 3000.0f) {
+                const bool markerErr = !ref3d || IsMarkerErrorName(model->GetModel()) ||
+                    (ref3d && IsMarkerErrorName(ref3d->name.c_str()));
+                if (markerErr) {
+                    ++missingMeshCount;
+                    if (missingRows++ < 16)
+                        missingMeshRefs += fmt::format("{}{}", missingMeshRefs.empty() ? "" : ",", RefRow(ref));
+                }
+            }
             const char* why = nullptr;
             const bool standing = base->Is(RE::FormType::Container) || base->Is(RE::FormType::Furniture) || (actor && !actor->IsDead());
-            if (!actor && model && model->GetModel() && *model->GetModel() && !base->IsMarker() && !ref->Is3DLoaded() &&
+            if (!actor && hasModelPath && !base->IsMarker() && !ref->Is3DLoaded() &&
                 ref->GetPosition().GetDistance(player->GetPosition()) < 3000.0f) { ++unloaded; why = "unloaded"; }
             else if (standing && ref->Is3DLoaded()) {
                 const auto at = ref->GetPosition();
@@ -1502,8 +1572,9 @@ namespace
                 *name == 'f' ? fmt::format("{}", Finite(setting->GetFloat())) : fmt::format("{}", setting->GetInteger()));
         }
         surveyFields = fmt::format(
-            R"(,"survey":{{"refs":{},"actors":{},"unloaded":{},"floating":{},"memory_mb":{},"stacks":{},"overstressed":{},"cell_file":"{}","cell_winner":"{}","race":"{}","female":{},"torch":{},"dual":{},"settings":{{{}}},"suspects":[{}],"seen":[{}]}})",
-            refs, actors, unloaded, floating, memory.PrivateUsage >> 20, stacks, vm && vm->overstressed,
+            R"(,"survey":{{"refs":{},"actors":{},"unloaded":{},"floating":{},"missing_mesh_count":{},"missing_mesh_refs":[{}],"max_actor_bound_r":{},"memory_mb":{},"stacks":{},"overstressed":{},"cell_file":"{}","cell_winner":"{}","race":"{}","female":{},"torch":{},"dual":{},"settings":{{{}}},"suspects":[{}],"seen":[{}]}})",
+            refs, actors, unloaded, floating, missingMeshCount, missingMeshRefs, Finite(maxActorBoundR),
+            memory.PrivateUsage >> 20, stacks, vm && vm->overstressed,
             JsonText(first ? first->fileName : ""), JsonText(last ? last->fileName : ""), JsonText(race ? race->GetFormEditorID() : ""),
             actorBase && actorBase->IsFemale(), left && left->Is(RE::FormType::Light), left && right && left->IsWeapon() && right->IsWeapon(),
             settings, suspects, seen);
@@ -1952,6 +2023,29 @@ namespace
             ok = ui && queue;
             if (ok) for (const auto name : kTourMenus) if (ui->IsMenuOpen(name)) queue->AddMessage(name, RE::UI_MESSAGE_TYPE::kForceHide, nullptr);
         }
+        else if (ready && command == "hud_freeze_on") {
+            UpdateHudCamDelta();
+            auto* main = RE::Main::GetSingleton();
+            ok = main != nullptr;
+            if (ok) { main->GetRuntimeData().freezeTime = true; hudFrozenByQa = true; Log("QA_HUD_FREEZE_ON"); }
+        }
+        else if (ready && command == "hud_freeze_off") {
+            auto* main = RE::Main::GetSingleton();
+            ok = main != nullptr;
+            if (ok) { main->GetRuntimeData().freezeTime = false; hudFrozenByQa = false; }
+            if (hudMenusHiddenByQa && ui) { ui->ShowMenus(true); hudMenusHiddenByQa = false; }
+            lastHudCamValid = false;
+            Log("QA_HUD_FREEZE_OFF");
+        }
+        else if (ready && command == "tm_toggle") {
+            UpdateHudCamDelta();
+            ok = ui != nullptr;
+            if (ok) {
+                hudMenusHiddenByQa = !hudMenusHiddenByQa;
+                ui->ShowMenus(!hudMenusHiddenByQa);
+                Log(hudMenusHiddenByQa ? "QA_HUD_TM_OFF" : "QA_HUD_TM_ON");
+            }
+        }
         if (!ok) StopInputTrace();
         auto* tutorials = TutorialSetting();
         auto* camera = RE::PlayerCamera::GetSingleton();
@@ -2032,10 +2126,11 @@ namespace
                             ui && ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME), ui && ui->IsMenuOpen(RE::CraftingMenu::MENU_NAME),
                             ui && ui->IsMenuOpen(RE::SleepWaitMenu::MENU_NAME)) +
                 // Visit readback: identity of the loaded cell/worldspace (0 when not ready or interior).
-                fmt::format(R"(,"cell_form_id":{},"cell_exterior":{},"worldspace_form_id":{})",
+                fmt::format(R"(,"cell_form_id":{},"cell_exterior":{},"worldspace_form_id":{},"hud_frozen":{},"hud_menus_hidden":{},"hud_cam_delta":{})",
                             ready ? player->GetParentCell()->GetFormID() : 0u,
                             ready && player->GetParentCell()->IsExteriorCell(),
-                            ready && player->GetWorldspace() ? player->GetWorldspace()->GetFormID() : 0u);
+                            ready && player->GetWorldspace() ? player->GetWorldspace()->GetFormID() : 0u,
+                            hudFrozenByQa, hudMenusHiddenByQa, Finite(hudCamDelta));
             std::string open;
             for (const auto name : kTourMenus) if (ui && ui->IsMenuOpen(name)) open += fmt::format(R"({}"{}")", open.empty() ? "" : ",", name);
             full += fmt::format(R"(,"open_menus":[{}])", open) + (command == "survey" && ok ? surveyFields : "") + "}";

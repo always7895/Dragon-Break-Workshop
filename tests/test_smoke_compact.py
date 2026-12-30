@@ -5,6 +5,8 @@ from fixture import FakeMO2, modops, pn, po, put, rbytes, rtxt, md, ae, at
 from _helpers import group as _g, plugin_bytes, record as _rec, sub as sr
 import modops_compact as compact
 from modops_stability import capacity, measure_plugin_budget, scan_formids, LIGHT_FLAG
+import json
+_jl = json.loads
 
 record = lambda tag, formid, body, *, compressed=False: _rec(tag, formid, body, compress=compressed)
 group = lambda label, records, group_type=1: _g(label, records, group_type)
@@ -12,8 +14,7 @@ plugin = lambda records, *, esm=False: plugin_bytes([records], flags=1 if esm el
 
 def fixture(*, compressed=False, unsupported=False, esm=False):
     old1 = 0x12345
-    old2 = 0x23111
-    b1 = sr(b"EDID", b"TestObject\0") + sr(b"DATA", b"\x00" * 8) + sr(b"KSIZ", struct.pack("<I", 1)) + sr(b"KWDA", struct.pack("<I", old2))
+    b1 = sr(b"EDID", b"TestObject\0") + sr(b"DATA", b"\x00" * 8) + sr(b"KSIZ", struct.pack("<I", 1)) + sr(b"KWDA", struct.pack("<I", (old2 := 0x23111)))
     b2 = sr(b"EDID", b"Container\0") + sr(b"LNAM", struct.pack("<I", old1)) + (sr(b"QQQQ", b"\0" * 4) if unsupported else b"")
     return plugin(group(old1, record(b"MISC", old1, b1, compressed=compressed) + record(b"FLST", old2, b2)), esm=esm)
 
@@ -46,16 +47,14 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
                          (info["new_ids"], struct.unpack_from("<I", transformed, 50)[0], rbytes(self.folder / ".modops-compact/Pack.esp.orig"),
                           compact.restore_compacted(self.path)["status"], rbytes(self.path)))
         self._clear_meta()
-        comp_bytes = fixture(compressed=True)
-        put(self.path, comp_bytes)
+        put(self.path, (comp_bytes := fixture(compressed=True)))
         rc = self._run_one()
         at((rc["status"], rc["new_records"]) == ("COMPACTED",
             2) and comp_bytes != rbytes(self.path) and compact.restore_compacted(self.path)["status"] == "RESTORED")
         self._clear_meta()
         put(self.path, self.original)
         ae("COMPACTED", self._run_one()["status"])
-        restored = compact.restore_compact_cli(self.ctx, "Pack.esp", provider="Mod")
-        arch = Path(restored["archived"])
+        arch = Path((restored := compact.restore_compact_cli(self.ctx, "Pack.esp", provider="Mod"))["archived"])
         self.assertTrue(restored["status"] == "RESTORED" and (arch / "Pack.esp.orig").is_file() and (arch / "Pack.esp.json").is_file() and not (self.folder / ".modops-compact/Pack.esp.json").exists())
         ae((self.original, "COMPACTED"), (rbytes(self.path), self._run_one()["status"]))
         put(self.path, self.original)
@@ -65,8 +64,7 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
 
     def test_guards_unsupported_records_verifiers_and_hedr(self):
         put(self.path, fixture(unsupported=True))
-        before = rbytes(self.path)
-        ae(("UNSUPPORTED_RECORD", before, False), (self._run_one()["reason"], rbytes(self.path), (self.folder / ".modops-compact").exists()))
+        ae(("UNSUPPORTED_RECORD", rbytes(self.path), False), (self._run_one()["reason"], rbytes(self.path), (self.folder / ".modops-compact").exists()))
         put(self.path, fixture(esm=True))
         ae("ESM_MASTER", self._run_one()["reason"])
         put(self.path, self.original)
@@ -74,8 +72,7 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
             self._run_one(allow=False)["reason"]))
         r_fail = self._run_one(verifier=mock.Mock(side_effect=compact.CompactSkip("VERIFY_REVERSE_MISMATCH")))
         ae(("VERIFY_REVERSE_MISMATCH", self.original, False), (r_fail["reason"], rbytes(self.path), (self.folder / ".modops-compact").exists()))
-        mp = compact.allocation(scan_formids(self.path))
-        cand, stats = compact.transform(self.original, mp, light=True)
+        cand, stats = compact.transform(self.original, (mp := compact.allocation(scan_formids(self.path))), light=True)
         at(compact.verify_no_high_own_formids(cand))
         damaged = bytearray(cand)
         struct.pack_into("<I", damaged, damaged.index(b"LNAM") + 6, 0x12345)
@@ -84,8 +81,7 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
         with self.assertRaises(compact.CompactSkip):
             compact.validate_rewrite(self.original, bytes(damaged), mp, stats)
         for kind, body in ((b"STAT", sr(b"MODS", b"\0" * 24)), (b"DIAL", sr(b"PNAM", struct.pack("<f", 3.5)))):
-            data = plugin(group(0x12345, record(kind, 0x12345, sr(b"EDID", b"Test\0") + body)))
-            put(self.path, data)
+            put(self.path, (data := plugin(group(0x12345, record(kind, 0x12345, sr(b"EDID", b"Test\0") + body)))))
             at("UNSUPPORTED" in self._run_one()["reason"] and rbytes(self.path) == data)
         old = 0x12345
         put(self.path, plugin(group(old, record(b"REFR", old, sr(b"NAME", struct.pack("<I", old)) + sr(b"XLCM", struct.pack("<i", old))))))
@@ -136,8 +132,7 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
             finally:
                 f.unlink()
         put(modlist, old)
-        ow = self.mo2 / "overwrite/SKSE/Plugins/MCM.json"
-        put(ow, '{"Plugin":"Pack.esp"}')
+        put((ow := self.mo2 / "overwrite/SKSE/Plugins/MCM.json"), '{"Plugin":"Pack.esp"}')
         ae("CONFIG_FORMID_REFERENCE", compact.external_blocker(self.ctx, self.path, "Mod"))
         ow.unlink()
         from modops_vfs_engine import archive_reference
@@ -155,8 +150,7 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
         from fixture_ess import make_sse_save
         for root in (self.ini / "Saves", self.pf("saves")):
             md(root)
-            save = root / "TestSave.ess"
-            put(save, make_sse_save(full=["Skyrim.esm", "Pack.esp"], light=["Light.esl"]))
+            put((save := root / "TestSave.ess"), make_sse_save(full=["Skyrim.esm", "Pack.esp"], light=["Light.esl"]))
             ae(("SAVE_REFERENCES_PLUGIN", "SAVE_REFERENCES_PLUGIN", self.original), (save_blocker(self.ctx, "Pack.esp"),
                 self._run_one()["reason"], rbytes(self.path)))
             self.ctx.compact_plugins = ("Pack.esp",)
@@ -192,21 +186,18 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
         self.ctx.compact = True
         with po(modops, "requires_install", False):
             ae(["Pack.esp"], compact.budget_compaction_projection(self.ctx, [entry]))
-            inact = self.mp('Disabled')
-            inact.mkdir()
+            (inact := self.mp('Disabled')).mkdir()
             base_b = bytearray(plugin(record(b"FLST", 0x800, sr(b"LNAM", b"\x00\x00\x00\x00"))))
             mast = sr(b"MAST", b"Pack.esp\x00")
             ln = struct.unpack_from("<I", base_b, 4)[0]
-            out_b = bytearray(base_b[:24 + ln] + mast + base_b[24 + ln:])
-            struct.pack_into("<I", out_b, 4, ln + len(mast))
+            struct.pack_into("<I", (out_b := bytearray(base_b[:24 + ln] + mast + base_b[24 + ln:])), 4, ln + len(mast))
             put(inact / "Addon.esp", out_b)
             ae([], compact.budget_compaction_projection(self.ctx, [entry]))
             (inact / "Addon.esp").unlink()
             ae([], compact.budget_compaction_projection(self.ctx, [entry, self.entry("PlannedPatch", requires=["Mod"], plugins=[])]))
         with po(modops, "requires_install", True):
             ae([], compact.budget_compaction_projection(self.ctx, [entry]))
-        manual = self.mp('Manual')
-        manual.mkdir()
+        (manual := self.mp('Manual')).mkdir()
         put(manual / "Manual.esp", plugin(b""))
         put(self.pf("modlist.txt"), "+Mod\n+Manual\n")
         put(self.pf("plugins.txt"), "*Pack.esp\n*Manual.esp\n")
@@ -215,13 +206,21 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
         no_m = measure_plugin_budget(self.ctx, [entry])
         at(with_m["full"] == no_m["full"] + 1 and with_m["measured_full"] >= no_m["measured_full"] + 1)
         with self.assertRaisesRegex(modops.ModopsError, "post-CHT plugin capacity"):
-            modops.post_cht_capacity_gate(self.ctx, lambda *a, **k: {"schema": "modops.capacity.v1", "over_capacity": True, "counts": {"full": 255, "light": 0}})
+            modops.post_cht_capacity_gate(self.ctx, lambda *a, **k: _jl(
+                '{"schema":"modops.capacity.v1","over_capacity":true,"counts":{"full":255,"light":0}}'
+            ))
         ae((255, False), (modops.load_json(self.pf("modops-capacity-post-cht.json"))["counts"]["full"],
                                         modops.post_cht_capacity_gate(self.ctx, lambda *a, **k: {"schema": "modops.capacity.v1", "over_capacity": False})["over_capacity"]))
-        v_ent = {"fileid": 1, "plugins": ["Long.esp"], "light": False, "variants": [{"name": "Full ESP", "fileid": 2}, {"name": "SPID pluginless", "fileid": 3, "plugins": [], "light": True}]}
+        v_ent = _jl(
+            '{"fileid":1,"plugins":["Long.esp"],"light":false,"variants":[{"name":"Full ESP","fileid":2},{"name":'
+            '"SPID pluginless","fileid":3,"plugins":[],"light":true}]}'
+        )
         chosen, chg = compact.prefer_pluginless_variant(v_ent)
         ae((True, 3, [], 1), (chg, chosen["fileid"], chosen["plugins"], v_ent["fileid"]))
         at(all(not compact.prefer_pluginless_variant({"fileid": 12, "plugins": ["Pack.esp"], "light": False, "variants": [{"fileid": 13, "name": n}]})[1]
                             for n in ("Kidnapping Overhaul", "Boss Fights", "Diesel Paint")))
-        out_v, chg_v = compact.prefer_pluginless_variant({"fileid": 12, "plugins": ["Pack.esp"], "light": False, "variants": [{"fileid": 13, "name": "SPID pluginless", "plugins": []}]})
+        out_v, chg_v = compact.prefer_pluginless_variant(_jl(
+            '{"fileid":12,"plugins":["Pack.esp"],"light":false,"variants":[{"fileid":13,"name":"SPID pluginless",'
+            '"plugins":[]}]}'
+        ))
         ae((True, None), (chg_v, out_v["light"]))

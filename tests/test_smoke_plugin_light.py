@@ -3,10 +3,10 @@ from unittest import mock
 from fixture import FakeMO2, modops, po, put, rtxt, md, ae, at
 import modops_stability as stability
 from test_smoke_sort import real_tes4
+_jl = json.loads
 
 def _write_plugin(mo2, provider, name, *, light=False, broken=False):
-    path = mo2 / "mods" / provider / name
-    md(path.parent)
+    md((path := mo2 / "mods" / provider / name).parent)
     if broken:
         put(path, b"broken TES4")
     else:
@@ -20,8 +20,7 @@ class PluginLightSmoke(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.table = self.base / "owner-bound-plugin-light.json"
-        s = mock.patch.dict(os.environ, {"MODOPS_PLUGIN_LIGHT": str(self.table)})
-        s.start()
+        (s := mock.patch.dict(os.environ, {"MODOPS_PLUGIN_LIGHT": str(self.table)})).start()
         self.addCleanup(s.stop)
 
     def row(self, name="Example", plugin="Example.esp", *, light=None, modid=17, fileid=25):
@@ -42,8 +41,7 @@ class PluginLightSmoke(FakeMO2, unittest.TestCase):
 
     def test_classification_precedence_owners_and_rule_hashes(self):
         bm = len(modops.BASE_MASTERS)
-        entry = self.row()
-        self.record("Example.esp", True, [entry])
+        self.record("Example.esp", True, [(entry := self.row())])
         r = self.budget([entry])
         ae(((bm, 1), (0, 1, bm, 0), (0, 1), False),
                          ((r["full"], r["light"]), (r["measured"], r["recorded"], r["assumed"], r["unreadable"]), (r["recorded_full"], r["recorded_light"]), "Example.esp" in r["provisional_plugins"]))
@@ -52,8 +50,7 @@ class PluginLightSmoke(FakeMO2, unittest.TestCase):
         ae(((bm + 1, 0), (1, 0), [{"plugin": "Example.esp", "light": False}]), ((r_inst["full"], r_inst["light"]), (r_inst["measured"], r_inst["recorded"]),
             r_inst["measured_plugin_classes"]))
         p.unlink()
-        efull = self.row(light=False)
-        self.record("Example.esp", True, [efull])
+        self.record("Example.esp", True, [(efull := self.row(light=False))])
         r_ef = self.budget([efull])
         ae((bm + 1, 0, 0, bm + 1), (r_ef["full"], r_ef["light"], r_ef["recorded"], r_ef["assumed"]))
         self.record("Example.esp", True, [entry])
@@ -68,8 +65,7 @@ class PluginLightSmoke(FakeMO2, unittest.TestCase):
         ae(1, self.budget([entry])["recorded"])
         self.ctx.rules = {}
         first = self.row(name="Base", light=True)
-        ov = self.row(name="Translation", light=None, modid=18, fileid=26)
-        self.record("Example.esp", True, [first, ov])
+        self.record("Example.esp", True, [first, (ov := self.row(name="Translation", light=None, modid=18, fileid=26))])
         r_tr = self.budget([first, ov])
         ae(((bm, 1, 1), []), ((r_tr["full"], r_tr["light"], r_tr["recorded"]), r_tr["provisional_plugins"]))
         orig = self.row("Original", "Shared.esp", light=False)
@@ -84,8 +80,11 @@ class PluginLightSmoke(FakeMO2, unittest.TestCase):
         r_rf = self.budget([entry])
         ae((1, 0, bm, bm + 1), (r_rf["recorded_full"], r_rf["recorded_light"], r_rf["assumed"], r_rf["full"]))
         owner_row = self.row("Owner", "Owner.esp")
-        rules = {"clear_esl_flags": {"17:25": ["Owner.esp"]}, "variant_subdir": {"17:25": "Main"}, "fomod_choices": {"17:25": ["Choose / A"]},
-                 "fomod_preferences": [{"mod_glob": "Owner", "option_substring": "Choice", "group": "Version"}], "unrelated": {"anything": True}}
+        rules = _jl(
+            '{"clear_esl_flags":{"17:25":["Owner.esp"]},"variant_subdir":{"17:25":"Main"},"fomod_choices":{"17:25'
+            '":["Choose / A"]},"fomod_preferences":[{"mod_glob":"Owner","option_substring":"Choice","group":"Vers'
+            'ion"}],"unrelated":{"anything":true}}'
+        )
         exp_h = hashlib.sha256(json.dumps({"17:25": modops.install_rule_inputs(rules, owner_row)}, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
         ae((exp_h, hashlib.sha256(b"{}").hexdigest(), "17:25", "name:Direct Owner|archive:author.zip|sha256:" + "c" * 64),
                          (stability.plugin_light_rules_hash(rules, [owner_row]), stability.plugin_light_rules_hash({}, [owner_row]),
@@ -97,7 +96,7 @@ class PluginLightSmoke(FakeMO2, unittest.TestCase):
         ae({}, stability.load_plugin_light_table())
         put(self.table, "{broken")
         ae({}, stability.load_plugin_light_table())
-        for inv in ([], {}, {"plugins": []}, {"plugins": "not an object"}):
+        for inv in _jl('[[],{},{"plugins":[]},{"plugins":"not an object"}]'):
             modops.write_json(self.table, inv)
             ae({}, stability.load_plugin_light_table())
         valid = {"light": True, "owners": [stability.plugin_owner_id(entry)], "rules": stability.plugin_light_rules_hash({}, [entry])}
@@ -106,15 +105,14 @@ class PluginLightSmoke(FakeMO2, unittest.TestCase):
         ae((["safe.esl"], True), (list(stability.load_plugin_light_table()), stability.load_plugin_light_table()["safe.esl"]["light"]))
         put(self.table, b"{invalid")
         ae((0, bm + 1), (self.budget([entry])["recorded"], self.budget([entry])["full"]))
-        modops.write_json(self.table, {"plugins": {"Example.esp": {"light": "true", "owners": ["17:25"], "rules": "invalid"}}})
+        modops.write_json(self.table, {"plugins": {"Example.esp": _jl('{"light":"true","owners":["17:25"],"rules":"invalid"}')}})
         ae((0, 1), (self.budget([entry])["recorded"], len(self.budget([entry])["provisional_plugins"])))
         self.record("Example.esp", True, [entry])
         ae([], stability.plugin_light_mismatches(stability.measure_plugin_budget(self.ctx, [entry])))
         _write_plugin(self.mo2, "Example", "Example.esp", light=True)
         ae([], stability.plugin_light_mismatches(stability.measure_plugin_budget(self.ctx, [entry])))
         _write_plugin(self.mo2, "Example", "Example.esp", light=False)
-        meas = stability.measure_plugin_budget(self.ctx, [entry])
-        rep = {"schema": "modops.capacity.v1", "over_capacity": False, "budget_measurement": meas}
+        rep = {"schema": "modops.capacity.v1", "over_capacity": False, "budget_measurement": (meas := stability.measure_plugin_budget(self.ctx, [entry]))}
         out = io.StringIO()
         with po(stability, "measure_plugin_budget", se=AssertionError("no 2nd")), contextlib.redirect_stdout(out):
             modops.annotate_plugin_light_mismatches(self.ctx, rep, [entry])
@@ -126,7 +124,7 @@ class PluginLightSmoke(FakeMO2, unittest.TestCase):
                         and post["plugin_light_mismatches"] == rep["plugin_light_mismatches"]
                         and modops.load_json(self.pf("modops-capacity-post-cht.json"))["plugin_light_mismatches"] == rep["plugin_light_mismatches"])
         for r_in, err_sub, patch_os in (
-            ({"over_capacity": True, "budget_measurement": {"measured_plugin_classes": [{"plugin": "Example.esp", "light": False}]}}, "OSError", True),
+            (_jl('{"over_capacity":true,"budget_measurement":{"measured_plugin_classes":[{"plugin":"Example.esp","light":false}]}}'), "OSError", True),
             ({"over_capacity": False, "budget_measurement_error": "ValueError: unreadable header"}, "ValueError", False),
             ({"over_capacity": True}, "ValueError", False),
         ):
@@ -140,8 +138,7 @@ class PluginLightInventorySmoke(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.table = self.base / "plugin-light-only-on-write.json"
-        s = mock.patch.dict(os.environ, {"MODOPS_PLUGIN_LIGHT": str(self.table)})
-        s.start()
+        (s := mock.patch.dict(os.environ, {"MODOPS_PLUGIN_LIGHT": str(self.table)})).start()
         self.addCleanup(s.stop)
         md(self.ctx.profile_dir)
         put(self.pf("modlist.txt"), b"+Active\n-Inactive\n")
@@ -152,8 +149,11 @@ class PluginLightInventorySmoke(FakeMO2, unittest.TestCase):
             self.entry("Unreadable", kind="local", modid=4, fileid=44, plugins=["Unreadable.esp"], light=None),
         ]
         self.catalog(self.entries)
-        for prov, fn, lt, br in (("Active", "ActiveLight.esp", True, False), ("Active", "Conflicting.esp", True, False),
-                                 ("Inactive", "InactiveFull.esp", False, False), ("Inactive", "Conflicting.esp", False, False), ("Unreadable", "Unreadable.esp", False, True)):
+        for prov, fn, lt, br in _jl(
+            '[["Active","ActiveLight.esp",true,false],["Active","Conflicting.esp",true,false],["Inactive","Inacti'
+            'veFull.esp",false,false],["Inactive","Conflicting.esp",false,false],["Unreadable","Unreadable.esp",f'
+            'alse,true]]'
+        ):
             _write_plugin(self.mo2, prov, fn, light=lt, broken=br)
 
     snapshot = lambda self: {str(f.relative_to(self.base)): f.read_bytes() for f in self.base.rglob("*") if f.is_file()}
@@ -168,7 +168,8 @@ class PluginLightInventorySmoke(FakeMO2, unittest.TestCase):
             ae(0, modops.main(self.argv()))
         tbl, counts = stability.plugin_light_inventory(self.ctx, self.entries)
         at(before == self.snapshot() and not self.table.exists() and "[plugin-light] light 1, full 1, not found 1, unreadable 1, left out 1" in out.getvalue()
-                        and counts == {"light": 1, "full": 1, "not_found": 1, "unreadable": 1, "left_out": 1} and set(tbl["plugins"]) == {"ActiveLight.esp", "InactiveFull.esp"})
+                        and counts == _jl('{"light":1,"full":1,"not_found":1,"unreadable":1,"left_out":1}') and set(tbl["plugins"]) == {"ActiveLight.esp",
+                            "InactiveFull.esp"})
         with contextlib.redirect_stdout(io.StringIO()) as out2:
             ae(0, modops.main(self.argv(write=True)))
         after = self.snapshot()
@@ -191,7 +192,7 @@ class PluginLightInventorySmoke(FakeMO2, unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertFalse(modops.requires_install(self.ctx, row))
             tbl, counts = stability.plugin_light_inventory(self.ctx, [row])
-        ae((False, {"light": 0, "full": 0, "not_found": 0, "unreadable": 0, "left_out": 1}), ("OldNexus.esp" in tbl["plugins"], counts))
+        ae((False, _jl('{"light":0,"full":0,"not_found":0,"unreadable":0,"left_out":1}')), ("OldNexus.esp" in tbl["plugins"], counts))
         self.ctx.rules = {}
         r_fid = self.entry("New File ID", kind="nexus", modid=93, fileid=95, archive="new-id.zip", plugins=["Current.esp"])
         _write_plugin(self.mo2, "New File ID", "Current.esp", light=True)

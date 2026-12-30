@@ -13,14 +13,16 @@ class GeneratorTimeoutSmoke(FakeMO2, unittest.TestCase):
         parent = self.base / "authored_parent.py"
         marker = self.base / "child.pid"
         parent.write_text("from pathlib import Path\nimport subprocess, sys, time\n" "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(400)'])\n" "ready = Path(sys.argv[1]).with_suffix('.tmp')\nready.write_text(str(child.pid), encoding='ascii')\n" "ready.replace(sys.argv[1])\ntime.sleep(400)\n", "utf-8")
-        real_popen, owned, kernel, child_handle = subprocess.Popen, set(), ctypes.WinDLL("kernel32", use_last_error=True), None
+        real_popen = subprocess.Popen
+        owned = set()
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        child_handle = None
         kernel.OpenProcess.restype = ctypes.c_void_p
         self.addCleanup(lambda: [real_popen(["taskkill", "/PID", str(p), "/T", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).wait(timeout=CHILD_LIMIT) for p in owned])
         def popen(cmd, *args, **kwargs):
             if Path(cmd[0]).name != "ModOrganizer.exe":
                 return real_popen(cmd, *args, **kwargs)
-            proc = real_popen([sys.executable, str(parent), str(marker)], cwd=self.base)
-            owned.add(proc.pid)
+            owned.add((proc := real_popen([sys.executable, str(parent), str(marker)], cwd=self.base)).pid)
             wait = proc.wait
             def expire(timeout=None):
                 nonlocal child_handle
@@ -35,8 +37,7 @@ class GeneratorTimeoutSmoke(FakeMO2, unittest.TestCase):
                             pass
                     time.sleep(0.01)
                 at(raw is not None, "authored child did not start")
-                cpid = int(raw)
-                owned.add(cpid)
+                owned.add((cpid := int(raw)))
                 child_handle = kernel.OpenProcess(0x00100000, False, cpid)
                 at(child_handle)
                 self.addCleanup(kernel.CloseHandle, ctypes.c_void_p(child_handle))

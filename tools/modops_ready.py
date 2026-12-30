@@ -1,6 +1,5 @@
 """The last gate, "playable from MO2", and `due`: may the service start a go now? Starts nothing."""
-import ctypes, re, shutil, time
-from pathlib import Path
+import ctypes
 import modops_hostlock as lock
 from modops_hostlock import MIN_FREE
 from modops_shared import use_shared, read_json_dict as _dict
@@ -37,22 +36,23 @@ def changed(ctx, now=None):
     new = {k.split()[0] for k in now if gne(was, k, now[k]) and (k in FILES or None not in (was.get(k), now[k]))}
     return [f"{k.upper()}_CHANGED" for k in ("language", "size", "hardware", *FILES) if k in new]
 def ai_note(ctx):  # the same words until it is solved, so the tray tells it once
-    said = [sub2(words(ctx), "ai", why).format(name) for name, why in models.lacking()]
-    return j0(said + [sub2(words(ctx), "ai", "PAID").format(models.PAID_CALLS[0])] * bool(models.PAID_CALLS[0]))
+    return j0([sub2(words(ctx), "ai", why).format(name) for name, why in models.lacking()] + [sub2(words(ctx), "ai",
+            "PAID").format(models.PAID_CALLS[0])] * bool(models.PAID_CALLS[0]))
 def dry_judges(ctx):
     models.detect(profile_dir=ctx.profile_dir)
     return [name for name, why in models.lacking() if why == "QUOTA_EXHAUSTED"]
 def gpu_note(ctx):  # guard_play leaves other people's AI servers alone and names them
-    kept = _dict(lock.lock_path().with_name("gpu-kept.json"))
-    return _say(ctx, "gpu_kept", _sep(ctx).join(kept["names"])) if kept.get("names") and time.time() - kept["at"] < DAY_S else ""
+    return _say(ctx, "gpu_kept",
+            _sep(ctx).join(kept["names"])) if (kept :=
+            _dict(lock.lock_path().with_name("gpu-kept.json"))).get("names") and time.time() - kept["at"] < DAY_S else ""
 def low_disk(ctx):
     drives = {Path(p).drive: p for p in (ctx.mo2, ctx.ini) if isd(p)}
     return j0((_say(ctx, "low_disk", d) for d in sorted(drives) if shutil.disk_usage(drives[d]).free < MIN_FREE))
 def _game_version(ctx, s):
     import modops
     now = modops.file_version(gm(ctx, "SkyrimSE.exe"))
-    skse = [p.stem[7:].replace("_", ".") for p in pglob(ctx.game, "skse64_*.dll")]
-    return "" if modops.RUNTIME in skse and f"{now}.".startswith(modops.RUNTIME + ".") else _say(ctx, "game_version", now, modops.RUNTIME, _sep(ctx).join(skse) or "-")
+    return "" if modops.RUNTIME in (skse := [p.stem[7:].replace("_", ".") for p in pglob(ctx.game,
+            "skse64_*.dll")]) and f"{now}.".startswith(modops.RUNTIME + ".") else _say(ctx, "game_version", now, modops.RUNTIME, _sep(ctx).join(skse) or "-")
 def _done_rows(ctx, s):
     if not (rows := vget(s, "done", "rows")): return _say(ctx, "no_report")
     names = [r["criterion"] if words(ctx) is not TEXT else __import__("modops_done").LABEL_ZH.get(r["id"], r["id"]) for r in rows if vne(r, "status", "DONE")]
@@ -62,21 +62,20 @@ def _tested_set(ctx, s):
     return (_say(ctx, "not_tested")) if (not (tested := vget(s, "verify", "state_hash"))) else (_say(ctx, "set_differs") if tested != state_hash(ctx) else _say(ctx, "files_differ", why) if s["live"] and (why := __import__("modops_audit").files_changed(ctx)) else "")
 def _qa_leftovers(ctx, s):
     import modops_worldqa as wq
-    roots = [m2(ctx, "overwrite"), gm(ctx, "Data")]
-    found = sw_in(enabled_mods(ctx.profile_dir), wq.QA_MOD_PREFIX) + [p.name for p in pf(ctx).iterdir() if wq.BACKUP_SUFFIX in p.name and p.is_file()]
-    return _sep(ctx).join((found + [str(p) for r in roots for d in (wq.COC_DLL, wq.LEGACY_COC_DLL) if isf(p := r / d)])[:4])
+    return _sep(ctx).join((sw_in(enabled_mods(ctx.profile_dir), wq.QA_MOD_PREFIX) + [p.name for p in pf(ctx).iterdir() if wq.BACKUP_SUFFIX in p.name
+            and p.is_file()] + [str(p) for r in [m2(ctx, "overwrite"), gm(ctx, "Data")] for d in (wq.COC_DLL, wq.LEGACY_COC_DLL) if isf((p := (r / d)))])[:4])
 def _play_settings(ctx, s):
     fade = read_json(ROOT / "config/settings-surface/skyrim_ini.json")["grass_fade"]
     text = jn((profile_text(_at(ctx, n)) for n in ("Skyrim.ini", "SkyrimPrefs.ini")))
-    def have(key): return _rfind(rf"(?mi)^{key}[ \t]*=[ \t]*([\d.]+)", text)
+    def have(key): return _rfind(('(?mi)^%s[ \\t]*=[ \\t]*([\\d.]+)' % key), text)
     off = any(float(v) >= 9999 for v in have("fAutosaveEveryXMins"))  # the QA override
     near = [v for v in have("fGrassMaxStartFadeDistance") if float(v) < float(fade) and not __import__("modops_done").grass_off(ctx)]
     return _sep(ctx).join([_say(ctx, "autosave_off")] * off + [_say(ctx, "grass_near", near[:1] and near[0], fade)] * bool(near))
 def _mo2_entry(ctx, s):
     text = (m2(ctx, "ModOrganizer.ini")).read_text(encoding="utf-8-sig")
-    if not _rsearch(rf"(?m)^selected_profile=(?:@ByteArray\()?{re.escape(pn_of(ctx.profile_dir))}\)?\s*$", text): return _say(ctx, "mo2_profile")
-    number = _rfind(r"(?m)^(\d+)\\title=SKSE\s*$", text)
-    binary, arguments = (j0(_rfind('(?m)^{}\\\\{}=(.*)$'.format(n, key), text)).strip() for n in number[:1] or ["0"] for key in ("binary", "arguments"))
+    if not _rsearch(('(?m)^selected_profile=(?:@ByteArray\\()?%s\\)?\\s*$' % re.escape(pn_of(ctx.profile_dir))), text): return _say(ctx, "mo2_profile")
+    binary, arguments = (j0(_rfind('(?m)^{}\\\\{}=(.*)$'.format(n, key), text)).strip() for n in _rfind(r"(?m)^(\d+)\\title=SKSE\s*$", text)[:1]
+            or ["0"] for key in ("binary", "arguments"))
     return "" if cf_end(binary, "skse64_loader.exe") and isf(binary) and not arguments else _say(ctx, "mo2_bad_skse")
 def _base(ctx): return cfs(__import__("modops").implicit_game_plugins(ctx))
 def _load_order(ctx, s):
@@ -102,30 +101,32 @@ def _mo2_process(ctx, s):
     return ""
 def _newest_save(ctx, s):
     from modops_loggates import _ess_header
+    from modops_vfs_engine import SaveFormatError, parse_skse_cosave
     import modops_saves
     if text := modops_saves.notice(ctx): s["advice"]["newest_save"] = text
     if not (new := max((_at(ctx, "saves")).glob("*.ess"), key=_mtime, default=None)): return ""
     if cf_start(new.name, "modops"): return _say(ctx, "test_save", new.name)
+    def _skse_bad(sk):
+        if nisf(sk): return False
+        try:
+            if not (sz := len(raw := sk.read_bytes())): return True
+            if sz >= 20 or raw[:4] in {b"SKSE", b"ESKS"}: parse_skse_cosave(raw)
+        except (SaveFormatError, OSError): return True
+        return False
     bad = ""
     try: _ess_header(new)
     except _E_OV: bad = new.name
-    if not bad and isf(sk := new.with_suffix(".skse")):
-        with _sup(OSError):
-            if not fsz(sk): bad = sk.name
+    if not bad and _skse_bad(sk := new.with_suffix(".skse")): bad = sk.name
     if bad:
         played = Path(bk, "played") if (bk := ga(ctx, "backup")) else None
         idx = _dict(played / "index.json") if played else {}
         def _ok(p):
-            try: return isf(p) and bool(_ess_header(p) or 1) and not (isf(cs := p.with_suffix(".skse")) and not fsz(cs))
+            try: return isf(p) and bool(_ess_header(p) or 1) and not _skse_bad(p.with_suffix(".skse"))
             except _E_OV: return False
-        cands = sorted(
-            ((k == new.name or k.endswith("-" + new.stem), _mtime(p), i, p)
-             for i, (k, v) in enumerate(idx.items()) if is_dict(v)
-             and (p := Path(vp) if is_text(vp := v.get("path")) and vp else (played / f"{k}.ess" if played and ".ess" in v else None))),
-            reverse=True,
-        )
+        cands = sorted(((k == new.name or k.endswith("-" + new.stem), _mtime(p), i, p) for i, (k, v) in enumerate(idx.items()) if is_dict(v)
+            and (p := Path(vp) if is_text(vp := v.get("path")) and vp else (played / f"{k}.ess" if played and ".ess" in v else None))), reverse=True)
         bp = next((str(p) for _, _, _, p in cands if _ok(p)), "")
-        s["advice"]["newest_save"] = _say(ctx, "bad_save", bad) + (f" ({bp})" if bp else "")
+        s["advice"]["newest_save"] = _say(ctx, "bad_save", bad) + ((' (%s)' % bp) if bp else "")
     return ""
 def _install_health(ctx, s):
     s["advice"]["install_health"] = low_disk(ctx) + ai_note(ctx)
@@ -164,59 +165,63 @@ def gate_lines(result):
             "zh")) if r["ok"] else bad + r["zh"] for r in result["checks"]]
 def due(ctx, *, count=True):
     import modops_saves as saves
-    say = lambda action, reason, *details: {"action": action, "reason": reason,
-            "zh": (ended + " " * bool(ended and not ended.endswith(" ") and words(ctx) is not TEXT)) + sub2(words(ctx), "due",
-                    reason).format(*details) + low_disk(ctx) * (reason != "DISK_SHORT")}
+    def say(action, reason, *details):
+        return {'action': action, 'reason': reason,
+                'zh': ended + ' ' * bool(ended and not ended.endswith(' ') and (words(ctx) is not TEXT)) + sub2(words(ctx), 'due',
+                reason).format(*details) + low_disk(ctx) * (reason != 'DISK_SHORT')}
     ended = ""
     if nisf(pf(ctx, "plugins.txt")): return say("WAIT", "NOT_INSTALLED")
     s = {"processes": modops_stability._toolhelp_processes(strict=True)}
     if count and not _pids(s, "skyrimse.exe") and not (isf(lock.lock_path()) and lock._dead_record(lock.lock_path()) is False): ended = saves.catch_up(ctx)
-    _c0 = s["processes"]
     done = _receipt(ctx, "modops-done.json")
     now = inputs(ctx)
     memo = _receipt(ctx, "modops-due.json")
-    result = gate(ctx, deep=False, processes=_c0)
+    result = gate(ctx, deep=False, processes=(_c0 := s["processes"]))
     def store(**new): return count and write_json(_at(ctx, "modops-due.json"), {**memo, **new})
     new, missing, growing = __import__("modops_audit").arrived(ctx, done.get("go_started") or _mtime(_at(ctx, "modops-done.json")))
     import modops_tour as tour
-    red = excl(result["blockers"], ("MO2_PROCESS", "WORLD_TOUR")) + ["TOUR_REPAIR"] * bool(tour.repairs_pending(ctx))
-    why = (["GAME_UPDATED"] * ("GAME_VERSION" in red) + ["NEW_ARCHIVE"] * bool(new) + changed(ctx, now) + red + [""])[0]
+    why = (["GAME_UPDATED"] * ("GAME_VERSION" in (red := excl(result["blockers"], ("MO2_PROCESS", "WORLD_TOUR"))
+            + ["TOUR_REPAIR"] * bool(tour.repairs_pending(ctx)))) + ["NEW_ARCHIVE"] * bool(new) + changed(ctx, now) + red + [""])[0]
     if not why and "MO2_PROCESS" in result["blockers"]: return say("WAIT", "MO2_OLD")
-    runs = [r for r in gseq(memo, "runs") if time.time() - r[0] < DAY_S]
+    runs = [r for r in gseq(memo, "runs") if (nt := time.time()) - r[0] < DAY_S]
+    nt = time.time()
+    def _hold(): return lock.hold(_c0, ctx.mo2, growing)
     if not why:  # a hold or a failed weekly look never hides READY
-        checked = memo.get("checked") or time.time()
-        weekly = time.time() - checked > WEEK_S and nv(lock.hold(_c0, ctx.mo2, growing), 0)
-        if weekly or ng(memo, "checked"): store(checked=time.time() if weekly else checked, run="WEEKLY_CHECK" if weekly else "")
+        if ((weekly := (nt - (checked := gor(memo, 'checked', nt)) > WEEK_S and nv(_hold(), 0))) or ng(memo, 'checked')):
+            store(checked=nt if weekly else checked, run="WEEKLY_CHECK" if weekly else "")
         if weekly: return say("RUN", "WEEKLY_CHECK")
-        if sum(veq(r, 1, "TOUR") and time.time() - r[0] < TRY_FOR_S for r in runs) < MAX_TRIES and nv(lock.hold(_c0, ctx.mo2, growing), 0) and tour.wanted(ctx):
-            store(checked=checked, runs=[*runs, [time.time(), "TOUR"]], run="TOUR")
+        if sum(veq(r, 1, "TOUR") and nt - r[0] < TRY_FOR_S for r in runs) < MAX_TRIES and nv(_hold(), 0) and tour.wanted(ctx):
+            store(checked=checked, runs=[*runs, [nt, "TOUR"]], run="TOUR")
             return say("TOUR", "TOUR")
         return say("WAIT", "WORLD_TOUR", _sep(ctx, True).join(tour.blockers(ctx)[:3])) if nv(result, "ready") else {**(answer := say("READY", "READY")),
             "zh": answer["zh"] + ai_note(ctx) + gpu_note(ctx) + saves.notice(ctx)}
     key = sha256_json([why, now, state_hash(ctx), new])
     verify = _receipt(ctx, "modops-verify.json")
     last = nx((r for r in reversed(runs) if vne(r, 1, "TOUR")))
-    if passing := last and bool(vgt(last, 0, _mtime(_at(ctx, "modops-verify.json"))) or PASSING.search(gs_s(verify, "error"))): last[1] = ""  # that was no try
-    back = (used := sum(veq(r, 1, key) and time.time() - r[0] < TRY_FOR_S for r in runs) >= MAX_TRIES) and nv(result, "ready") and saves.can_fall_back(ctx)
+    if passing := last and bool(vgt(last, 0, _mtime(_at(ctx, "modops-verify.json"))) or PASSING.search(gs_s(verify,
+            "error"))): last[1] = ""  # that was no try
+    back = (used := sum(veq(r, 1, key) and nt - r[0] < TRY_FOR_S for r in runs) >= MAX_TRIES) and nv(result, "ready") and saves.can_fall_back(ctx)
     if used and not back:
         error = gs_o(verify, "error")
         if missing and _rsearch(r"(?i)nexus|下載", error):
-            with _sup(Exception):
+            try:
                 if (pg := dl_p(ctx, 'modops-nexus-click.html')).is_file() and f'lang="{sub2(words(ctx), "page",
                         "html")}"' not in pg.read_text(encoding="utf-8", errors="ignore")[:256]:
                     import modops_add as ma, modops_owner_click as oc
                     oc.write_page_with_state(ctx, ma.pending_nexus_click_entries(pg))
+            except Exception: pass
             return say("WAIT", "NEXUS_DOWNLOADS", len(missing))
         has_zh = bool(_rsearch("[一-鿿]", error))
-        cause = error if (has_zh if words(ctx) is TEXT
-                else bool(error and not has_zh and "\n" not in error)) else next((r["zh"] for r in result["checks"] if nv(r, "ok")), why)
-        return say("WAIT", "TRIES_USED", cause)
+        return say("WAIT", "TRIES_USED", error if (has_zh if words(ctx) is TEXT else bool(error and not has_zh and "\n" not in error))
+                else next((r["zh"] for r in result["checks"] if nv(r, "ok")), why))
     if sum(vne(r, 1, "TOUR") for r in runs) >= DAY_RUNS: return say("WAIT", "DAY_LIMIT", DAY_RUNS)
-    if passing and time.time() - last[0] < PAUSE_S: return say("WAIT", "RETRY_LATER")
-    held, detail = lock.hold(_c0, ctx.mo2, growing)
+    if passing and nt - last[0] < PAUSE_S: return say("WAIT", "RETRY_LATER")
+    held, detail = _hold()
     if held: return say("WAIT", held, detail)
-    if back: why, key = "FALL_BACK", saves.plan_fall_back(ctx) or ""
-    store(runs=[*runs, [time.time(), key]], run=why)
+    if back:
+        why = "FALL_BACK"
+        key = saves.plan_fall_back(ctx) or ""
+    store(runs=[*runs, [nt, key]], run=why)
     return say("RUN", why)
 def run_due(make_context):
     try: answer = due(make_context())

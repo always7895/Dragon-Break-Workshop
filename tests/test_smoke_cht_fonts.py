@@ -26,8 +26,7 @@ class FreshChtFonts(FakeMO2, unittest.TestCase):
             ((owned_fonts(self.output)) and ('+' + FONT_MOD in rtxt(self.modlist)))
             and (modops.sha256(self.archive)) == (modops.load_json(self.output / RECEIPT)['source_sha256'])
         )
-        snapshots = list(self.ctx.backup.glob('snapshot-*/manifest.json'))
-        ae(1, len(snapshots))
+        ae(1, len((snapshots := list(self.ctx.backup.glob('snapshot-*/manifest.json')))))
         records = modops.load_json(snapshots[0])['records']
         at(
             (any((r['root'] == 'mods' and r['rel'] == FONT_MOD and (not r['exists']) for r in records)))
@@ -39,8 +38,7 @@ class FreshChtFonts(FakeMO2, unittest.TestCase):
             modops.write_profile(self.ctx, [])
         snap.assert_not_called()
         at((before) == ({p.name: rbytes(p) for p in self.output.rglob('*') if p.is_file()}) and ('+' + FONT_MOD) in (rtxt(self.modlist)))
-        report = modops.prune(self.ctx, [], archives=False)
-        at((FONT_MOD not in report['mods']) and (owned_fonts(self.output)))
+        at((FONT_MOD not in modops.prune(self.ctx, [], archives=False)['mods']) and (owned_fonts(self.output)))
         put(self.modlist, '-' + FONT_MOD + '\n')
         modops.localize(self.ctx, [])
         modops.write_profile(self.ctx, [])
@@ -51,16 +49,13 @@ class FreshChtFonts(FakeMO2, unittest.TestCase):
         for owner in ('owner', '(overwrite)', '(data)'):
             with self.subTest(owner=owner):
                 root = (self.game / 'Data' if owner == '(data)' else self.mo2 / 'overwrite' if owner == '(overwrite)' else self.mp(owner))
-                path = root / 'Interface/fontconfig.txt'
-                put(path, b'owner custom fonts')
+                put((path := root / 'Interface/fontconfig.txt'), b'owner custom fonts')
                 put(self.modlist, '+owner\n')
                 modops.localize(self.ctx, [])
                 at((b'owner custom fonts') == (rbytes(path)) and not (self.output.exists()))
                 path.unlink()
-        owner_dir = self.mp('owner')
-        md(owner_dir)
-        arc = owner_dir / 'owner.bsa'
-        put(arc, bsa_file({'interface/fontconfig.txt': b'custom'}))
+        md((owner_dir := self.mp('owner')))
+        put((arc := owner_dir / 'owner.bsa'), bsa_file({'interface/fontconfig.txt': b'custom'}))
         put(self.modlist, '+owner\n')
         before = rbytes(arc)
         modops.localize(self.ctx, [])
@@ -74,8 +69,7 @@ class FreshChtFonts(FakeMO2, unittest.TestCase):
         self.assertLess(rows.index('+owner'), rows.index('+' + FONT_MOD))
     def test_error_and_collision_paths(self):
         modops.localize(self.ctx, [])
-        path = self.output / 'Interface/fontconfig.txt'
-        put(path, b'owner edit')
+        put((path := self.output / 'Interface/fontconfig.txt'), b'owner edit')
         before = rbytes(self.modlist)
         for unlink in (False, True):
             if unlink:
