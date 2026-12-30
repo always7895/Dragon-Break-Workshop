@@ -8,7 +8,12 @@
     "label": "texconv",
     "version": "2025-10",
     "source": "https://github.com/microsoft/DirectXTex/releases",
-    "sha256": {},
+    "env": "MODOPS_TEXCONV_EXE",
+    "sha256": {
+      "3646dfabc00f150903a04cedbc34304c6fec9dc8c0e17bede06313e2d7e314e8": "Texconvx64.exe (DynDOLOD 3.0.0.222)",
+      "807ada209bfb035dfe8487faf62ce4b90536d986f91434027e8153bfb51f4e98": "Texconvx64.exe (xEdit 4.1.5f)",
+      "af9efbf49cdf526ccf7ecc5eb32178691134510ae6e3f49266d2b29ae04297f6": "Texconv.exe (xEdit 4.1.5f)"
+    },
     "dotnet": null
   },
   "exe_candidates": [

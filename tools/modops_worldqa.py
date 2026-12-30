@@ -804,6 +804,7 @@ def _native_poll_guard(guard):
 class NativeQAControl:
     COMMANDS = _NATIVE_COMMANDS | frozenset(('tpose_check', 'door_walk', 'check_quests'))
     TOUR = _QT66
+    IDENT = re.compile('^[A-Za-z0-9_.-]+$')
 
     def __init__(self, ctx, pid, *, clock=None, sleep=None, launched_at=None):
         _init(self, '{"started":false,"receipts":[],"latencies_s":[],"stage_timings":[],"reply_timeouts":0}',
@@ -815,7 +816,9 @@ class NativeQAControl:
         return None if self.launched_at is None or not (txt := _fresh(self.log_path, self.launched_at)) else native_session_expiry_restore(txt.splitlines())
 
     def reply_for(self, ident):
-        return sfx_p(self.reply_path, '.' + ident)
+        _must(is_text(ident) and self.IDENT.fullmatch(ident) and '..' not in ident, 'NATIVE_REPLY_ID_INVALID', NativeQAError)
+        _no_symlinks((p := sfx_p(self.reply_path, '.' + ident)))
+        return p
 
     def request(self, command, *, guard=None, timeout=NATIVE_REQUEST_TIMEOUT_S):
         start = (clk := self.clock)()
@@ -824,7 +827,7 @@ class NativeQAControl:
         tw = _w(t)
         rp = self.request_path
         try:
-            _must(command in self.COMMANDS or self.TOUR.fullmatch(command), 'NATIVE_COMMAND_REFUSED', NativeQAError)
+            _must(is_text(command) and (command in self.COMMANDS or self.TOUR.fullmatch(command)), 'NATIVE_COMMAND_REFUSED', NativeQAError)
             for path in (rp, self.reply_path):
                 _no_symlinks(path)
             _must(self.started or nany(map(exi, (rp, self.reply_path))), 'NATIVE_CHANNEL_ALREADY_EXISTS', NativeQAError)
@@ -5666,9 +5669,10 @@ def dispatch_auto_repairs(ctx, res, tour_receipt=None, apply=True, c1_apply=None
     if is_list((fl := res.get('frame_lumas'))) and fl and 'render_flicker' not in res:
         res['render_flicker'] = modops_loggates.gate_render_flicker(fl)
     il = gmap(res, 'interior_luma')
+    il_rsn = gs(il, 'reason')
     for cond, fc, tl, act, rsn in (
-        (_sp(gmap(res, 'render_flicker'), 'FAIL'), 'render_flicker', None, 'interior_lighting_lift', 'RENDER_FLICKER'),
-        (_sp(il, 'FAIL'), 'interior_luma', None, 'interior_lighting_lift', gs(il, 'reason') or 'INTERIOR_LUMA_FAIL'),
+        (_sp(gmap(res, 'render_flicker'), 'FAIL'), 'render_flicker', None, 'display_tune', 'RENDER_FLICKER'),
+        (_sp(il, 'FAIL') and ('CRUSHED' in (il_u := il_rsn.upper()) or 'DARK' in il_u), 'interior_luma', None, 'interior_lighting_lift', il_rsn),
         (gseq(gmap(res, 'facegen_parity'), 'mismatches'), 'facegen_parity', 'easynpc', 'stale_tool', 'FACEGEN_PARITY_MISMATCH'),
     ):
         if cond:
@@ -5676,12 +5680,13 @@ def dispatch_auto_repairs(ctx, res, tour_receipt=None, apply=True, c1_apply=None
     live = apply and not gaf(ctx, 'dry')
 
     def _mount_ov(mod, rel, raw):
+        if not (pdir and isf((ml := pf(ctx, 'modlist.txt')))):
+            return False
         try:
             arb_p(mp(ctx, mod, rel), raw)
-            if pdir and isf((ml := pf(ctx, 'modlist.txt'))):
-                ls = rtext_s(ml).splitlines()
-                i = next((i for i, l in enumerate(ls) if nsw(l.lstrip(), '#')), len(ls))
-                arb_p(ml, enc_u(jn([*ls[:i], '+' + mod, *[l for l in ls[i:] if scf(l.strip().lstrip('+-')) != cf(mod)]]) + '\n'))
+            ls = rtext_s(ml).splitlines()
+            i = next((i for i, l in enumerate(ls) if nsw(l.lstrip(), '#')), len(ls))
+            arb_p(ml, enc_u(jn([*ls[:i], '+' + mod, *[l for l in ls[i:] if scf(l.strip().lstrip('+-')) != cf(mod)]]) + '\n'))
             return True
         except OSError:
             return False
@@ -5690,9 +5695,9 @@ def dispatch_auto_repairs(ctx, res, tour_receipt=None, apply=True, c1_apply=None
         return modops_autodebug.quarantine(ctx, m, modops_autodebug.catalogue_for_quarantine(ctx))
     relaunch_hit = False
     for f in diag['findings']:
-        if (key := (f['failure_class'], f['tool'] or '', f['action'], f['culprit'] or '')) in seen:
+        if (akey := (f['tool'] or '', f['action'], f['culprit'] or '')) in seen:
             continue
-        seen.add(key)
+        seen.add(akey)
         row = {**f, 'executed': False, 'outcome': 'PLANNED'}
 
         def _set(ok, yes='APPLIED', dt=None, no='QUEUED'):
@@ -5701,7 +5706,7 @@ def dispatch_auto_repairs(ctx, res, tour_receipt=None, apply=True, c1_apply=None
                 row['detail'] = dt
             if ok:
                 inc(ledger['attempts'], lkey)
-        lkey = '|'.join(key)
+        lkey = '|'.join((f['failure_class'], *akey))
         if live:
             act, tool, culp = gv(f, 'action tool culprit')
             if (blk := ('BUDGET_EXHAUSTED' if g0(ledger['attempts'], lkey) >= MAX_REPAIR_RETRIES
@@ -5771,26 +5776,36 @@ class SingleLaunchSession:
         return mkd('schema state pid launch_count relaunches observed_pids fallback_used single_launch_verified stages transitions crash_events',
             'modops.single-launch.v1', st_, pid, lc, max(0, lc - 1), list(op), fb, lc == 1 and leq(op, 1), dict(stg), list(trs), list(ce))
 
+_SEV = _jl('{"PASS":0,"UNVERIFIED":1,"FAIL":2,"CRASH":3}')
+
+def _sev_up(d, s, r):
+    if _SEV.get(s, 1) > _SEV.get(d.get('status'), 0):
+        upd_k(d, 'status reason', s, r)
+
+def _apply_il(dst, il_fr, agg=None):
+    if il_fr is not None:
+        dst['interior_luma'] = (il := evaluate_interior_luma_stops(il_fr))
+        if gnin(il, 'status', _QT1):
+            _sev_up(agg or dst, gor(il, 'status', 'UNVERIFIED'), gor(il, 'reason', 'INTERIOR_LUMA_FAIL'))
+            if agg:
+                upd_k(dst, 'status reason', agg['status'], agg['reason'])
+
 def run_unified_qa_session(ctx, *, boot, world_stage=None, c1_stage=None, tour_stage=None, new_game_stage=None, return_to_menu=None, close=None,
-    diagnose=None, repair=None, order='world_first', allow_fallback_relaunch=False, clock=time.monotonic):
+    diagnose=None, repair=None, order='world_first', allow_fallback_relaunch=False, clock=time.monotonic, raise_on_pid_violation=True):
     chk(order in _QT3, 'order must be world_first or new_game_first')
     tr = (sess := SingleLaunchSession(clock=clock)).transition
     stgs = sess.stages
     raw = [('in_world', [(n, f) for n, f in (('world', world_stage), ('c1', c1_stage), ('tour', tour_stage)) if f]),
         ('new_game', [('new_game', new_game_stage)] if new_game_stage else [])]
     groups = [g for g in (raw if order == 'world_first' else reversed(raw)) if g[1]]
-    pid = None
+    pid = pid_err = None
     crashed = False
     agg = _ps('UNIFIED_QA_PASS')
-
-    def au(s, r):
-        upd_k(agg, 'status reason', s, r)
-
-    def why(d, fb='FAILED'):
-        return str(gor(d or {}, 'reason', fb))
-
-    def is_cr(r):
-        return is_dict(r) and (_sp(r, 'CRASH') or gin(r, 'reason', _QT2))
+    au = lambda s, r: _sev_up(agg, s, r)
+    why = lambda d, fb='FAILED': str(gor(d or {}, 'reason', fb))
+    is_cr = lambda r: is_dict(r) and (_sp(r, 'CRASH') or gin(r, 'reason', _QT2))
+    cr_call = lambda fn, *a: _to(Exception, lambda e: st_r('CRASH', ename(e), error=_err(e)), fn, *a)
+    cr_msg = lambda gn: ((s := str(gor((e := (sess.crash_events or [{}])[-1]), 'stage', gn))), f'{s.upper()}_{why(e.get("result"), "CRASH")}')
 
     def note_cr(stg, r):
         nonlocal crashed
@@ -5798,13 +5813,29 @@ def run_unified_qa_session(ctx, *, boot, world_stage=None, c1_stage=None, tour_s
         ap_d(sess.crash_events, 'stage result', stg, r)
         return tr('CRASHED', gs_s(r, 'reason'))
 
+    def check_pid(cand):
+        nonlocal pid_err
+        try:
+            sess.assert_same_pid(cand)
+        except RuntimeError as exc:
+            au('FAIL', 'SINGLE_PID_VIOLATION')
+            if cand is not None and cand not in sess.observed_pids:
+                sess.observed_pids.append(cand)
+            if cand and cand != pid and close:
+                _tc(close, cand)
+            pid_err = exc
+        return pid_err is None
+
     def do_boot(tag='initial'):
         nonlocal pid
         tr('BOOTING', tag)
-        c0 = is_dict((b := boot()))
-        ok = bool((p := b.get('pid') if c0 else b)) and (not c0 or gin(b, 'status', _QT157))
-        stgs['boot'] = b if c0 else ({'status': 'PASS', 'pid': p} if ok else _fl('BOOT_FAILED'))
+        c0 = is_dict((b := cr_call(boot)))
+        p = None if is_bool((p_ := b.get('pid') if c0 else b)) else p_
+        ok = bool(p) and (not c0 or gin(b, 'status', _QT157))
+        stgs['boot' if tag == 'initial' else 'boot_fallback'] = b if c0 else ({'status': 'PASS', 'pid': p} if ok else _fl('BOOT_FAILED'))
         if not ok:
+            if p and close:
+                _tc(close, p)
             return tr('FAILED', 'boot_failed')
         sess.record_launch(p)
         pid = p
@@ -5820,43 +5851,42 @@ def run_unified_qa_session(ctx, *, boot, world_stage=None, c1_stage=None, tour_s
                 ok_g = True
                 if idx and sess.state != 'MAIN_MENU':
                     tr('RETURNING_TO_MENU', gn)
-                    stgs[(mk_ := 'menu_return_' + gn)] = mm = return_to_menu(pid) if return_to_menu else _fl('NO_MENU_RETURN_HANDLER')
+                    mm = cr_call(return_to_menu, pid) if return_to_menu else _fl('NO_MENU_RETURN_HANDLER')
+                    stgs[(mk_ := 'menu_return_' + gn)] = mm = mm if is_dict(mm) else st_r('UNVERIFIED', 'NON_DICT_RESULT')
                     if _ns(mm):
-                        if is_cr(mm):
-                            note_cr(mk_, mm)
-                        else:
-                            au('UNVERIFIED', 'MENU_RETURN_' + why(mm))
-                            tr('FAILED', gs_s(mm, 'reason'))
+                        note_cr(mk_, mm) if is_cr(mm) else (au('UNVERIFIED', 'MENU_RETURN_' + why(mm)), tr('FAILED', gs_s(mm, 'reason')))
+                        ok_g = False
+                    elif not check_pid(mm.get('pid', pid)):
                         ok_g = False
                     else:
-                        sess.assert_same_pid(mm.get('pid', pid))
                         tr('MAIN_MENU', 'in_process_return')
                 if ok_g:
                     tr('IN_WORLD' if gn == 'in_world' else 'NEW_GAME', gn)
                     for nm, fn in items:
-                        stgs[nm] = row = _to(Exception, lambda e: st_r('CRASH', ename(e), error=_err(e)), fn, pid)
-                        if is_dict(row):
-                            if gok(row, 'pid'):
-                                sess.assert_same_pid(row['pid'])
-                            if is_cr(row):
-                                note_cr(nm, row)
-                                ok_g = False
-                                break
-                            if gnin(row, 'status', _QT1) and _sp(agg):
-                                au(gor(row, 'status', 'UNVERIFIED'), f'{nm.upper()}_{why(row)}')
+                        stgs[nm] = row = cr_call(fn, pid)
+                        if not is_dict(row):
+                            au('UNVERIFIED', f'{nm.upper()}_NON_DICT_RESULT')
+                        elif gok(row, 'pid') and not check_pid(row['pid']):
+                            ok_g = False
+                            break
+                        elif is_cr(row):
+                            note_cr(nm, row)
+                            ok_g = False
+                            break
+                        elif gnin(row, 'status', _QT1):
+                            au(gor(row, 'status', 'UNVERIFIED'), f'{nm.upper()}_{why(row)}')
                 if ok_g:
                     idx += 1
                     continue
+                if pid_err is not None:
+                    break
                 if crashed and allow_fallback_relaunch and sess.launch_count < 2:
-                    ev = sess.crash_events[-1] if sess.crash_events else {}
-                    stg = str(gor(ev, 'stage', gn))
-                    if not (mc := stg.startswith('menu_return_')):
-                        au('CRASH', f'{stg.upper()}_{why(ev.get("result"), "CRASH")}')
-                    elif _sp(agg):
-                        au('UNVERIFIED', 'FALLBACK_RECOVERED')
+                    stg, msg = cr_msg(gn)
+                    au('UNVERIFIED', 'FALLBACK_RECOVERED') if (mc := stg.startswith('menu_return_')) else au('CRASH', msg)
                     if lgt(groups, (nxt := idx if mc else idx + 1)):
-                        if close:
+                        if close and pid:
                             _tc(close, pid)
+                        pid = None
                         sess.fallback_used, crashed = _QT127
                         tr('RECOVERED', 'fallback_after_' + gn)
                         if not do_boot('crash_fallback'):
@@ -5865,19 +5895,25 @@ def run_unified_qa_session(ctx, *, boot, world_stage=None, c1_stage=None, tour_s
                         idx = nxt
                         continue
                 if crashed:
-                    au('CRASH', why(sub2(sess.crash_events, -1, 'result'), 'CRASH'))
+                    au('CRASH', cr_msg(gn)[1])
                 break
     finally:
         if pid and close:
             tr('CLOSING', f'pid={pid}')
             stgs['close'] = _to(Exception, lambda e: {'status': 'ERROR', 'error': _err(e)}, close, pid)
         tr('DIAGNOSING', 'post_session')
-        merged = {**agg, 'stages': stgs, 'single_launch': sess.summary()}
+        merged = {**agg, 'stages': stgs, 'single_launch': sess.summary(), 'interior_luma_stops': list(INTERIOR_LUMA_STOPS)}
         for r in stgs.values():
-            if is_dict(r):
-                for k in _QT0:
-                    if k in r:
-                        merged.setdefault(k, r[k])
+            for k in (_QT0 if is_dict(r) else ()):
+                if k in r:
+                    v, cur = r[k], merged.get(k)
+                    if is_list(cur) and is_list(v):
+                        merged[k] = [*cur, *v]
+                    elif k not in merged or (not cur and v) or (is_dict(cur) and is_dict(v) and (
+                        _SEV.get(v.get('status'), 0) > _SEV.get(cur.get('status'), 0) or (not any(cur.values()) and any(v.values())))):
+                        merged[k] = v
+        _apply_il(merged, next((r['interior_frames'] for r in (gmap(stgs, 'world'), *stgs.values())
+            if is_dict(r) and 'interior_frames' in r), None), agg)
         trec = _tour_receipt_for_diag(ctx, stgs.get('tour'))
         if diagnose:
             merged['diagnosis'] = diagnose(merged)
@@ -5885,6 +5921,8 @@ def run_unified_qa_session(ctx, *, boot, world_stage=None, c1_stage=None, tour_s
         merged.setdefault('diagnosis', sub2(merged, 'auto_repair', 'diagnosis'))
         tr('CRASHED' if crashed or _sp(agg, 'CRASH') else 'FAILED' if _sp(agg, 'FAIL') else 'DONE', agg['reason'])
         merged['single_launch'] = sess.summary()
+    if pid_err is not None and raise_on_pid_violation:
+        raise pid_err
     return merged
 
 INTERIOR_LUMA_STOPS = ('RiverwoodSleepingGiantInn', 'BleakFallsBarrow01')
@@ -5892,29 +5930,40 @@ INTERIOR_LUMA_STOPS = ('RiverwoodSleepingGiantInn', 'BleakFallsBarrow01')
 def evaluate_interior_luma_stops(frames_by_cell):
     import modops_combat_qa as cqa
     rows = {c: cqa.evaluate_interior_luma(fr) for c, fr in sitems(as_dict(frames_by_cell))}
-    blks = [f'{c}:{r["reason"]}' for c, r in rows.items() if _ns(r)]
-    return mk('status reason stops blockers', 'FAIL' if blks else 'PASS', blks[0].split(':', 1)[1] if blks else 'INTERIOR_LUMA_OK', rows, blks)
+    blks = [(is_dict(r) and _sp(r, 'FAIL'), f'{c}:{gor(as_dict(r), "reason", "INTERIOR_LUMA_FAIL")}')
+        for c, r in rows.items() if not is_dict(r) or _ns(r)]
+    miss = [c for c in INTERIOR_LUMA_STOPS if c not in rows]
+    fl, top = any(f for f, _ in blks), next((b for f, b in blks if f), blks[0][1] if blks else '')
+    st, rsn = (('UNVERIFIED', 'NO_INTERIOR_FRAMES') if not rows else ('FAIL' if fl else 'UNVERIFIED', top.split(':', 1)[1])
+        if top else ('UNVERIFIED', 'MISSING_INTERIOR_STOPS') if miss else ('PASS', 'INTERIOR_LUMA_OK'))
+    return mk('status reason stops blockers missing_stops', st, rsn, rows, [b for _, b in blks], miss)
 
 def check_facegen_parity(model):
     import modops_faceforward as ff
     bad = ff.facegen_parity(model)
     return mk('status count mismatches', 'FAIL' if bad else 'PASS', len(bad), bad[:50])
 
-def run_go_game_unified(ctx, args, entries, *, callbacks=None, tour=None, allow_fallback_relaunch=False, order='world_first', clock=time.monotonic):
+def run_go_game_unified(ctx, args=None, entries=None, *, callbacks=None, boot=None, world=None, c1=None, tour=None, new_game=None,
+    return_to_menu=None, close=None, allow_fallback_relaunch=False, order='world_first', **kw):
     g = (cb := as_dict(callbacks)).get
-    chk(callable((boot := g('boot'))), 'UNIFIED_QA_BOOT_CALLBACK_REQUIRED')
-    res = run_unified_qa_session(ctx, boot=boot,
-        **{k: g(k) or g(a) for k, a in _jl('{"world_stage":"world","c1_stage":"c1","new_game_stage":"new_game"}').items()},
-        tour_stage=tour if callable(tour) else g('tour_stage') or g('tour'),
-        **_pg(cb, 'return_to_menu close diagnose repair'),
-        order=order, allow_fallback_relaunch=bool(allow_fallback_relaunch), clock=clock)
-    if gt_d((w_stg := gmap(gmap(res, 'stages'), 'world')), 'interior_frames'):
-        res['interior_luma'] = (il := evaluate_interior_luma_stops(w_stg['interior_frames']))
-        if _sp(il, 'FAIL') and _sp(res):
-            upd_k(res, 'status reason', 'FAIL', il['reason'])
-    sl_info = gmap(res, 'single_launch')
-    if not allow_fallback_relaunch and (g0(sl_info, 'launch_count') != 1 or lne(gseq(sl_info, 'observed_pids'), 1)) and _sp(res):
-        upd_k(res, 'status reason', 'FAIL', 'SINGLE_PID_VIOLATION')
+    opt = mk('boot world c1 tour new_game return_to_menu close', boot, world, c1, tour, new_game, return_to_menu, close)
+    if any(map(callable, (*opt.values(), *cb.values()))) or (args is None and callbacks is None):
+        fn = lambda k: next((x for x in (opt[k], g(k + '_stage'), g(k)) if callable(x)), None)
+        chk(callable((b_fn := fn('boot'))), 'UNIFIED_QA_BOOT_CALLBACK_REQUIRED')
+        res = run_unified_qa_session(ctx, boot=b_fn, **{k + '_stage': fn(k) for k in 'world c1 tour new_game'.split()},
+            **{k: opt.get(k) or kw.get(k) or g(k) for k in 'return_to_menu close diagnose repair'.split()},
+            order=order, allow_fallback_relaunch=bool(allow_fallback_relaunch), clock=kw.get('clock', time.monotonic), raise_on_pid_violation=False)
+        sl = gmap(res, 'single_launch')
+        if not allow_fallback_relaunch and (g0(sl, 'launch_count') != 1 or lne(gseq(sl, 'observed_pids'), 1)):
+            _sev_up(res, 'FAIL', 'SINGLE_PID_VIOLATION')
+    else:
+        raw = world_qa(ctx, review=bool(g('world')), save_check=bool(gaf(args, 'save_check') or gaf(args, '_smoke')), visual_checks=True,
+            unified=True, tour=bool(g('tour', True)), auto_repair=True, new_game=g('new_game'), **({'c1': True} if g('c1') else {}))
+        res = dict(raw) if is_dict(raw) else st_r('UNVERIFIED', 'WORLD_QA_NON_DICT_RESULT')
+        _apply_il(res, res.get('interior_frames'))
+        bgt = ga(ctx, '_go_launch_budget')
+        slv = (ga(bgt, 'launch_attempts', 1) == 1 and leq(ga(bgt, 'game_pids', ()), 1)) if bgt else not res.get('retried')
+        upd_k(res, 'single_launch_verified unified_session_done', res.get('single_launch_verified', slv), True)
     res['interior_luma_stops'] = list(INTERIOR_LUMA_STOPS)
     if is_dict(ga(ctx, '_go_report')):
         ctx._go_report['unified_session_done'] = True

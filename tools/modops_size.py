@@ -772,15 +772,16 @@ def scale_ceiling_report(ctx, catalogue=None, *, policy_path=None, compact_audit
     full = live('full', b['full'])
     light = live('light', b['light'])
     freed = pos(og(compact_audit, 'potential_slots_freed')) or 0
-    l1 = pos(og(compact_audit, 'layer1_slots_freed'))
-    if l1 is None and ga(ctx, 'mo2') and prof and isf(Path(prof, 'plugins.txt')) and isf(Path(prof, 'modlist.txt')):
+    l1 = v if is_int((v := og(compact_audit, 'layer1_slots_freed'))) and v >= 0 else None
+    comp = og(compact_audit, 'compactable')
+    if l1 is None and (freed == 0 or is_list(comp)) and ga(ctx, 'mo2') and prof and isf(Path(prof, 'plugins.txt')) and isf(Path(prof, 'modlist.txt')):
         try:
             import modops_relief as rel
-            seen = cfs(plki(gseq(compact_audit, 'compactable'), 'plugin') if is_dict(compact_audit) else ())
+            seen = cfs(plki(comp, 'plugin')) if is_list(comp) else frozenset()
             cands = [c for c in rel._esp_cands(*rel._active_vis(ctx)[:2]) if cfnin(c['plugin'], seen)]
             l1 = len(rel.apply_layer1(ctx, cands, dry_run=True)[0]) if cands else 0
-        except Exception: l1 = 0
-    freed += l1 or 0
+        except (OSError, ValueError): l1 = 0
+    freed = min(full, max(0, light_cap - light), freed + (l1 or 0))
     rpm = refs / mods if (refs := live('ref_handles', pos(rd('modops-refcount.json').get('spec_count')))) else None
     ref_max = int((ref_cap - 1) / rpm) if rpm else None
     hrep = rd('modops-hardware-report.json')
@@ -788,8 +789,11 @@ def scale_ceiling_report(ctx, catalogue=None, *, policy_path=None, compact_audit
     full_step = min((hist := _ceil(unit * full / mods)), (cap_step := _ceil(unit * max(0.0, 100.0 - esl) / 100.0))) or (max(1,
             round(unit * (1.0 - esl / 100.0))) if esl < 100.0 else 0)
     def per(free, step): return -1 if free < 0 else free // step if step else None
+    l_step = _ceil(unit * light / mods) + max(0, hist - cap_step)
+    _, f_steps, l_steps = max(((min((v for v in (fs, ls) if v is not None), default=top), fs, ls)
+            for x in range(freed + 1) for fs, ls in ((per(full_cap - full + x, full_step), per(light_cap - light - x, l_step)),)), key=lambda t: t[0])
     safe = min(top, max(base, cur + unit * (steps := mk('size_max full_plugins light_plugins ref_handles hardware', (top - cur) // unit,
-            per(full_cap - full + freed, full_step), per(light_cap - light - freed, _ceil(unit * light / mods) + max(0, hist - cap_step)),
+            f_steps, l_steps,
             (ref_max - max(cur, mods)) // unit if ref_max is not None else None, (hcap - cur) // unit if hcap is not None else None))[
             (binding := min((k for k, v in steps.items() if v is not None), key=steps.get))]))
     return mk('schema current_tier effective_verified_max next_tier size_max entries full full_cap full_headroom light light_cap light_headroom compactable_full_slots_freed ref_handles ref_handles_cap ref_handles_headroom refs_per_mod ref_handle_max_mods hardware_recommended_max_tier hardware_ceiling steps_left binding_limit safe_auto_max_tier',
@@ -1364,13 +1368,48 @@ def resolve_vfs_loose_texture_winners(mods_dir, active_mods_low_to_high):
                 winners[cf(rel)] = mk('relpath winner_mod src_path mtime_ns size', (rel := relp(p, mod_root)), mod, str(p), st.st_mtime_ns, st.st_size)
     return winners
 
+def _norm_sha64(v):
+    if not is_text(v): return None
+    s = v.strip().lower().removeprefix('sha256:').strip()
+    return s if len(s) == 64 and all(c in '0123456789abcdef' for c in s) else None
+
+def _texconv_pins(ctx):
+    root = Path(ga(ctx, 'repo_root') or REPO_ROOT)
+    td = read_json_or(root / 'config/tools/texconv.json', {})
+    raw = []
+    for box in (td, gmap(td, 'pin')):
+        sv = box.get('sha256') if is_dict(box) else None
+        if is_dict(sv): raw.extend((*sv.keys(), *sv.values()))
+        elif is_text(sv): raw.append(sv)
+    raw.append(gs_o(g2(read_json_or(root / 'config/bootstrap-lock.json', {}), 'artifacts', 'texconv') or {}, 'sha256'))
+    return frozenset(h for v in raw if (h := _norm_sha64(v)))
+
+def _sync_vram_modlist(ctx, active_mod):
+    if not (ga(ctx, 'profile_dir') and isf((ml := pf(ctx, 'modlist.txt')))): return
+    mdir = _ap(m2(ctx, 'mods'))
+    ak = cf(active_mod) if active_mod else ''
+    orig = rtext_s(ml).splitlines()
+    out = []
+    for ln in orig:
+        if ln[:1] in '+-' and (nm := ln[1:].strip()).casefold().startswith('dbw_vram_optimized_'):
+            if ak and cf(nm) == ak: out.append('+' + ln[1:])
+            elif isd(mdir / nm): out.append('-' + ln[1:])
+        else: out.append(ln)
+    if active_mod and nany((l[:1] == '+' and scf(l[1:]) == ak for l in out)):
+        out.insert(next((i for i, l in enumerate(out) if nsw(l.lstrip(), '#')), len(out)), '+' + active_mod)
+    if out != orig: arb_p(ml, enc_u(jn(out) + '\n'))
+
 def build_vram_texture_overlay(ctx, *, tier, texconv_exe=None, run=None, active_mods_low_to_high=None, pinned_sha256=None):
     from modops_shared import run_hidden, wtext
     ban((tier_u := str(tier).upper()) not in _VRAM_TIER_CAPS, f'INVALID_VRAM_TIER: {tier}')
     out_root = (mdir := _ap(m2(ctx, 'mods'))) / (overlay_mod := f'DBW_VRAM_Optimized_{tier_u}')
+    out_abs = _ap(out_root)
     old_entries = gmap(read_json_dict((man_path := pf(ctx, 'modops-vram-overlay-%s.json' % tier_u.lower()))), 'entries')
     winners = resolve_vfs_loose_texture_winners(mdir, list(active_mods_low_to_high) if active_mods_low_to_high is not None else ordered_mods(ctx.profile_dir))
-    ban(pinned_sha256 and texconv_exe and (hash_file(Path(texconv_exe)) != pinned_sha256.lower()), 'TEXCONV_PIN_MISMATCH')
+    pins = (frozenset(h for v in ([pinned_sha256] if is_text(pinned_sha256) else pinned_sha256) if (h := _norm_sha64(v)))
+            if pinned_sha256 else frozenset())
+    ban(pinned_sha256 and not pins, 'TEXCONV_PIN_MISMATCH')
+    checked_exe = False
     run_fn = run or run_hidden
     new_entries = {}
     live_entries = dict(old_entries)
@@ -1379,6 +1418,10 @@ def build_vram_texture_overlay(ctx, *, tier, texconv_exe=None, run=None, active_
     reused = []
     skipped = []
     pruned = []
+
+    def safe_unlink_rel(rp):
+        if is_text(rp) and rp and (p := _ap(out_root / rp)).is_relative_to(out_abs) and p != out_abs and isf(p):
+            unlink_ok(p)
 
     def skip_add(r, why, dst=None, k=None):
         if dst is not None and isf(dst):
@@ -1409,9 +1452,12 @@ def build_vram_texture_overlay(ctx, *, tier, texconv_exe=None, run=None, active_
                     255) or (root_len + 13 > 247) or (root_len + 14 + len(dst.name) > 255):
                 skip_add(rel, 'MAX_PATH_EXCEEDED')
                 continue
-            chk(texconv_exe, 'TEXCONV_MISSING')
-            if prev.get('relpath') and vne(prev, 'relpath', rel) and isf((old_f := (out_root / prev['relpath']))):
-                unlink_ok(old_f)
+            if not checked_exe:
+                chk(texconv_exe and isf((ep := Path(texconv_exe))), 'TEXCONV_MISSING')
+                ban(pins and hash_file(ep) not in pins, 'TEXCONV_PIN_MISMATCH')
+                checked_exe = True
+            if prev.get('relpath') and vne(prev, 'relpath', rel):
+                safe_unlink_rel(prev['relpath'])
                 live_entries.pop(k, None)
             mkdirp(dst)
             with tempfile.TemporaryDirectory(prefix='.tc-', dir=out_root, ignore_cleanup_errors=True) as tdir:
@@ -1436,7 +1482,8 @@ def build_vram_texture_overlay(ctx, *, tier, texconv_exe=None, run=None, active_
         if completed:
             for k, prev in sitems(old_entries):
                 if k not in new_entries:
-                    unlink_ok(out_root / (rp := prev.get('relpath', k)))
+                    rp = as_dict(prev).get('relpath') or k
+                    safe_unlink_rel(rp)
                     pruned.append(rp)
             if isd(out_root):
                 for dp, dns, fns in os.walk(out_root, topdown=False):
@@ -1457,24 +1504,22 @@ def build_vram_texture_overlay(ctx, *, tier, texconv_exe=None, run=None, active_
     return mk('schema tier overlay_mod converted reused pruned skipped manifest_path', 'modops.vram-overlay-result.v1', tier_u, overlay_mod, converted,
             reused, pruned, skipped, str(man_path))
 
-def maybe_build_vram_overlay(ctx, policy, *, run=None, texconv_exe=None):
+def maybe_build_vram_overlay(ctx, policy, *, run=None, texconv_exe=None, pinned_sha256=None):
     tier = gs(policy, 'texture_tier') or '4K'
     if (gnum(policy, 'vram_gb') or 16) > 12 and not gb(policy, 'cap_8k'):
+        _sync_vram_modlist(ctx, None)
         return mk('status reason tier overlay_mod', 'SKIPPED', 'VRAM_SUFFICIENT', tier, None)
+    auto = not texconv_exe
     exe = (_ap(texconv_exe) if isf(texconv_exe) else None) if texconv_exe else None
-    if not texconv_exe and (tools := ga(ctx, 'tools')):
+    if auto and (tools := ga(ctx, 'tools')):
         tr = _ap(tools)
         exe = nx(p for p in (tr / 'texconv/texconv.exe', tr / 'DirectXTex/texconv.exe',
             tr / 'dyndolod/Edit Scripts/Texconvx64.exe', *(sorted(tr.glob('*/Edit Scripts/Texconvx64.exe')) if isd(tr) else ())) if isf(p))
     if exe is None:
         return mk('status reason tier overlay_mod', 'SKIPPED', 'TEXCONV_NOT_INSTALLED', tier, None)
-    pin = nx(v.lower() for v in (*gmap(read_json_or(REPO_ROOT / 'config/tools/texconv.json', {}), 'sha256').values(),
-        gs_o(g2(read_json_or(REPO_ROOT / 'config/bootstrap-lock.json', {}), 'artifacts', 'texconv') or {}, 'sha256')) if is_text(v) and lge(v, 64))
-    if (built := bool((res := build_vram_texture_overlay(ctx, tier=tier, texconv_exe=exe, run=run, pinned_sha256=pin))['converted']
-            or res['reused'])) and ga(ctx, 'profile_dir') and isf((ml := pf(ctx, 'modlist.txt'))):
-        k = cf((ov := res['overlay_mod']))
-        out = ['+' + l[1:] if l[:1] in '+-' and scf(l[1:]) == k else l for l in rtext_s(ml).splitlines()]
-        if nany((l[:1] == '+' and scf(l[1:]) == k for l in out)):
-            out.insert(next((i for i, l in enumerate(out) if nsw(l.lstrip(), '#')), len(out)), '+' + ov)
-        arb_p(ml, enc_u(jn(out) + '\n'))
+    pins = pinned_sha256 if pinned_sha256 is not None else (_texconv_pins(ctx) if auto else None)
+    ban(auto and not pins, 'TEXCONV_PIN_MISSING')
+    res = build_vram_texture_overlay(ctx, tier=tier, texconv_exe=exe, run=run, pinned_sha256=pins)
+    built = bool(res['converted'] or res['reused'])
+    _sync_vram_modlist(ctx, res['overlay_mod'] if built else None)
     return mku(res, 'status texconv_exe', 'BUILT' if built else 'NO_CONVERSIONS', str(exe))

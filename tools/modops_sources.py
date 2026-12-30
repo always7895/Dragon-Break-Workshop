@@ -343,12 +343,14 @@ _SCR_DATA = _jl(
     '"nr":[["GRASS_BREAKER","\\\\b(?:remove\\\\s+grass|blank\\\\s+grass)\\\\b"],["STACK_BREAKER","\\\\bworld\\\\s+randomizer\\\\b"],'
     '["UI_CONFLICT","\\\\bmenumaid\\\\b"],["CONTROLMAP_CONFLICT","\\\\bquick\\\\s*save\\\\s+and\\\\s+load\\\\s+disabler\\\\b"],'
     '["MAIN_MENU_CONFLICT","\\\\bmain\\\\s*menus?\\\\b.*\\\\b(?:replacer|theme|fantasy|nordic|vintage)\\\\b"]],'
-    '"rx":["\\\\b(?:not|no|never|cannot|can\x27t|non[- ]?)\\\\s+(?:be\\\\s+)?(?:flagged\\\\s+(?:as\\\\s+)?)?(?:an?\\\\s+)?(?:esl|esp[- ]?fe|light\\\\s+plugin)\\\\b",'
+    '"rx":["\\\\b(?:not|no|never|cannot|can\x27t|non[- ]?)\\\\s+(?:(?:be|compact|convert|flag|flagged|mark|marked|as|or|an?)\\\\s+){0,4}(?:esl|esp[- ]?fe|light\\\\s+plugin)\\\\b",'
     '"\\\\b(?:esp[- ]?fe|esl[- ]?(?:flagged|i?fied)|(?:flagged|marked)\\\\s+(?:as\\\\s+)?(?:an?\\\\s+)?esl|light\\\\s+plugin)\\\\b(?!\\\\s+(?:version|option|patch))",'
     '"(?:^|/)strings/(?:skyrim|update|dawnguard|hearthfires|dragonborn)_english\\\\.(?:dl|il)?strings$|(?:^|/)strings/[^/]+_(?:german|french|spanish|italian|russian|polish|japanese|korean|czech|portuguese|deutsch)\\\\.(?:dl|il)?strings$|(?:^|/)interface/translate_english\\\\.txt$",'
     '"(?:^|/)shaders/terrainblending/|(?:^|/)particlelights/[^/]+\\\\.ini$",'
     '"\\\\b(?:vanilla\\\\s+grass|grass\\\\s+precache)\\\\b",'
-    '"\\\\b(?:batch\\\\s+files?|godly\\\\s+stats|complete\\\\s+.+\\\\s+instantly|without\\\\s+tedious|console\\\\s+command)\\\\b"]}'
+    '"\\\\b(?:batch\\\\s+files?|godly\\\\s+stats|complete\\\\s+.+\\\\s+instantly|without\\\\s+tedious|console\\\\s+command)\\\\b",'
+    '"(?:^|/)meshes/actors/character/character assets(?: female)?/skeleton[^/]*\\\\.nif$",'
+    '"(?:\\\\bxp(?:msse|32)\\\\b.*\\\\bpatch(?:es)?\\\\b|\\\\bpatch(?:es)?\\\\b.*\\\\bxp(?:msse|32)\\\\b)"]}'
 )
 _HARD_NON_MOD_EXT = tuple(_SCR_DATA['hard'])
 _SRC_TOOL_EXT = tuple(_SCR_DATA['src'])
@@ -398,11 +400,15 @@ def _patch_base_info(en):
         head = ''
     return (cf(base) if lge(base, 5) else '', cf(head), sb if lge((sb := size.subject(base)), 2) else None)
 
+def _rn(e):
+    return e if isinstance(e, str) else text_of(og(e, 'name') or ga(e, 'name'))
+
 def _on_rows(existing):
-    return [e for e in existing if is_dict(e) and gt1(e, 'enabled') and ng(e, 'profile_disabled')]
+    return [e for e in existing if (is_dict(e) or (e if isinstance(e, str) else ga(e, 'name')))
+            and og(e, 'enabled', True) and ga(e, 'enabled') is not False and not (og(e, 'profile_disabled') or ga(e, 'profile_disabled'))]
 
 def _active_tuple(existing):
-    return tuple((gs_o(e, 'name') for e in _on_rows(existing)))
+    return tuple(map(_rn, _on_rows(existing)))
 
 @lru_cache(maxsize=32)
 def _patch_base_rows(names):
@@ -456,7 +462,7 @@ def _cc_orphan(cand, nm, fn, file_paths, have_cc):
 def quest_overhaul_conflicts(cand, active, *, paths=(), cfg=None):
     if not (nm := gs_o(cand, 'name')) or _PATCH_TITLE.search(nm) or _add_ADDON.search(nm) or _add_CHINESE.search(nm):
         return []
-    mid = gmid(cand)
+    mid = int(mv) if is_text((mv := cand.get('modid'))) and mv.isdigit() else gmid(cand)
     plugs = smap(cf, gseq(cand, 'plugins'))
     ws = {cf(w) for p in paths or () for m in [_WS_PATH.search(sl(str(p)))] if m for w in [cf(m[1] or m[2] or '')] if w and w not in _VANILLA_WS}
     hits = []
@@ -496,23 +502,26 @@ def screen_candidate_quality(cand, existing, *, texture_tier=None, has_pbr_stack
             else 'NON_MOD' if _NON_MOD.search(f'{nm}\n{fn}' if fn and fn != nm else nm)
             else 'FILLER_NOISE' if _FILLER_RX.search(nm) else None)):
         return early
-    file_paths = [sl(str(og(p, 'filePath', p))) for p in gseq(cand, 'file_paths')]
-    dll_paths = uniq([*map(str, gseq(cand, 'dll_paths')), *(p for p in file_paths if _SKSE_DLL.search(p) or cf_end(p, '.dll'))])
-    mid = gmid(cand)
+    np_ = lambda p: sl(str(og(p, 'filePath', p)))
+    file_paths = lmap(np_, gseq(cand, 'file_paths'))
+    dll_paths = uniq([*map(np_, (*gseq(cand, 'dll_paths'), *(d if is_seq((d := cand.get('dlls'))) else ()))),
+            *(p for p in file_paths if _SKSE_DLL.search(p) or cf_end(p, '.dll'))])
+    mid = int(mv) if is_text((mv := cand.get('modid'))) and mv.isdigit() else gmid(cand)
     if gb(cand, 'dll') or gb(cand, 'dlls') or any((_SKSE_DLL.search(p) or cf_end(p, '.dll') for p in dll_paths)):
         txt = f"{nfs} {g('file_description')} {j1(dll_paths)}"
         if _hard_bad_dll(mid, dll_paths, (tfv := f"{txt} {g('file_version')}")) or _bad_rt(tfv, fn) or (fn and _VR_TOK.search(fn)
-                and nrx(_SE_AE_TOK, fn)) or (_PRE17_DLL.search(txt) and not _has_ok17_dll(txt)):
+                and nrx(_SE_AE_TOK, fn)) or (_PRE17_DLL.search(tfv) and not _has_ok17_dll(tfv)):
             return 'INCOMPATIBLE_DLL_RUNTIME'
     if _is_vr_only(nm, fn, summ, nxcat, gseq(cand, 'tags')): return 'VR_ONLY'
     low_paths = lmap(cf, file_paths)
     has_game = any((p.endswith(_GAME_EXTS) for p in low_paths))
-    no_zh = nrx(_add_CHINESE, nfs)
+    no_zh = nrx(_add_CHINESE, body_txt)
     a_summ = str(g('summary') or g('description') or g('why'))
     a_paths = (*file_paths, *dll_paths)
     act_t = _active_tuple(existing)
-    if (rej := ('ENGINE_FIXES_TOML_OVERRIDE' if mid in _EF_BLOCK_IDS or (mid != 17230 and any((p.endswith('skse/plugins/enginefixes.toml') for p in low_paths)))
+    if (rej := ('ENGINE_FIXES_TOML_OVERRIDE' if mid in _EF_BLOCK_IDS or (mid != 17230 and any((f'/{p}'.endswith('/enginefixes.toml') for p in low_paths)))
             else 'CS_1X_SUBSUMED' if mid in _CS_SUBSUMED_IDS or (mid != 86492 and amap(_SRC_RX[3].search, low_paths))
+            else 'SKELETON_OVERWRITE' if mid != 1988 and amap(_SRC_RX[6].search, low_paths) and nrx(_SRC_RX[7], body_txt)
             else 'FOREIGN_TRANSLATION' if _add_foreign_page(cand) or (no_zh and nrx(add._EN_TR, nfs) and (_FOREIGN_STRONG_RX.search(body_txt)
                 or ((_add_foreign(nm) or _add_foreign(fn)) and (_FOREIGN_TRANS_KW.search(nfs) or _FOREIGN_TAG_RX.search(body_txt)))
                 or (file_paths and ng(cand, 'file_paths_truncated') and (tr := [p for p in low_paths if '/interface/translations/' in f'/{p}' and p.endswith('.txt')])
@@ -528,7 +537,7 @@ def screen_candidate_quality(cand, existing, *, texture_tier=None, has_pbr_stack
                     for p in low_paths))))
             else 'CHEAT_BAT_FILE' if low_paths and not has_game and any((p.endswith('.txt') for p in low_paths)) and _SRC_RX[5].search(nfs)
             else 'CHT_OVERWRITE' if no_zh and amap(_SRC_RX[2].search, low_paths)
-            else 'GRASS_BREAKER' if any((p.endswith('.cgid') for p in low_paths)) and _SRC_RX[4].search(body_txt)
+            else 'GRASS_BREAKER' if any((p.endswith('.cgid') for p in low_paths)) or _SRC_RX[4].search(body_txt)
             else nx((k for k, rx in _SCR_PATH_RX if (k != 'UI_CONFLICT' or mid != 12604) and amap(rx.search, low_paths)))
             or nx((k for k, rx in _SCR_NAME_RX if (k != 'UI_CONFLICT' or mid != 12604) and rx.search(body_txt)))
             or ('BLOCKED_MOD' if _BASE_BLOCKED(cand)
@@ -550,24 +559,26 @@ def screen_candidate_quality(cand, existing, *, texture_tier=None, has_pbr_stack
             hits = [(mrx, ok) for mrx, ok in hits if ok or mrx.search(fn)]
         if any((not ok for _, ok in hits)): return 'ORPHAN_PATCH'
     on = _on_rows(existing)
-    pbr = has_pbr_stack if has_pbr_stack is not None else any((_PBR_RX.search(_ef_lbl(e)) for e in on))
+    pbr = has_pbr_stack if has_pbr_stack is not None else (amap(_PBR_RX.search, act_t) or any((_PBR_RX.search(_ef_lbl(e)) for e in on)))
     if (mid_rej := ('ORPHAN_PATCH' if _PATCH_TITLE.search(nm) and ng(cand, 'patch_for')
             and not ((reqs := [cf(r) for r in gseq(cand, 'requires') if strip_s(r)]) and all_in(reqs, cfs(act_t)))
             and not _match_patch_bases(nm, existing, first_only=True)
             else 'VISUAL_DOWNGRADE' if _VIS_DOWN_ANY and _VIS_DOWN_ANY.search(body_txt) and nrx(_VIS_UPGRADE_CTX, nm) and (texture_tier == '4K' or pbr)
-            else 'UI_CONFLICT' if (not (cat.startswith('10 ') or nxcat == 'Audio' or nrx(_UI_CONFLICT_RX, nm) or _NORDIC_UI_RX.search(body_txt)) and _has_nordic_ui(act_t)) or (
-                (amap(_SKYHUD_PATH_RX.search, file_paths) or _SKYHUD_NM_RX.search(nm)) and nrx(_NORDIC_UI_RX, body_txt) and amap(_NORDIC_TRUEHUD_RX.search,
-                        act_t))
+            else 'UI_CONFLICT' if mid != 463 and (
+                (not (cat.startswith('10 ') or nxcat == 'Audio' or nrx(_UI_CONFLICT_RX, nm) or _NORDIC_UI_RX.search(body_txt)) and _has_nordic_ui(act_t))
+                or ((amap(_SKYHUD_PATH_RX.search, file_paths) or _SKYHUD_NM_RX.search(nm)) and nrx(_NORDIC_UI_RX, body_txt)
+                    and amap(_NORDIC_TRUEHUD_RX.search, act_t)))
             else 'STANDALONE_FACEGEOM' if file_paths and amap(_VANILLA_FACEGEOM_RX.search, file_paths) and nrx(_CURATED_NPC_OVH,
                     nm) and amap(_EASYNPC_RX.search, act_t)
             else None)):
         return mid_rej
     if _STACK_ANY and _STACK_ANY.search(nm) and nrx(_PATCH_TITLE, nm):
-        if (sr := nx((rsn for rsn, crx, arx in _STACK_CONFLICTS if crx.search(nm) and nrx(arx, nm) and amap(arx.search, act_t)))): return sr
+        if (sr := nx((rsn for rsn, crx, arx in _STACK_CONFLICTS if (rsn != 'UI_CONFLICT' or mid != 463) and crx.search(nm) and nrx(arx, nm)
+                and amap(arx.search, act_t)))): return sr
     if _MTD_ACT and _MTD_CAND and _MTD_CAND.search(nm) and nrx(_PATCH_TITLE, nm) and amap(_MTD_ACT.search, act_t) and nrx(_MTD_TXT_RX,
             f'{nfs} {j1(file_paths)} '):
         if (cand_plgs := {ncf(Path(str(p))) for p in (*gseq(cand, 'plugins'), *file_paths) if cf(p).endswith(_QT20)}) and not cand_plgs <= {cf(p)
-                for e in on if _MTD_ACT.search(gs_o(e, 'name')) for p in gseq(e, 'plugins')}:
+                for e in on if _MTD_ACT.search(_rn(e)) for p in (og(e, 'plugins') or ga(e, 'plugins') or ())}:
             return 'STACK_CONFLICT'
     is_tex = cat == '3 Textures: landscape, architecture, clutter' or (nxcat in _TEX_NX_CATS and nsw(cat, _QT19))
     if (old_aio := rx_b(_OLD_TEX_AIO, nm)) or is_tex:
@@ -577,8 +588,8 @@ def screen_candidate_quality(cand, existing, *, texture_tier=None, has_pbr_stack
             if old_aio or (arch_hit and has_pbr_stack is True): return 'SHADOWED_BY_PBR'
             ns = size.subject(nm)
             pbr_rows = [e for e in on if _PBR_RX.search(_ef_lbl(e))]
-            def hit_p(e): return bool((en := gstr(e, 'name')) and (size.same_subject(en, nm, summ) or (ns and ns <= size.subject(en))))
-            if low_hit and amap(hit_p, pbr_rows) or (arch_hit and any((_BASE_AIO_RX.search(gs_o(e, 'name')) or hit_p(e) for e in pbr_rows))):
+            def hit_p(e): return bool((en := _rn(e)) and (size.same_subject(en, nm, summ) or (ns and ns <= size.subject(en))))
+            if low_hit and amap(hit_p, pbr_rows) or (arch_hit and any((_BASE_AIO_RX.search(_rn(e)) or hit_p(e) for e in pbr_rows))):
                 return 'SHADOWED_BY_PBR'
     ex_full = f'{body_txt} {summ}' if summ else body_txt
     return 'OBSOLETE_OR_EXCLUDED' if any((p.search(ex_full if p.pattern.startswith('(?s:^') else body_txt) for p in _BASE_EXCL
@@ -755,7 +766,7 @@ def _author_rows(gcfg, gm, g_excl, calls, cap, author_repos_fn):
                     and g2(gcfg, 'github_topics', author[6:]) or '1 Fixes, engine and SKSE frameworks', [], author)
 
 def _ef_lbl(e):
-    return '{} {}'.format(gstr(e, 'name'), gstr(e, 'file_name'))
+    return e if isinstance(e, str) else f"{_rn(e)} {text_of(og(e, 'file_name') or ga(e, 'file_name'))}"
 
 def _curate_global_first(ctx, catalogue, rules, existing, target_tier, target_count, *, global_sources_path, excl_pats, used_ids, used_names, used_plugs,
         calls, cap, github_fn=None, cache=None, author_repos_fn=None, max_non_esl=None, light_left=None, slots_used=None, inspect_plugins_fn=None, cfg=None):
@@ -1266,43 +1277,49 @@ def global_direct_mirrors(path=None):
         'modid', 0) and _mirror_ok(e)]
 
 def all_direct_mirrors(direct_path=None, global_path=None):
-    seen = set()
-    out = []
+    ban(direct_path is None and global_path is None and not lint_mirror_pins()['ok'], 'mirror pin lint failed')
+    seen, out = set(), []
     for m in (*load_direct_mirrors(direct_path), *global_direct_mirrors(global_path)):
-        if (mid := gmid(m)) is None or (mid not in seen and (not seen.add(mid))):
+        if (mid := gmid(m)) is None or ((k := (mid, gfid(m), gstr(m, 'archive_pattern'))) not in seen and not seen.add(k)):
             out.append(m)
     return out
 
-def _mirror_for(entry, mirrors):
-    nm = gs_o(entry, 'name').strip()
-    if is_int((mid := gmid(entry))) and mid > 0:
-        return nx((m for m in mirrors if geq(m, 'modid', mid)))
-    tail = '(?:\\s+v?\\d+(?:\\.\\d+)*\\+?)*'
-    return nx((m for m in mirrors if (n := gstr(m, 'name')) and _rfull(_resc(n) + tail, nm, _RI)))
+def _pid(v): return v if is_int(v) and v > 0 else 0
 
 def match_mirror_entry(entry, mirrors, *, shared_modid=False):
-    if not shared_modid: return _mirror_for(entry, mirrors)
-    if not is_int((mid := gmid(entry))) or mid <= 0: return
-    fid = gfid(entry)
-    fn = gs_o(entry, 'file_name') or gs_o(entry, 'archive')
-    return nx(m for m in mirrors if geq(m, 'modid', mid) and ((is_int(fid) and fid > 0 and gt_i(m, 'fileid') and geq(m, 'fileid', fid))
-        or (fn and (pat := gstr(m, 'archive_pattern')) and (rx := _rx(pat)) is not None and rx.search(fn))))
+    if not (mid := _pid(gmid(entry))):
+        return None if shared_modid else nx((m for m in mirrors if is_dict(m) and (n := gstr(m, 'name'))
+            and _rfull(_resc(n) + '(?:\\s+v?\\d+(?:\\.\\d+)*\\+?)*', gs_o(entry, 'name').strip(), _RI)))
+    same = [m for m in mirrors if is_dict(m) and _pid(gmid(m)) == mid]
+    if not shared_modid and llt(same, 2) and not any(_pid(gfid(m)) or gstr(m, 'archive_pattern') for m in same):
+        return nx(iter(same))
+    fid = _pid(gfid(entry))
+    fns = tuple(filter(None, (gs_o(entry, 'archive'), gs_o(entry, 'file_name'))))
+    return (fid and nx((m for m in same if _pid(gfid(m)) == fid))) or nx((m for m in same
+        if not (fid and _pid(gfid(m))) and fns and (pat := gstr(m, 'archive_pattern')) and (rx := _rx(pat)) and amap(rx.search, fns)))
+
+def _mirror_for(entry, mirrors):
+    return match_mirror_entry(entry, mirrors)
 
 def lint_mirror_pins(global_doc=None, direct_doc=None):
     gdoc = _typed(GLOBAL_SOURCES, 'global-sources') if global_doc is None else global_doc
     ddoc = _typed(DIRECT_MIRRORS, 'direct-mirrors') if direct_doc is None else direct_doc
-    errors = []
+    rows = ([('global-sources', r) for r in (*gseq(gdoc, 'curated_entries'), *gseq(gdoc, 'entries'))]
+            + [('direct-mirrors', r) for r in gseq(ddoc, 'mirrors')])
+    errors = [] if rows else [mk('source name issues', 'config', 'empty', ['empty_mirror_docs'])]
     pinned = unpinned = 0
-    for src, row in (rows := ([('global-sources', r) for r in gseq(gdoc, 'curated_entries') or gseq(gdoc, 'entries') if is_dict(r)] + [('direct-mirrors',
-            r) for r in gseq(ddoc, 'mirrors') if is_dict(r)])):
-        sha = gs_o(row, 'sha256').lower()
-        if (url := gs_o(row, 'url')) or sha or gis(row, 'preferred'):
-            if (bad := [*(['invalid_or_disallowed_url'] if not url or not _auto(url) else ()), *(['invalid_sha256'] if nfm(_SHA, sha) else ())]):
-                ap_d(errors, 'source name issues', src, gnm(row) or str(gmid(row) or gs_o(row, 'repo') or '?'), bad)
-            else:
-                pinned += 1
+    for src, row in rows:
+        if ndict(row):
+            bad, lbl = ['non_dict_entry'], str(row)[:60]
         else:
-            unpinned += 1
+            url, sha = gs_o(row, 'url'), gs_o(row, 'sha256').lower()
+            if not (url or sha or gis(row, 'preferred')) and geq(row, 'kind', 'github') and _valid_gh_repo(row.get('repo')):
+                unpinned += 1
+                continue
+            bad = [*(['invalid_or_disallowed_url'] if not url or not _auto(url) else ()), *(['invalid_sha256'] if nfm(_SHA, sha) else ())]
+            lbl = gnm(row) or str(gmid(row) or gs_o(row, 'repo') or '?')
+        if bad: ap_d(errors, 'source name issues', src, lbl, bad)
+        else: pinned += 1
     return mk('ok errors pinned unpinned total', not errors, errors, pinned, unpinned, len(rows))
 
 def resolve_preferred_source(entry, *, mirrors=None, github_fn=None, gitlab_fn=None, codeberg_fn=None, sidecar_fn=None, prefer_non_nexus=True,
@@ -1730,8 +1747,8 @@ def discover_renewal_spec(ctx, *, discover=False, save_mode='active_save', slots
             esl = known and _all_esl(plugs)
             qt = _peer_tier(_c3('endorsements'), txt, pol, fps, tex, nd) + (sid in aged)
             pin = is_pinned(mkd('id modid fileid name archive', nid, mid, fid, (peer_name := _safe_name(nm or nid, mid, set())), _c2('name')))
-            pref = resolve_preferred_source({'kind': 'nexus', 'modid': mid, 'fileid': fid}, mirrors=mirrors,
-                    github_fn=github_fn) if _mirror_for({'modid': mid}, mirrors) else {}
+            mir_q = {'kind': 'nexus', 'modid': mid, 'fileid': fid, 'file_name': fn}
+            pref = resolve_preferred_source(mir_q, mirrors=mirrors, github_fn=github_fn) if _mirror_for(mir_q, mirrors) else {}
             auto = _src(pref) | {'preferred_source': PREFERRED} if _pin_ok(pref) else {}
             push(peers, sid, (peer := {**mkd('id name modid fileid version size_bytes category quality_tier cht_coverage esl supersedes known_defects full_slots plugins dll runtimes save_safe contents_known md5 pin_verified archive url',
                 nid, peer_name, mid, fid, _c2('version'), _c2('sizeInBytes'), sl['category'], qt, 0.0, esl, [], 0, 0 if esl else len(plugs), plugs,

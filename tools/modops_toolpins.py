@@ -8,6 +8,7 @@ class ToolPinError(ValueError):
 TOOL_PINS = {k: manifest(k)['pin'] for k in _QT100} | {'xedit': manifest('xedit_check')['pin']}
 for _opt in ("bsarch", "texconv"):
     if isf(REPO_ROOT / f'config/tools/{_opt}.json') and 'pin' in (_md := manifest(_opt)):
+        chk(bool(_md['pin'].get('sha256')), f'empty sha256 pin for {_opt}', ToolPinError)
         TOOL_PINS[_opt] = _md['pin']
 _INLINE = {tid: {'dotnet': None, **e['pin']} for tid, e in load_tool_registry().items() if e['enabled'] and 'pin' in e}
 if (clash := (set(_INLINE) & set(TOOL_PINS))):
@@ -46,7 +47,7 @@ def require(name, path, *, origin=None):
     return path
 
 def env_override(name, environ=None):
-    return require(name, Path(val), origin=f'{var} override') if (val := nn(environ, _env).get((var := gstr(_pin(name), 'env')))) else None
+    return require(name, Path(val), origin=f'{var} override') if (var := gstr(_pin(name), 'env')) and (val := nn(environ, _env).get(var)) else None
 
 def _version_key(text):
     core, _, pre = str(text).partition('-')

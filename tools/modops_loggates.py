@@ -32,12 +32,18 @@ def _unverified(path, reason, gate_reason):
     return mk('status reason detail path blocking', 'UNVERIFIED', gate_reason, reason, str(path), True)
 
 _LGX = m_tup(_rc, _jl(
-    r'["(?i)(?:\\b(?:total\\s+(?:loaded\\s+)?animations?|animations?\\s+loaded)\\D{0,10}(\\d+)\\b|\\b(\\d+)\\s+(?:total\\s+)?(?:replacement\\s+)?animations?\\s+loaded\\b|\\bloaded\\s+(\\d+)\\s+(?:replacement\\s+)?animations?\\b)",'
+    r'["(?i)(?:\\b(?:total\\s+(?:loaded\\s+)?animations?|animations?\\s+loaded)\\D{0,10}(\\d+)\\b|'
+    r'\\b(\\d+)\\s+(?:total\\s+)?(?:replacement\\s+)?animations?\\s+loaded\\b|'
+    r'\\bloaded\\s+(\\d+)\\s+(?:replacement\\s+)?animations?\\b)",'
     r'"(?i)(?:\\bNaN\\b|\\binf\\b|fatal|crash|explosion|degenerate)",'
     r'"(?i)\\b(?:error|errors|failed|failure|exception)\\b","(?i)\\b(?:0|no|without)\\s+errors?\\b",'
-    r'"(?i)(?:disabled,\\s*incompatible|couldn\u0027t\\s+load\\s+plugin|reported\\s+as\\s+incompatible\\s+during\\s+query|not\\s+a\\s+valid\\s+dll)",'
+    r'"(?i)(?:disabled,\\s*incompatible|couldn\u0027t\\s+load\\s+plugin|'
+    r'reported\\s+as\\s+incompatible\\s+during\\s+query|not\\s+a\\s+valid\\s+dll)",'
     r'"(?i)([a-z0-9_.\\-]+\\.dll)\\b",'
-    r'"(?:Date|TimeCreated)[^0-9]{0,20}(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:?\\d{2})?)"]'
+    r'"(?:Date|TimeCreated)[^0-9]{0,20}(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:?\\d{2})?)",'
+    r'"(?is)<Event\\b[^>]*>.*?</Event>","(?i)<EventID\\b[^>]*>\\s*4101\\s*</EventID>",'
+    r'"(?i)<TimeCreated\\b[^>]*SystemTime\\s*=\\s*[\u0027\"]([^\u0027\"]+)[\u0027\"]","(?i)\\bEvent\\s*ID\\s*:\\s*4101\\b",'
+    r'"(\\.\\d{6})\\d+","(?i)<(?:Event|TimeCreated)\\b","(?i)(?=Event\\[\\d+\\])"]'
 ))
 
 def gate_oar(text, *, engine_fixes=None):
@@ -47,8 +53,8 @@ def gate_oar(text, *, engine_fixes=None):
     anim_n = max((int(m[1] or m[2] or m[3]) for m in _LGX[0].finditer(text)), default=0)
     bad = bool(errors) or blocks < 1
     st, rsn, blk = (('FAIL', 'OAR_ANIM_LIMIT_NEAR_65K', True) if anim_n >= 60000
-        else ('FAIL', 'OAR_SIGNED_CRASH_UNPROTECTED',
-                True) if anim_n >= 30000 and is_dict(engine_fixes) and cf(str(engine_fixes.get('bAnimationLoadSignedCrash', ''))) != 'true'
+        else ('FAIL', 'OAR_SIGNED_CRASH_UNPROTECTED', True) if anim_n >= 32768 and not (
+            is_dict(engine_fixes) and cf(str(engine_fixes.get('bAnimationLoadSignedCrash', '')).strip()) == 'true')
         else ('UNVERIFIED', 'OAR_LOG_GATE', True) if bad
         else ('WARN', 'OAR_ANIM_LIMIT_WARN', False) if anim_n >= 48000
         else ('PASS', 'OAR_LOG_CLEAN', False))
@@ -327,22 +333,27 @@ def gate_hdt_smp(text, *, max_actor_bound_r=0.0):
         'HDT_SMP_EXPLOSION', 'HDT_SMP_CLEAN')
 
 def gate_skse_load_failures(text):
-    hits = [l.strip()[:300] for l in _last_session(text or '', 'SKSE64 runtime: initialize').splitlines() if _LGX[4].search(l)]
-    return _g('FAIL', 'SKSE_DLL_LOAD_SKIP', hits[:MAX_LISTED], dlls=uniq([m[1] for l in hits if (m := _LGX[5].search(l))])) if hits else _g('PASS',
-            'SKSE_DLLS_LOADED', dlls=[])
+    raw = [l.strip() for l in _last_session(text or '', 'SKSE64 runtime: initialize').splitlines() if _LGX[4].search(l)]
+    return _g('FAIL', 'SKSE_DLL_LOAD_SKIP', [l[:300] for l in raw[:MAX_LISTED]],
+        dlls=uniq([m[1] for l in raw if (m := _LGX[5].search(l))])) if raw else _g('PASS', 'SKSE_DLLS_LOADED', dlls=[])
 
 def probe_display_tdr_events(since_ts, *, runner=None):
-    if runner is None and not is_nt(): return _g('N/A', 'NON_WINDOWS_TDR_SKIP', blocking=False, events=[])
-    cmd = ['wevtutil', 'qe', 'System', "/q:*[System[Provider[@Name='Display'] and EventID=4101]]", '/f:text', '/rd:true', '/c:10']
-    txt = raw if is_text((raw := _try(lambda: runner(cmd) if runner else run_hidden(cmd, timeout=10, text=True), None, Exception))) else ga(raw,
-            'stdout') or '' if raw is not None else ''
-    ev = [m[1] for m in _LGX[6].finditer(txt) if (ts := _try(lambda s=m[1]: _dt_cls.fromisoformat(s.replace('Z', '+00:00')).timestamp(), None,
-            ValueError)) is not None and ts >= float(since_ts or 0)]
+    if runner is None and not is_nt(): return _g('N/A', 'NON_WINDOWS_TDR_SKIP', blk=False, events=[])
+    q = "*[System[Provider[@Name='Display'] and EventID=4101]]"
+    cmd = ['wevtutil', 'qe', 'System', '/q:' + q, '/f:xml', '/rd:true', '/c:10']
+    if (sv := _try(lambda: float(since_ts), 0.0, _E_TV)) <= 0 or not math.isfinite(sv) or (raw := _try(
+            lambda: runner(cmd) if runner else jn(__import__('modops_autogen')._wevt_xml(q, 10)), None, Exception)) is None or (
+            ntext(raw) and ga(raw, 'returncode')):
+        return _g('N/A', 'TDR_PROBE_UNAVAILABLE', blk=False, events=[])
+    txt = raw if is_text(raw) else ga(raw, 'stdout') or ''
+    blks, irx, trx = (_LGX[7].findall(txt) or [txt], _LGX[8], _LGX[9]) if _LGX[12].search(txt) else (_LGX[13].split(txt), _LGX[10], _LGX[6])
+    ev = [m[1] for b in blks if irx.search(b) for m in trx.finditer(b) if (ts := _try(lambda s=m[1]: _dt_cls.fromisoformat(
+        _LGX[11].sub(r'\1', s).upper().replace('Z', '+00:00')).timestamp(), None, ValueError)) is not None and ts >= sv]
     return _g('FAIL', 'DXGI_TDR_4101', ev[:MAX_LISTED], events=ev) if ev else _g('PASS', 'NO_DISPLAY_TDR', events=[])
 
 def gate_audio_seq(ctx, log_text='', *, required_stems=(), have_seq=None, srd_log=None, fuz_log=None):
     sh = cfs(have_seq) if have_seq is not None else {ncf(p) for d in ([gm(ctx, 'Data/Seq')] if ga(ctx, 'game') else []) + ([*(mp(ctx, m,
-            'Seq') for m in (enabled_mods(ctx.profile_dir) if ga(ctx, 'profile_dir') else ())), mp(ctx, 'ModOps_SEQ_Overrides/Seq'), m2(ctx,
+            'Seq') for m in (enabled_mods(ctx.profile_dir) if ga(ctx, 'profile_dir') else ())), m2(ctx,
             'overwrite/Seq')] if ga(ctx, 'mo2') else []) if isd(d) for p in pglob(d, '*.seq')}
     miss = [f'{s}.seq' for s in required_stems if cf(f'{s}.seq') not in sh]
     xa = ['XAUDIO2_ERROR'] if any('xaudio2' in (cl := cf(ln)) and _LGX[2].search(cl) and nrx(_LGX[3], cl) for ln in (log_text or '').splitlines()) else []
@@ -353,11 +364,12 @@ def gate_audio_seq(ctx, log_text='', *, required_stems=(), have_seq=None, srd_lo
             'SEQ_MISSING' if miss else 'XAUDIO2_ERROR' if xa else 'SRD_OR_FUZRODOH_ERROR', 'AUDIO_SEQ_CLEAN')
 
 def gate_render_flicker(frames):
-    v = [float(f['luma'] if is_dict(f) else f) for f in frames or ()]
+    v = [float(x) for f in frames or () if (x := nx((y for y in ((f.get('luma'), f.get('mean_luma'),
+        gmap(f, 'image').get('mean_luma')) if is_dict(f) else (f,)) if type(y) in _T_IF and math.isfinite(y)), None)) is not None]
     return _g_ev(['f{}-{}:{:.0f}/{:.0f}/{:.0f}'.format(i - 1, i + 1, v[i - 1], v[i], v[i + 1]) for i in range(1,
         len(v) - 1) if abs((d1 := (v[i] - v[i - 1]))) >= 25 and abs((d2 := (v[i + 1] - v[i]))) >= 25 and (d1 * d2 < 0)], 'RENDER_FLICKER', 'RENDER_STEADY')
 
-def evaluate_e4(ctx, launched_at, *, allow=None):
+def evaluate_e4(ctx, launched_at, *, allow=None, tdr_runner=None):
     out = {}
     try:
         allow = nn(allow, load_allowlists())
@@ -387,6 +399,9 @@ def evaluate_e4(ctx, launched_at, *, allow=None):
             row = _e4_unverified(f'{prefix}_ERROR', error=_err(exc))
         out[name] = {**({'runtime_evidence': 'UNVERIFIED'} if name == 'grass_cache' else {}), **row, 'path': str(path)}
     out['audio_seq'] = {**_try(lambda: gate_audio_seq(ctx), _e4_unverified('AUDIO_SEQ_ERROR'), Exception), 'path': str(ini_skse)}
+    out['tdr'] = {**(probe_display_tdr_events(launched_at, runner=tdr_runner) if tdr_runner is not None
+        or _try(lambda: float(launched_at) > 0, False, _E_TV)
+        else _g('N/A', 'TDR_PROBE_SKIPPED', blk=False, events=[])), 'path': 'eventlog://System/Display:4101'}
     return {**out, 'skse_inactive': _try(lambda: gate_skse_inactive(ini_skse, launched_at), _e4_unverified('SKSE_INACTIVE_ERROR'), Exception)}
 
 def merge_e4(gates, e4):
@@ -523,6 +538,7 @@ def _dget(m, *ks):
 _CLF_TBL = _jl(
     '{"e4":[["hdt_smp","HDT_SMP","animation_spell_papyrus",null,"hdt_smp_triage"],'
     '["render_flicker","RENDER_FLICKER","render_display_config",null,"display_tune"],'
+    '["tdr","DXGI_TDR_4101","render_display_config",null,"display_tune"],'
     '["audio_seq","AUDIO_SEQ","animation_spell_papyrus",null,"seq_generate"],'
     '["papyrus","PAPYRUS_STACK_DUMP","animation_spell_papyrus","conflict_patch","papyrus_script_triage"]],'
     '"xdef":{"WIDGET_CLIPPED_BY_LETTERBOX":["ui_hud_clip",null,"dialogue_hud_repair"],'
@@ -549,7 +565,8 @@ def classify_live_failures(res, *, tour_receipt=None):
     def _b(fc, why, act='inspect', ev=(), tl=None, sev='blocking', culp=None):
         if (k := (fc, str(why), culp or '', tl or '', act)) not in seen:
             seen.add(k)
-            ap_d(findings, 'failure_class severity reason culprit tool action evidence', fc, sev, str(why), culp, tl, act, [str(x)[:240] for x in list(ev)[:8]])
+            ap_d(findings, 'failure_class severity reason culprit tool action evidence', fc, sev, str(why), culp, tl, act,
+                [str(x)[:240] for x in (() if ev is None else ev if is_seq(ev) else (ev,))[:8]])
     if (dlls := list(gseq(res, 'dlls'))):
         _b('skse_dll_failure', 'DLL_DIALOG', 'skse_dll_quarantine', dlls, culp=res.get('probable_mod'))
     for k, dft, fc, tl, act in (*((k, d, 'skse_dll_failure', None, 'skse_scan') for k, d in _QT7), *_CLF_TBL['e4']):

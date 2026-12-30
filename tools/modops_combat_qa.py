@@ -622,47 +622,69 @@ def gpu_vram_used_mib(run=subprocess.run):
         dxgi_used_mib() if c else nvidia_smi_used_mib(run))
 
 def evaluate_interior_luma(frame):
-    img = gmap(frame, 'image')
-    lumas = sorted(float(x) for x in gseq(img, 'grid') if _num(x))
-    if not lumas and og(frame, 'path'):
-        lumas = sorted(float(v) for rw in __import__('modops_uiqa')._decode_png_luma(vp(frame, 'path'))[2][::2] for v in rw[::2])
-    p50 = lumas[len(lumas) // 2] if lumas else gnum(img, 'mean_luma')
+    img = gmap(as_dict(frame), 'image')
+    lumas = sorted(float(x) for r in gseq(img, 'grid') for x in (r if is_seq(r) else (r,)) if _num(x))
+    if not lumas and (p := og(frame, 'path')) and isinstance(p, (str, Path)) and isf(p) and (
+            rows := _try_or(lambda: __import__('modops_uiqa')._decode_png_luma(Path(p)), (0, 0, None), Exception)[2]):
+        lumas = sorted(float(v) for rw in rows[::2] for v in rw[::2])
+    if not lumas and not _num(img.get('mean_luma')):
+        return mk('status reason p50 p50_luma clipped_pct', 'N/A', 'NO_FRAME_DATA', 0.0, 0.0, 0.0)
+    p50 = lumas[len(lumas) // 2] if lumas else float(img['mean_luma'])
     clip = 100.0 * sum(x >= 245.0 for x in lumas) / len(lumas) if lumas else 0.0
-    return mk('status reason p50 clipped_pct', 'PASS' if (rsn := 'INTERIOR_LUMA_CRUSHED' if p50 < 28.0 else 'INTERIOR_HDR_CLIPPED'
-        if p50 > 165.0 or clip >= 12.0 else 'INTERIOR_LUMA_OK') == 'INTERIOR_LUMA_OK' else 'FAIL', rsn, r2(p50), r2(clip))
+    return mk('status reason p50 p50_luma clipped_pct', 'PASS' if (rsn := 'INTERIOR_LUMA_CRUSHED' if p50 < 28.0 else 'INTERIOR_HDR_CLIPPED'
+        if p50 > 165.0 or clip >= 12.0 else 'INTERIOR_LUMA_OK') == 'INTERIOR_LUMA_OK' else 'FAIL', rsn, r2(p50), r2(p50), r2(clip))
+
+_PDH_AD_C = tuple(_jl(r'["\\GPU Adapter Memory(*)\\Dedicated Usage","\\GPU Adapter Memory(*)\\Shared Usage"]'))
 
 class VramMonitor:
 
-    def __init__(self, query=gpu_vram_used_mib, *, interval_s=3.0, sleep=time.sleep, detail_query=None):
-        upd_k(self.__dict__, 'query detail_query interval_s sleep baseline_mib peak_mib nonlocal_baseline_mib '
+    def __init__(self, query=gpu_vram_used_mib, *, interval_s=3.0, sleep=time.sleep, detail_query=None, pid=None, pid_fn=None):
+        upd_k(self.__dict__, 'query detail_query interval_s sleep pid pid_fn baseline_mib peak_mib nonlocal_baseline_mib '
             'nonlocal_peak_mib local_budget_mib local_peak_mib _thread samples _stop',
-            query, detail_query, interval_s, sleep, None, None, None, None, None, None, None, 0, _Event())
+            query, detail_query, interval_s, sleep, pid, pid_fn, None, None, None, None, None, None, None, 0, _Event())
 
     def _hi(self, k, v):
         sd = self.__dict__
         sd[k] = v if (c := sd[k]) is None else max(c, v)
 
+    def _pdh_detail(self):
+        if not is_nt(): return
+        w32 = __import__('modops_win32')
+        dx = w32.dxgi_adapter_memory_detail() or {}
+        luid, lb = dx.get('luid'), max(dx.get('local_budget_mib') or 0, int((dx.get('dedicated_mib') or 0) * 0.92)) or None
+        rp = self.pid if self.pid is not None else (_try_or(self.pid_fn, None, Exception) if callable(self.pid_fn) else None)
+        p = rp if is_int(rp) and rp > 0 else None
+        if p or callable(self.pid_fn):
+            pm = (w32.pdh_pid_vram_mib({p}, luid).get(p) or ((0, 0) if w32._LAST_PDH_OK else None)) if p else (0, 0)
+        elif (rows := w32._pdh_collect(_PDH_AD_C)):
+            tag = f"{lt}phys_" if (lt := w32._luid_tag(luid)) else ''
+            pm = tuple(((sum(vs) if tag else max(vs)) >> 20 if (vs := [max(0, v) for nm, v in ps if not tag or tag in nm.lower()]) else None)
+                for ps in rows)
+        else: pm = None
+        return mk('local_budget_mib local_usage_mib nonlocal_usage_mib', lb, *pm) if pm else ({'local_budget_mib': lb} if lb else None)
+
     def _detail(self):
-        return _try_or(fn, None, Exception) if callable((fn := self.detail_query or (__import__('modops_win32').dxgi_adapter_memory_detail
-            if self.query is gpu_vram_used_mib else None))) else None
+        return _try_or(self.detail_query if callable(self.detail_query) else self._pdh_detail, None, Exception) if (
+            callable(self.detail_query) or self.query is gpu_vram_used_mib) else None
 
     def _rec_detail(self, base=False):
         if is_dict((d := self._detail())):
             for sk, dk in _jl('[["nonlocal_peak_mib","nonlocal_usage_mib"],["local_peak_mib","local_usage_mib"]]'):
                 if _num((v := d.get(dk))):
-                    self._hi(sk, v)
-                    if base and sk[:1] == 'n':
-                        self.nonlocal_baseline_mib = v
+                    if base:
+                        if sk[:1] == 'n': self.nonlocal_baseline_mib = v
+                    else: self._hi(sk, v)
             if _num((lb := d.get('local_budget_mib'))) and lb > 0:
                 self.local_budget_mib = lb
 
     def take_baseline(self):
-        self.baseline_mib = self.query()
+        self.peak_mib = self.nonlocal_peak_mib = self.local_peak_mib = None
+        self.baseline_mib = _try_or(self.query, None, Exception)
         self._rec_detail(1)
         return self.baseline_mib
 
     def sample(self):
-        if (val := self.query()) is not None:
+        if (val := _try_or(self.query, None, Exception)) is not None:
             self.samples += 1
             self._hi('peak_mib', val)
         self._rec_detail()
@@ -675,7 +697,8 @@ class VramMonitor:
             def loop():
                 while not self._stop.is_set():
                     self.sample()
-                    self._stop.wait(self.interval_s)
+                    if not self._stop.is_set():
+                        self._stop.wait(self.interval_s) if self.sleep is time.sleep else self.sleep(self.interval_s)
             t = self._thread = threading.Thread(target=loop, name='vram-monitor', daemon=True)
             t.start()
 
@@ -683,8 +706,9 @@ class VramMonitor:
         if (t := self._thread):
             self._stop.set()
             t.join(timeout=5)
-            self._thread = None
-            self.sample()
+            if not t.is_alive():
+                self._thread = None
+                self.sample()
 
 def native_perf(reply):
     return {k[5:]: reply[k] for k in _PERF_KEYS} if is_dict(reply) and _ok(reply) and all(_num(reply.get(k)) for k in _PERF_KEYS) else None

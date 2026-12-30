@@ -1582,18 +1582,30 @@ namespace
     }
 
     void CheckTPose(RE::PlayerCharacter* player) {
+        auto* tes = RE::TES::GetSingleton();
+        if (!tes || !player) {
+            qaV1113Fields = R"(,"tpose_count":0,"anim_driven_count":0,"tpose_actors":[])";
+            return;
+        }
         std::string rows;
-        int count = 0;
-        RE::TES::GetSingleton()->ForEachReferenceInRange(player, 2500.0f, [&](RE::TESObjectREFR* ref) {
+        int count = 0, animDrivenCount = 0;
+        tes->ForEachReferenceInRange(player, 2500.0f, [&](RE::TESObjectREFR* ref) {
             constexpr auto next = RE::BSContainer::ForEachResult::kContinue;
-            auto* actor = ref && !ref->IsDisabled() && !ref->IsDeleted() ? ref->As<RE::Actor>() : nullptr;
+            if (!ref || ref == player || ref->IsDisabled() || ref->IsDeleted()) return next;
+            auto* actor = ref->As<RE::Actor>();
             auto* root = actor && !actor->IsDead() ? actor->Get3D() : nullptr;
             if (!root) return next;
-            auto* lu = root->GetObjectByName("NPC L UpperArm");
-            auto* ru = root->GetObjectByName("NPC R UpperArm");
-            auto* lf = root->GetObjectByName("NPC L Forearm");
-            auto* rf = root->GetObjectByName("NPC R Forearm");
-            bool tpose = false;
+            auto bone = [&](const char* fullName, const char* shortName) -> RE::NiAVObject* {
+                auto* obj = root->GetObjectByName(fullName);
+                return obj ? obj : root->GetObjectByName(shortName);
+            };
+            auto* lu = bone("NPC L UpperArm [LUar]", "NPC L UpperArm");
+            auto* ru = bone("NPC R UpperArm [RUar]", "NPC R UpperArm");
+            auto* lf = bone("NPC L Forearm [LLar]", "NPC L Forearm");
+            auto* rf = bone("NPC R Forearm [RLar]", "NPC R Forearm");
+            RE::BSTSmartPointer<RE::BSAnimationGraphManager> mgr;
+            const bool hasGraph = actor->GetAnimationGraphManager(mgr) && mgr && !mgr->graphs.empty();
+            bool tpose = false, bindPose = false;
             if (lu && ru && lf && rf) {
                 const auto ld = lf->world.translate - lu->world.translate;
                 const auto rd = rf->world.translate - ru->world.translate;
@@ -1602,38 +1614,54 @@ namespace
                     const float lhor = std::fabs(ld.z) / ln, rhor = std::fabs(rd.z) / rn;
                     const float spread = (lf->world.translate - rf->world.translate).Length();
                     if (lhor < 0.12f && rhor < 0.12f && spread > 40.0f) tpose = true;
+                    const auto* st = actor->AsActorState();
+                    const bool activeMotion = st && (st->IsWalking() || st->IsRunning() || st->IsSprinting() || st->IsSitting() || st->IsSwimming());
+                    if (!hasGraph && !activeMotion && std::fabs(lhor - rhor) < 0.08f && spread > 32.0f) {
+                        bindPose = true;
+                        tpose = true;
+                    }
                 }
             }
             bool animDriven = false;
             actor->GetGraphVariableBool("bAnimationDriven", animDriven);
-            if (tpose || animDriven) {
+            if (animDriven) ++animDrivenCount;
+            if (tpose) {
                 if (count++ < 16)
-                    rows += fmt::format(R"({}{{"form_id":"{:08X}","name":"{}","tpose":{},"anim_driven":{}}})",
-                        rows.empty() ? "" : ",", actor->GetFormID(), JsonText(actor->GetName()), tpose, animDriven);
+                    rows += fmt::format(R"({}{{"form_id":"{:08X}","name":"{}","tpose":{},"bind_pose":{},"has_graph":{},"anim_driven":{}}})",
+                        rows.empty() ? "" : ",", actor->GetFormID(), JsonText(actor->GetName()), tpose, bindPose, hasGraph, animDriven);
             }
             return next;
         });
-        qaV1113Fields = fmt::format(R"(,"tpose_count":{},"tpose_actors":[{}])", count, rows);
+        qaV1113Fields = fmt::format(R"(,"tpose_count":{},"anim_driven_count":{},"tpose_actors":[{}])", count, animDrivenCount, rows);
     }
 
     bool RunDoorWalk(RE::PlayerCharacter* player) {
+        auto* tes = RE::TES::GetSingleton();
+        auto* curCell = player ? player->GetParentCell() : nullptr;
+        if (!tes || !player || !curCell) {
+            qaV1113Fields = R"(,"door_walk":{"found":false,"activated":false,"door_form_id":"00000000","linked_form_id":"00000000"})";
+            return false;
+        }
         RE::TESObjectREFR* best = nullptr;
         RE::FormID linkedId = 0;
         float bestDist = 2500.0f;
-        RE::TES::GetSingleton()->ForEachReferenceInRange(player, 2500.0f, [&](RE::TESObjectREFR* ref) {
+        tes->ForEachReferenceInRange(player, 2500.0f, [&](RE::TESObjectREFR* ref) {
             constexpr auto next = RE::BSContainer::ForEachResult::kContinue;
-            if (!ref || ref == player || ref->IsDisabled() || ref->IsDeleted() || !ref->Is3DLoaded() || ref->IsLocked() || ref->IsCrimeToActivate())
+            if (!ref || ref == player || ref->IsDisabled() || ref->IsDeleted() || !ref->Is3DLoaded() ||
+                ref->IsLocked() || ref->IsCrimeToActivate() || ref->IsActivationBlocked())
                 return next;
             auto* base = ref->GetBaseObject();
             if (!base || !base->As<RE::TESObjectDOOR>()) return next;
             auto* xt = ref->extraList.GetByType<RE::ExtraTeleport>();
             if (!xt || !xt->teleportData || !xt->teleportData->linkedDoor) return next;
+            auto dst = xt->teleportData->linkedDoor.get();
+            if (!dst || dst->IsDisabled() || dst->IsDeleted() || dst->GetParentCell() == curCell) return next;
             const float d = ref->GetPosition().GetDistance(player->GetPosition());
-            if (d < bestDist) { bestDist = d; best = ref; linkedId = xt->teleportData->linkedDoor.native_handle(); }
+            if (d < bestDist) { bestDist = d; best = ref; linkedId = dst->GetFormID(); }
             return next;
         });
         const bool activated = best != nullptr && best->ActivateRef(player, 0, nullptr, 1, false);
-        qaV1113Fields = fmt::format(R"(,"door_walk":{{"found":{},"activated":{},"door_form_id":"{:08X}","linked_handle":{}}})",
+        qaV1113Fields = fmt::format(R"(,"door_walk":{{"found":{},"activated":{},"door_form_id":"{:08X}","linked_form_id":"{:08X}"}})",
             best != nullptr, activated, best ? best->GetFormID() : 0u, linkedId);
         return activated;
     }
@@ -1644,23 +1672,50 @@ namespace
         for (const char* edid : kCoreQuests) {
             auto* q = RE::TESForm::LookupByEditorID<RE::TESQuest>(edid);
             const bool found = q != nullptr;
-            const bool running = found && q->IsRunning();
+            const bool startEnabled = found && q->data.flags.all(RE::QuestFlag::kStartsEnabled);
+            const bool completed = found && q->IsCompleted();
+            const bool running = found && q->IsEnabled() && q->IsRunning();
             const std::uint32_t total = found ? static_cast<std::uint32_t>(q->aliases.size()) : 0u;
-            std::uint32_t filled = 0;
+            std::uint32_t filled = 0, mandatory = 0, mandatoryFilled = 0;
             if (found) {
                 RE::BSReadLockGuard lock(q->aliasAccessLock);
-                for (const auto& [k, handle] : q->refAliasMap) if (handle) ++filled;
+                for (const auto* alias : q->aliases) {
+                    if (!alias) continue;
+                    const bool optional = alias->flags.any(RE::BGSBaseAlias::FLAGS::kOptional, RE::BGSBaseAlias::FLAGS::kSceneOptional);
+                    const auto& type = alias->GetTypeString();
+                    bool aliasFilled = false, checked = false;
+                    if (type == "Ref"sv) {
+                        checked = true;
+                        if (auto it = q->refAliasMap.find(alias->aliasID); it != q->refAliasMap.end() && it->second && it->second.get() != nullptr)
+                            aliasFilled = true;
+                    } else if (type == "Loc"sv) {
+                        checked = true;
+                        for (const auto& [k, v] : q->unk0A0) {
+                            if (static_cast<std::uint32_t>(k) == alias->aliasID && v != 0) { aliasFilled = true; break; }
+                        }
+                    }
+                    if (!checked) continue;
+                    if (aliasFilled) ++filled;
+                    if (!optional) {
+                        ++mandatory;
+                        if (aliasFilled) ++mandatoryFilled;
+                    }
+                }
             }
-            checks += fmt::format(R"({}{{"edid":"{}","found":{},"running":{},"aliases":{},"filled_aliases":{}}})",
-                checks.empty() ? "" : ",", edid, found, running, total, filled);
-            if (!found || !running) failed += fmt::format(R"({}"{}")", failed.empty() ? "" : ",", edid);
-            if (found && running && total > 0 && filled == 0) emptyAliases += fmt::format(R"({}"{}")", emptyAliases.empty() ? "" : ",", edid);
+            checks += fmt::format(R"({}{{"edid":"{}","found":{},"starts_enabled":{},"running":{},"completed":{},"aliases":{},"mandatory_aliases":{},"filled_aliases":{},"mandatory_filled":{}}})",
+                checks.empty() ? "" : ",", edid, found, startEnabled, running, completed, total, mandatory, filled, mandatoryFilled);
+            if (!found || (startEnabled && !running && !completed))
+                failed += fmt::format(R"({}"{}")", failed.empty() ? "" : ",", edid);
+            if (found && running && mandatory > 0 && mandatoryFilled == 0)
+                emptyAliases += fmt::format(R"({}"{}")", emptyAliases.empty() ? "" : ",", edid);
         }
         qaV1113Fields = fmt::format(R"(,"quest_checks":[{}],"failed_quests":[{}],"empty_aliases":[{}])", checks, failed, emptyAliases);
     }
 
     ControlResult BuildControlReply(const std::string& id, const std::string& command, const std::string& argument,
                                     Clock::time_point seen, Clock::time_point queued, Clock::time_point run) {
+        surveyFields.clear();
+        qaV1113Fields.clear();
         auto* player = RE::PlayerCharacter::GetSingleton();
         auto* ui = RE::UI::GetSingleton();
         const bool ready = player && player->GetParentCell() && player->Is3DLoaded() && ui &&
@@ -2093,7 +2148,7 @@ namespace
         else if (ready && command == "tour") { ok = protectionVerified && original.captured && TourCommand(player, argument); }
         else if (ready && command == "survey") { Survey(player); }
         else if (ready && command == "tpose_check") { CheckTPose(player); }
-        else if (ready && protectionVerified && command == "door_walk") { ok = original.captured && !ui->GameIsPaused() && RunDoorWalk(player); }
+        else if (ready && command == "door_walk") { ok = protectionVerified && original.captured && ui && !ui->GameIsPaused() && RunDoorWalk(player); }
         else if (ready && command == "check_quests") { CheckQuests(); }
         else if (ready && (command == "camera_first" || command == "camera_third")) {
             auto* view = RE::PlayerCamera::GetSingleton();
@@ -2215,8 +2270,8 @@ namespace
                             hudFrozenByQa, hudMenusHiddenByQa, Finite(hudCamDelta));
             std::string open;
             for (const auto name : kTourMenus) if (ui && ui->IsMenuOpen(name)) open += fmt::format(R"({}"{}")", open.empty() ? "" : ",", name);
-            full += fmt::format(R"(,"open_menus":[{}])", open) + (command == "survey" && ok ? surveyFields : "") +
-                ((command == "tpose_check" || command == "door_walk" || command == "check_quests") ? qaV1113Fields : "") + "}";
+            full += fmt::format(R"(,"open_menus":[{}])", open) + (command == "survey" && ok && !surveyFields.empty() ? surveyFields : "") +
+                ((command == "tpose_check" || command == "door_walk" || command == "check_quests") && !qaV1113Fields.empty() ? qaV1113Fields : "") + "}";
         }
         return { id, command, full, ok, seen, queued, run };
     }

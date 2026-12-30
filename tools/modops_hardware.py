@@ -376,17 +376,19 @@ def hardware_policy(report, *, free_gib=None, scale_cfg=None):
     gpu = (try_or(lambda: select_primary_gpu(rep['adapters'], proxy_report=proxy_rep), None, HardwareError) if gt_l(rep, 'adapters') else None) or gmap(rep,
             'gpu') or rep
     disp = gmap(rep, 'display') or rep
-    sys_info = gmap(rep, 'system')
+    sys_info = gmap(rep, 'system') or rep
     vram_gb = vram_class_gib(vram_b) if (vram_b := gi0(gpu, 'vram_bytes')) > 0 else 0
     usable_gb = usable_tex_vram_gb(vram_b)
-    ram_gb = ram_b / GIB if (ram_b := gi0(sys_info, 'ram_bytes')) > 0 else gf0(rep, 'ram_gib')
-    arch, arch_rank = gpu_arch({**gpu, 'vendor': (vendor := (gpu.get('vendor') or VENDORS.get(gpu.get('vendor_id'), 'generic')))})
+    ram_gb = ram_b / GIB if (ram_b := gi0(sys_info, 'ram_bytes')) > 0 else (gf0(sys_info, 'ram_gib') or gf0(rep, 'ram_gib'))
+    vid = gpu.get('vendor_id')
+    vendor = cf(gpu.get('vendor') or VENDORS.get(cf(vid) if is_text(vid) else vid, 'generic'))
+    arch, arch_rank = gpu_arch({**gpu, 'vendor': vendor})
     proxy_bad = bool(gpu.get('proxy_conflict') or g2(rep, 'gpu', 'proxy_conflict') or rep.get('proxy_conflict') or geq(proxy_rep, 'status', 'FAIL'))
     hz = gi0(disp, 'refresh_hz')
     aspect = classify_aspect_ratio((w := gi0(disp, 'width')), (h := gi0(disp, 'height')))
     wide_enf = gb(disp, 'wide_color_enforced')
     peak_nits, sdr_nits = clamp_edid_luminance(disp.get('peak_nits'), disp.get('sdr_white_nits')) if (hdr10 := (bool(adv_en
-            and (not wide_enf)) if (adv_en := disp.get('advanced_color_enabled')) is not None else bool((disp['hdr10_active'] if 'hdr10_active' in disp
+            and (not wide_enf)) if (adv_en := disp.get('advanced_color_enabled')) is not None else bool((disp['hdr10_active'] if gok(disp, 'hdr10_active')
             else disp.get('hdr_active')) and (not wide_enf)))) else _QT4029
     trp_ok = bool(vendor == 'nvidia' and arch_rank >= 4 and (vram_gb >= 12) and (not proxy_bad))
     up_id, up_name, fg_fam = (_QT2000 if arch_rank >= 4 else _QT2001) if vendor == 'nvidia' and arch_rank >= 2 else (2, 'fsr',
@@ -399,26 +401,31 @@ def hardware_policy(report, *, free_gib=None, scale_cfg=None):
     hc = (True, h >= 2160 or uw_4k or (not h), h >= 2160 or uw_4k, h <= 1440, 0 < h <= 1080)
     rm = {0: True, 32: not ram_gb or ram_gb >= 27.2, 64: not ram_gb or ram_gb >= 54.4}
     tex, pbr, cs, dyn, g_mode, g_den, pg_hi, mcap, dsz = next((r[3:] for r in _HW_POLICY_TIERS if vram_gb >= r[0] and rm[r[1]] and hc[r[2]]))
+    sc = as_dict(scale_cfg)
     if 0 < ram_gb <= 16:
-        mcap = min(mcap, 2000)
+        mcap = min(mcap, gi0(sc, 'low_ram_mod_cap') or 2000)
         pg_hi = False
-        dyn = 'Medium'
+        if dyn == 'High': dyn = 'Medium'
     if gis(sys_info, 'storage_hdd'):
-        mcap = min(mcap, 2500)
-    if free_gib is not None and free_gib < 150:
+        mcap = min(mcap, gi0(sc, 'hdd_mod_cap') or 2500)
+    if (sc_mc := gi0(sc, 'mod_cap')) > 0: mcap = min(mcap, sc_mc)
+    if (sc_ds := gi0(sc, 'default_size')) > 0: dsz = min(dsz, sc_ds) if dsz else sc_ds
+    if free_gib is not None and free_gib < (gf0(sc, 'min_free_gib') or 150):
         dsz = 0
+    low_v = gf0(sc, 'low_vram_gib') or LOW_VRAM_GIB
     return {**mk('schema vendor arch arch_rank vram_gb usable_tex_vram_gb ram_gb upscale_method upscale_name fg_family fg_enabled trp_eligible trp_enabled trp_suppressed trp_neural_rendering cs_upscaler_enabled upscaler_owner texture_tier pbr_tier cs_preset dyndolod_preset grass_lod_mode grass_lod_density pg_high_mem mod_cap default_size needs_low_vram_pass hdr10_active wide_color_enforced peak_nits sdr_white_nits vrr_active frame_cap refresh_hz width height',
             'modops.hardware-policy.v1', vendor, arch, arch_rank, vram_gb, usable_gb, r1(ram_gb), up_id, up_name, fg_fam, fg_on, trp_ok, trp_ok, not trp_ok,
             bool(trp_ok and hz >= 120), bool(not trp_ok and up_id > 0), 'trp' if trp_ok else 'cs' if up_id > 0 else 'none', tex, pbr, cs, dyn, g_mode, g_den,
-            pg_hi, mcap, dsz, bool(tex == '1K' and vram_gb <= LOW_VRAM_GIB), hdr10, wide_enf, peak_nits, sdr_nits, vrr, cap, hz, w, h), **aspect}
+            pg_hi, mcap, dsz, bool(tex == '1K' and vram_gb <= low_v), hdr10, wide_enf, peak_nits, sdr_nits, vrr, cap, hz, w, h), **aspect}
 
 def policy_for_ctx(ctx, *, hardware=None, free_gib=None, scale_cfg=None):
     if (no_ov := (hardware is None and free_gib is None and (scale_cfg is None))) and is_dict((cached := ga(ctx, '_hw_policy'))):
-        return cached
-    pol = hardware_policy(hardware or (read_json_or(pf(ctx, 'modops-hardware-report.json'), None) if ga(ctx, 'profile_dir') else None)
-            or try_or(lambda: build_hardware_report(ctx, write=False), {}, Exception), free_gib=free_gib, scale_cfg=scale_cfg)
-    if no_ov and ctx is not None: try_or(lambda: setattr(ctx, '_hw_policy', pol), None, Exception)
-    return pol
+        return dict(cached)
+    rep = hardware if hardware is not None else ((read_json_or(pf(ctx, 'modops-hardware-report.json'), None) if ga(ctx, 'profile_dir') else None)
+            or try_or(lambda: build_hardware_report(ctx, write=False), {}, Exception))
+    pol = hardware_policy(rep, free_gib=free_gib, scale_cfg=scale_cfg)
+    if no_ov and rep and ctx is not None: try_or(lambda: setattr(ctx, '_hw_policy', dict(pol)), None, Exception)
+    return dict(pol)
 
 def entry_hardware_eligible(entry, policy):
     return True if not (req := (gmap(entry, 'hardware_requires') or gmap(entry, 'requires_hardware'))) or ndict(policy) else nany((req.get(k) and ng(policy,

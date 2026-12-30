@@ -4552,7 +4552,10 @@
     "74184": "HS Player Homes - Breezehome - bad ESL / deleted navmesh offender",
     "129618": "Report Talos Shrines to the Thalmor - bad ESL / deleted navmesh offender",
     "10176": "Mystic Condenser SE - deleted NAVM / persistent UDR offender",
-    "54177": "Rags to Ravens - deleted NAVM / persistent UDR offender"
+    "54177": "Rags to Ravens - deleted NAVM / persistent UDR offender",
+    "108460": "Action Ragdolls - raw XPMSSE skeleton.nif overwrite (breaks XPMSSE E5 gate)",
+    "48033": "Digitigrade Beast Races with XP32 Physics support - raw XPMSSE skeleton.nif overwrite",
+    "17403": "Lower 1st Person Weapons - raw XPMSSE skeleton.nif overwrite"
   },
   "blocked_names": {
     "Map Marker Framework": "2.2.2 hook CTD",

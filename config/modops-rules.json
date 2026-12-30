@@ -520,15 +520,15 @@
       "modids": [
         43158,
         2424,
-        8586,
-        55464
+        8586
       ],
       "mod_names": [
         "Lux",
         "Enhanced Lights and FX",
-        "Relighting Skyrim",
-        "ELFX Shadows"
-      ]
+        "Relighting Skyrim"
+      ],
+      "match_words": "(?!)",
+      "category_words": "(?!)"
     },
     {
       "group": "grass",
@@ -547,31 +547,37 @@
         "Skoglendi",
         "Cathedral Landscapes",
         "Verdant"
-      ]
+      ],
+      "match_words": "(?!)",
+      "category_words": "(?!)"
     },
     {
       "group": "combat-moveset",
       "modids": [
         117052,
-        31390,
-        59247
+        31390
       ],
       "mod_names": [
         "BFCO - Attack Behavior Framework",
         "SkySA",
         "ADXP MCO"
-      ]
+      ],
+      "match_words": "(?!)",
+      "category_words": "(?!)"
     },
     {
       "group": "npc-appearance-merger",
       "modids": [
         52313,
-        109131
+        157055
       ],
       "mod_names": [
         "EasyNPC",
-        "NPC2"
-      ]
+        "NPC2",
+        "NPC Plugin Chooser 2"
+      ],
+      "match_words": "(?!)",
+      "category_words": "(?!)"
     }
   ],
   "provided_requirements": {

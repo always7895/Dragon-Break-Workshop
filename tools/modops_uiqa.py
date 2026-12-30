@@ -167,7 +167,7 @@ def tm_diff_widget_clip(hud_on, hud_off):
             tm = list(zip(*mask))
             if any((c and _hit(mask, ix, s) for c, ix, s in ((top >= mb, 0, 1), (bot >= mb, mh - 1, -1)))):
                 rsn = 'WIDGET_CLIPPED_BY_LETTERBOX'
-            elif any((c and _hit(g, ix, s) for c, g, ix, s in ((not top, mask, 0, 1), (not bot, mask, mh - 1, -1), (1, tm, 0, 1), (1, tm, w - 1, -1)))):
+            elif any((c and _hit(g, ix, s) for c, g, ix, s in ((top < mb, mask, 0, 1), (bot < mb, mask, mh - 1, -1), (1, tm, 0, 1), (1, tm, w - 1, -1)))):
                 rsn = 'WIDGET_CLIPPED_AT_EDGE'
     return mk('clipped reason bar_top bar_bot hud_pixels', bool(rsn), rsn, top, bot, tot)
 
@@ -361,25 +361,43 @@ def finalize_ui_result(result, *, mcm_gating=True):
         upd_k(result, 'status reason missing', 'UNVERIFIED', 'UI_SCREEN_OR_NATIVE_UNVERIFIED', sorted(required - checked))
     return result
 
-_VP_KEY_RX = _rc(r'(?i)(?:^|[\s,{])["\']?(?:f?(?:pos|offset|anchor|origin)?([xy])|([xy])(?:pos|offset|coord)|left|top)["\']?\s*[:=]\s*(-?\d+(?:\.\d+)?)(px|%)?')
+_VP_RX = m_tup(_rc, _jl(
+    r'["(?i)(?:^|[\\s,{;])[\"\u0027]?(?:f?(?:pos|offset|anchor|origin)?([xy])|([xy])(?:pos|offset|coord)|left|right|top|bottom)'
+    r'[\"\u0027]?\\s*[:=]\\s*(-?\\d+(?:\\.\\d+)?)(px|%|vw|vh)?","(?s)/\\*.*?\\*/","(?m)^[ \\t]*[;#].*$"]'
+))
+_VP_T = m_tup(tuple, _jl(
+    '[["SKSE/Plugins","MCM/Config/TrueHUD","MCM/Settings","PrismaUI/views"],'
+    '[".ini",".json",".css",".toml"],["prismaui/views/","mcm/"],["%","vw","vh"],["left","right"],[".ini",".toml"]]'
+))
 
-def lint_ui_viewport_bounds(mods_dir, ordered_mods, width, height):
-    w, h = float(width), float(height)
-    viol = []
-    wins = {slcf(relp(p, Path(mods_dir, m))): (m, p) for m in ordered_mods or ()
-        for sub, pat in (('SKSE/Plugins', '*TrueHUD*'), ('SKSE/Plugins', '*Wheeler*'), ('PrismaUI/views', '*'))
-        if isd((d := Path(mods_dir, m, sub))) for p in sorted(d.rglob(pat)) if isf(p) and cf_end(p.name, ('.ini', '.json', '.css'))}
+def lint_ui_viewport_bounds(mods_dir, ordered_mods=None, width=None, height=None, *, overwrite_dir=None):
+    if ordered_mods is None and nis(mods_dir, (str, Path)):
+        pd = ga(mods_dir, 'profile_dir')
+        mo2 = ga(mods_dir, 'mo2') or (pd and Path(pd).parent.parent)
+        disp = _dict(_get(read_json_or(Path(pd, 'modops-hardware-report.json'), {}) if pd else {}, 'display'))
+        return lint_ui_viewport_bounds(mo2 and Path(mo2, 'mods'),
+            __import__('modops_conflicts').ordered_mods(pd) if pd and isf(Path(pd, 'modlist.txt')) else (),
+            width or gnum(disp, 'width') or 1920, height or gnum(disp, 'height') or 1080,
+            overwrite_dir=overwrite_dir or (mo2 and Path(mo2, 'overwrite')))
+    ow = overwrite_dir or (Path(mods_dir).parent / 'overwrite' if mods_dir and cfeq(Path(mods_dir).name, 'mods') else None)
+    w, h, viol = float(width or 1920), float(height or 1080), []
+    roots = [*((m, Path(mods_dir, m)) for m in (ordered_mods or ()) if mods_dir), *(('(overwrite)', Path(ow)) for _ in (1,) if ow and isd(ow))]
+    wins = {rel: (mod, p) for mod, rt in roots for sub in _VP_T[0] if isd((d := rt / sub))
+        for p in sorted(d.rglob('*')) if isf(p) and cf_end(p.name, _VP_T[1])
+        and ((rel := slcf(relp(p, rt))).startswith(_VP_T[2]) or 'truehud' in rel or 'wheeler' in rel)}
     for rel, (mod, fp) in sitems(wins):
-        for mt in _VP_KEY_RX.finditer(_try_or(lambda p=fp: rtext_s(p), '', OSError)):
-            ax = 'x' if (mt[1] or mt[2] or '').lower() == 'x' or 'left' in mt[0].lower() else 'y'
-            lim = 100.0 if (mt[4] or '').lower() == '%' else w if ax == 'x' else h
+        txt = _try_or(lambda p=fp: dec_sr(rbytes(p)), '', OSError)
+        txt = _VP_RX[1].sub(' ', txt) if rel.endswith('.css') else _VP_RX[2].sub('', txt) if rel.endswith(_VP_T[5]) else txt
+        for mt in _VP_RX[0].finditer(txt):
+            ax = 'x' if (u := (mt[4] or '').lower()) == 'vw' or (mt[1] or mt[2] or '').lower() == 'x' or any_in(_VP_T[4], mt[0].lower()) else 'y'
+            lim = 100.0 if u in _VP_T[3] else w if ax == 'x' else h
             if not 0.0 <= (val := float(mt[3])) <= lim:
                 ap_d(viol, 'code mod file axis value limit', 'UI_VIEWPORT_OOB', mod, rel, ax, val, lim)
     return mk('ok width height violations', not viol, int(w), int(h), viol)
 
 def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile_dir=None, health_check=None,
                   phase="all", clock=mono, sleep=time.sleep, language_gating=True, mcm_gating=True,
-                  deadline_s=None, deferred_checks=None, again=(), hud_toggle_frames=None):
+                  deadline_s=None, deferred_checks=None, again=(), hud_toggle_frames=None, ctx=None):
     _must(phase in _QT7, "phase must be all, menus or mcm", ValueError)
     call_start = clock()
     hud_wait = wait_hud_quiet(capture, sender.guard, clock=clock, sleep=sleep) if phase in _QT2 else None
@@ -652,6 +670,10 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge, profile
             result['hud_widget_clip'] = (clip := tm_diff_widget_clip(hud_toggle_frames[0], hud_toggle_frames[1]))
             if clip.get('clipped'):
                 _b0(mk('name status reason verdict screenshot', 'hud_widget_clip', 'FAIL', clip['reason'], clip, _fpath(hud_toggle_frames[0])))
+        if (vc := ctx or (SimpleNamespace(profile_dir=Path(profile_dir), mo2=Path(profile_dir).parent.parent)
+                if profile_dir and isf(Path(profile_dir, 'modlist.txt')) and isd(Path(profile_dir).parent.parent / 'mods') else None)) and (
+                vl := _try_or(lambda: lint_ui_viewport_bounds(vc), None, Exception)):
+            result['viewport_lint'] = vl
         if deferred_checks and all(veq(r, "status", "PASS") for r in checks if r["name"].endswith("_closed")):
             upd_k(result, 'status reason', 'DEFERRED', 'UI_VISION_DEFERRED')
         else: finalize_ui_result(result, mcm_gating=mcm_gating)

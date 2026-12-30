@@ -17,7 +17,7 @@ def script_leak_gate(counts):
 _READ_ERRORS = (OSError, ValueError, _SE)
 _DECODE_ERRORS = (ValueError, _SE, _zerr, lzma.LZMAError)
 _FE = (OSError, *_DECODE_ERRORS)
-_PEXT = (".html", ".js", ".json")
+_PEXT = (".html", ".htm", ".js", ".json")
 _GP_TPL = _jl(
     '["MOJIBAKE_LEFT: %s corrupted/mojibake strings left","TAIWAN_TERM_DRIFT: %s non-unified strings left",'
     '"HALF_S2T_LEFT: %s half-converted strings left","EU_LATIN_LEFT: %s European diacritic strings left",'
@@ -310,31 +310,54 @@ def _desc_ini_values(sc):
             except (OSError, ValueError): pass
     return out
 _PRISMA_RX = tuple(re.compile(p, re.I | re.S) for p in _jl(
-    r'''["<(script|style)\\b[^>]*>.*?</\\1>",">([^<]{2,200})<","\\b(?:title|placeholder|aria-label)\\s*=\\s*\"([^\"]{2,160})\"",'''
-    r'''"\\b(?:label|title|text|placeholder|header|button|description)\\s*[:=]\\s*[\"'`]([^\"'`\\\\]{2,120})[\"'`]"]'''
+    r'''["<(script|style)\\b[^>]*>.*?</\\1>",">([^<]{2,200})<",'''
+    r'''"\\b(?:title|placeholder|aria-label)\\s*=\\s*([\"\u0027])((?:\\\\.|(?!\\1)[^\\\\]){2,160})\\1",'''
+    r'''"\\b(?:label|title|text|placeholder|header|button|description)\\s*[:=]\\s*([\"\u0027`])((?:\\\\.|(?!\\1)[^\\\\]){2,160})\\1",'''
+    r'''"<!--.*?-->","<script\\b[^>]*>(.*?)</script>",'''
+    r'''"\"(?:\\\\.|[^\"\\\\\\n])*\"|\u0027(?:\\\\.|[^\u0027\\\\\\n])*\u0027|`(?:\\\\.|[^`\\\\])*`|/\\*.*?\\*/|//[^\\n]*",'''
+    r'''"\\\\(?:u([0-9a-f]{4})|u\\{([0-9a-f]{1,5})\\}|(.))",'''
+    r'''"(?:^|/)(?:zh[-_](?:tw|hant)(?:[-_][a-z]+)?|cht)(?:[./]|$)"]'''
 ))
+_PRISMA_M = _jl(
+    '{"skip":["package.json","manifest.json","tsconfig.json"],"en":["en.json","en-us.json","en_us.json"],'
+    '"ld":["/locales/en/","/locales/en-us/","/locales/en_us/"],'
+    '"esc":{"n":"\\n","r":"\\r","t":"\\t","b":"\\b","f":"\\f","\\\\":"\\\\","\\"":"\\"","\'":"\'","`":"`","/":"/"}}'
+)
+def _prisma_unesc(s):
+    return _PRISMA_RX[7].sub(lambda m: chr(int(m[1] or m[2], 16)) if (m[1] or m[2]) else _PRISMA_M['esc'].get(m[3], m[3]), s) if '\\' in s else s
+def _prisma_js(src):
+    return [_prisma_unesc(m[2]) for m in _PRISMA_RX[3].finditer(_PRISMA_RX[6].sub(lambda m: m[0] if m[0][:1] in '"\'`' else ' ', src))]
 def _fomod_auto_defaulted(sc):
     return [{'mod': m, 'groups': gs} for m in (ga(sc, "enabled") or ())
         if ga(sc, "ctx") and ga(sc.ctx, "mo2") and isf(rec := mp(sc.ctx, m, ".modops-install.json"))
         and (gs := gl(read_json_or(rec, {}), "auto_defaulted_groups"))]
 def _scan_prisma_views(sc, font_glyphs):
-    views = {r: v for r, v in sitems(_attr(sc, "winners")) if wraps(r, "prismaui/views/", _PEXT)}
+    views = {}
     if ga(sc, "ctx") and ga(sc.ctx, "mo2"):
         for mod, root in (*((m, mp(sc.ctx, m)) for m in ga(sc, "enabled") or ()), ("(overwrite)", m2(sc.ctx, "overwrite"))):
             if isd(vdir := root / "PrismaUI/views"):
                 views.update({slcf(relp(p, root)): (mod, p) for p in sorted(vdir.rglob("*")) if isf(p) and cf_end(p.name, _PEXT)})
+    views.update({r: v for r, v in sitems(_attr(sc, "winners")) if wraps(r, "prismaui/views/", _PEXT)})
     en_leaks = []
     tofu = []
-    all_g = og(font_glyphs, "all")
+    all_g = og(font_glyphs, "all") or og(font_glyphs, "ui")
     for rel, (mod, path) in sitems(views):
+        if rel.endswith(".json") and ((bn := rel.rsplit("/", 1)[-1]) in _PRISMA_M["skip"] or ((ld := (
+                rel.split("/locales/", 1)[0] + "/locales/" if any_in(_PRISMA_M["ld"], rel)
+                else rel.rsplit("/", 1)[0] + "/" if bn in _PRISMA_M["en"] else ""))
+                and any(o.endswith(".json") and o.startswith(ld) and _PRISMA_RX[8].search(o[len(ld):]) for o in views))):
+            continue
         try: raw = rtext_s(path)
         except OSError: continue
-        txts = ((*_PRISMA_RX[1].findall(c := _PRISMA_RX[0].sub(" ", raw)), *_PRISMA_RX[2].findall(c)) if rel.endswith(".html")
-            else list(_json_str_leaves(try_or(lambda r=raw: _jloads(r), None, ValueError))) if rel.endswith(".json") else _PRISMA_RX[3].findall(raw))
+        txts = ([*_PRISMA_RX[1].findall((clean := _PRISMA_RX[0].sub(" ", (no_c := _PRISMA_RX[4].sub(" ", raw))))),
+            *(_prisma_unesc(m[2]) for m in _PRISMA_RX[2].finditer(clean)),
+            *(t for sb in _PRISMA_RX[5].findall(no_c) for t in _prisma_js(sb))] if rel.endswith(_PEXT[:2])
+            else list(_json_str_leaves(try_or(lambda r=raw: _jloads(r), None, ValueError))) if rel.endswith(".json") else _prisma_js(raw))
         for t in uniq(s.strip() for s in txts if s.strip()):
             if tr.classify(t) in _QT1 and not _tra_keep_source_reason(t) and not _tra_is_translation_key(t):
                 ap_d(en_leaks, "code mod file text", "PRISMA_ENGLISH_LEAK", mod, rel, t)
-            if all_g is not None and (cjk := j0(c for c in t if ord(c) >= 0x2E80)) and (gone := _con_missing_glyphs(cjk, all_g)):
+            if all_g is not None and (cjk := j0(c for c in t if 0x2E80 <= (cp := ord(c)) <= 0x9FFF
+                    or 0xF900 <= cp <= 0xFAFF or 0x20000 <= cp <= 0x323AF)) and (gone := _con_missing_glyphs(cjk, all_g)):
                 ap_d(tofu, "code mod file missing text", "PRISMA_TOFU_GLYPH", mod, rel, j0(gone), t)
     return mk("files english_leaks tofu_glyphs", len(views), en_leaks, tofu)
 @_tra_owner_terms.one_stat_per_run()

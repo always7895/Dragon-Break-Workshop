@@ -254,12 +254,24 @@ _PARSE_Z = (ValueError, _SE, _zerr)
 @lru_cache(maxsize=4096)
 def _inspect_save_cached(path, mtime_ns, size, change_ns):
     try:
-        r = _ess_masters((raw := rbytes(path)), strict_v12=True)
+        raw = rbytes(path)
         pap = None
         w, ht, comp = _up('<IIH', raw, 7 + (h0 := u32(raw, 13)))
-        ul, cl = _up('<II', raw, (bo := 17 + h0 + w * ht * 4))
-        pk = raw[bo + 8:bo + 8 + cl]
-        if lgt((body := _zdec(pk) if comp == 1 else _lz4_decode(pk, ul)), (fp := 5 + u32(body, 1))) and (lgt(body, fp + 4) or any(body[fp:])):
+        bo = 17 + h0 + w * ht * 4
+        if comp == 0:
+            r = _ess_masters(raw, strict_v12=False)
+            _sv(r['version'] != 12 or h0 < 36 or not 0 < w * ht <= 8388608 or not 70 <= r['form_version'] <= 100
+                or lne(cfs((ap_ := r['full'] + r['light'])), len(ap_)), 'invalid save')
+            body = raw[bo:]
+        elif comp in (1, 2):
+            r = _ess_masters(raw, strict_v12=True)
+            ul, cl = _up('<II', raw, bo)
+            _sv(bo + 8 + cl > len(raw), 'truncated save body')
+            pk = raw[bo + 8:bo + 8 + cl]
+            _sv(lne((body := _zdec(pk) if comp == 1 else _lz4_decode(pk, ul)), ul), 'save body length mismatch')
+        else:
+            _sv(True, 'unsupported save compression')
+        if lgt(body, (fp := 5 + u32(body, 1))) and (lgt(body, fp + 4) or any(body[fp:])):
             _sv(llt(body, fp + 100), 'truncated FileLocationTable')
             if any((flt := _up('<25I', body, fp))[:10]):
                 o = flt[5] - bo
@@ -1787,15 +1799,24 @@ def _walk_files(folder, *, clock, deadline):
     return (paths, uncertain, False)
 
 def _vfs_fingerprint(sources, order, enabled_plugins):
-    h = _h256(enc_u(_jd([PARSER_VERSION, list(order), sorted(enabled_plugins)], separators=_QT133)))
+    ep = sorted(enabled_plugins) if isinstance(enabled_plugins, (set, frozenset)) else list(enabled_plugins)
+    h = _h256(enc_u(_jd([PARSER_VERSION, list(order), ep], separators=_QT133)))
     dl = mono() + 30.0
-    for label, folder in sources:
-        if _rdir(folder):
-            items, errs, to = _walk_files(folder, clock=mono, deadline=dl)
-            if errs or to:
-                return
-            h.update(enc_u('\n' + label + j0(('\0{}:{}:{}'.format(r, st.st_size, st.st_mtime_ns) for r, fp in sorted(items)
-                if r.endswith(('.nif', '.dds', '.bsa', '.ba2', '.esp', '.esm', '.esl')) and (st := _try(None, fp.stat))))))
+    try:
+        for label, folder in sources:
+            if _rdir(folder):
+                items, errs, to = _walk_files(folder, clock=mono, deadline=dl)
+                if errs or to:
+                    return None
+                parts = ['\n', label]
+                for r, fp in sorted(((slcf(r), fp) for r, fp in items)):
+                    if mono() > dl:
+                        return None
+                    st = fp.stat()
+                    parts.append('\0{}:{}:{}'.format(r, st.st_size, st.st_mtime_ns))
+                h.update(enc_u(j0(parts)))
+    except OSError:
+        return None
     return h.hexdigest()
 
 _UNREACH_RULES = _jl(
@@ -2657,12 +2678,14 @@ def _mcmu_overwrite_off(text):
 _CE_DIRS = _jl('{"skse":[1,"Plugins","skse/plugins/",1,""],"prismaui":[2,"libs","prismaui/libs/",0,""],"scripts":[4,"","scripts/",0,".pex"]}')
 
 def _ce_scan_root(root):
-    res = _jl('[[],[],[],[],[],[]]')
+    res = _jl('[[],[],[],[],[],[],[]]')
     for e in _scandir(root):
         lo = ncf(e)
         if isf_ns(e):
             if lo.endswith(PLUGIN_EXTS):
                 ap(res[0], lo, p_ent(e))
+            elif lo.endswith('.bsa'):
+                ap(res[6], lo, p_ent(e))
         elif isd_ns(e):
             p = p_ent(e)
             if (spec := _CE_DIRS.get(lo)):
@@ -2686,7 +2709,8 @@ _CE_DLL_RULES = _jl(
 
 def audit_live_counterexamples(mods_dir, enabled_mods, *, overwrite_dir=None):
     pl_won, skse_all, prisma_won, ctrl_won, pex, oar_won = _jl('[{},{},{},{},{},{}]')
-    for row in pmap(_ce_scan_root, _mod_roots(mods_dir, enabled_mods, overwrite_dir)):
+    rows = pmap(_ce_scan_root, _mod_roots(mods_dir, enabled_mods, overwrite_dir))
+    for row in rows:
         for dst, src in zip((pl_won, skse_all, prisma_won, ctrl_won, pex, oar_won), row):
             dst.update(src)
     skse = {k.rsplit('/', 1)[1]: p for k, p in skse_all.items() if k.count('/') == 2}
@@ -2710,9 +2734,10 @@ def audit_live_counterexamples(mods_dir, enabled_mods, *, overwrite_dir=None):
         (has('Paraglider.dll') and 'paragliding.esp' not in pl_won, 'CE-L7', 'Paraglider.dll without Paragliding.esp'),
         (has('NavmeshInfoCrashFix.ini') and try_or(lambda: (
             (cp := _CfgParser(strict=False, interpolation=None, inline_comment_prefixes=_QT137)),
-            cp.read_string(_ce_text(skse['navmeshinfocrashfix.ini'])),
-            any((cp.get(s, k, fallback='').strip().lower() in _QT16 for s, k in _QT302 if cp.has_section(s))),
-        )[2], False, _CfgErr), 'CE-L7', 'NavmeshInfoCrashFix.ini enables the visual debugger or HUD banner'),
+            cp.read_string(_ce_text(skse['navmeshinfocrashfix.ini']).lstrip('\ufeff')),
+            (secs := {cf(sn): sn for sn in cp.sections()}),
+            any((cp.get(secs[cf(s)], k, fallback='').strip().lower() in _QT16 for s, k in _QT302 if cf(s) in secs)),
+        )[3], False, _CfgErr), 'CE-L7', 'NavmeshInfoCrashFix.ini enables the visual debugger or HUD banner'),
         (has('MCM-Unlocked.dll') and not (has('MCM-Unlocked.ini') and _mcmu_overwrite_off(_ce_text(skse['mcm-unlocked.ini']))),
          'CE-L8', 'MCM-Unlocked.dll active without MCM-Unlocked.ini [General] bOverwriteInvalidScripts = 0'),
     ):
@@ -2722,11 +2747,12 @@ def audit_live_counterexamples(mods_dir, enabled_mods, *, overwrite_dir=None):
         if wraps(rel, 'skse/plugins/skypatcher/', '.ini') and (n := sum((sp_english(m) for ln in _ce_text(p).split('\n')
             if nsw(ln.lstrip(), _QT1072) for m in SP_FULLNAME.findall(ln)))):
             add('CE-L3', '{}: {} English fullName= token(s)'.format(rel, n))
-    oar_cfg = [(k, p) for k, p in oar_won.items() if k.endswith('/config.json')]
-    parents = {k.rsplit('/', 1)[0]: read_json_dict(p) for k, p in oar_cfg if k.count('/') == 6}
-    for rel, p in oar_cfg:
-        if rel.count('/') == 7:
-            known = {gnm(c) for c in gseq(gd(parents, rel.rsplit('/', 2)[0]), 'conditionPresets') if is_dict(c)}
+    oar_cfg = [(k, p, pre + '/openanimationreplacer/' + tail.split('/', 1)[0], tail.count('/')) for k, p in oar_won.items()
+        if k.endswith('/config.json') and '/openanimationreplacer/' in k for pre, tail in (k.split('/openanimationreplacer/', 1),)]
+    parents = {r: read_json_dict(p) for _, p, r, d in oar_cfg if d == 1}
+    for rel, p, root, d in oar_cfg:
+        if d >= 2:
+            known = {gnm(c) for c in gseq(gd(parents, root), 'conditionPresets') if is_dict(c)}
             if (miss := sorted({str(n) for n in _oar_presets(read_json_dict(p)) if n not in known})):
                 add('CE-L4', '{}: PRESET {} missing from parent config.json'.format(rel, miss))
     if ctrl_won:
@@ -2737,7 +2763,10 @@ def audit_live_counterexamples(mods_dir, enabled_mods, *, overwrite_dir=None):
         if has(dll):
             add('CE-L5', dll + ' hijacks right mouse button')
     bsas = {}
+    bsa_lock = threading.Lock()
+    bsa_ordered = [(bn[:-4], bp) for _, bn, bp in sorted({bn: (-i, bn, bp) for i, row in enumerate(rows) for bn, bp in row[6]}.values())]
     allow = {(gcf(r, 'plugin'), gcf(r, 'script')) for r in gt(read_json_or(CONFIG_DIR / 'log-gate-allowlists.json', {}), 'startup_modal_allowlist')}
+    _modal_err = (*READ_ERRORS, ArchiveUnverified, *_PARSE_Z, IndexError)
 
     def _one_modal(plug):
         try:
@@ -2752,40 +2781,55 @@ def audit_live_counterexamples(mods_dir, enabled_mods, *, overwrite_dir=None):
                             vm += sub.get(b'VMAD', b'')
                 return (intro, vm)
             intro, vm = _memo(_MODAL_MEMO, plug, _scan)
+            st = stemcf(plug)
             for name in sorted(smap(dec_u, re.findall(b'[A-Za-z_]\\w{2,}', vm)) if intro else ()):
                 if (ncf(plug), (nc := cf(name))) not in allow:
                     if (p := pex.get((sr := 'scripts/%s.pex' % nc))):
-                        data = rbytes(p)
+                        data = _try(None, rbytes, p, err=_modal_err)
                     else:
                         data = None
-                        for b in plug.parent.glob('*.bsa'):
-                            if b not in bsas:
-                                bsas[b] = by_cfn(bsa_inventory(b))
-                            if (r := bsas[b].get(sr)):
-                                with b.open('rb') as h:
-                                    data = bsa_member_data(h, r, fsz(b))
-                                break
+                        for bstem, b in bsa_ordered:
+                            if _bsa_hit(bstem, st) or b.parent == plug.parent:
+                                with bsa_lock:
+                                    if (inv := bsas.get(b)) is None:
+                                        bsas[b] = (inv := _try({}, lambda: by_cfn(bsa_inventory(b)), err=_modal_err))
+                                if (r := inv.get(sr)):
+                                    try:
+                                        with b.open('rb') as h:
+                                            data = bsa_member_data(h, r, fsz(b))
+                                        break
+                                    except _modal_err:
+                                        continue
                     if data is not None:
-                        fns = defaultdict(list)
-                        for fn, calls, *_ in __import__('modops_translate')._pex_parse(data)[0]:
-                            fns[cf(fn)] += [a for op, a in calls if op == 23 and lgt(a, 1)]
-                        front = set(CE_ROOTS) & fns.keys()
-                        seen = set()
-                        for _ in range(3):
-                            if any((cfeq(a[0], 'show') and (m := _QR2001.fullmatch(a[1])) and CE_INTRO.search(m[1]) for f in front for a in fns[f])):
-                                return '{}: {} shows a modal intro MESG at startup'.format(plug.name, name)
-                            seen |= front
-                            front = {cfk(a, 0) for f in front for a in fns[f] if cfeq(a[1], 'self')} - seen
-        except (*READ_ERRORS, IndexError):
+                        try:
+                            fns = defaultdict(list)
+                            for fn, calls, *_ in __import__('modops_translate')._pex_parse(data)[0]:
+                                fns[cf(fn)] += [a for op, a in calls if op == 23 and lgt(a, 1)]
+                            front = set(CE_ROOTS) & fns.keys()
+                            seen = set()
+                            for _ in range(3):
+                                if any((cfeq(a[0], 'show') and (m := _QR2001.fullmatch(a[1])) and CE_INTRO.search(m[1]) for f in front for a in fns[f])):
+                                    return '{}: {} shows a modal intro MESG at startup'.format(plug.name, name)
+                                seen |= front
+                                front = {cfk(a, 0) for f in front for a in fns[f] if cfeq(a[1], 'self')} - seen
+                        except _modal_err:
+                            continue
+        except _modal_err:
             pass
     for h in lflt(None, pmap(_one_modal, [p for p in pl_won.values() if nsw(ncf(p), 'modops - ')])):
         add('CE-L9', h)
-    need = {n: rel for rel, p in oar_won.items() if rel.endswith(_QT13) for n in _QR142.findall(_ce_text(p))}
+    need = {}
+    for rel, p in oar_won.items():
+        if rel.endswith(_QT13):
+            for n in suniq(_QR142.findall(_ce_text(p))):
+                if (nk := cf(n)) + '.dll' not in skse:
+                    push(need, nk, (rel, n))
     for k, dll in skse.items():
         if need and k.endswith('.dll') and (raw := _try(b'', rbytes, dll).lower()):
-            need = {n: r for n, r in need.items() if enc_u(n.lower()) not in raw}
-    for n, rel in sitems(need):
-        add('CE-L10', '{}: requiredPlugin {!r} is in no winning SKSE DLL'.format(rel, n))
+            need = {nk: v for nk, v in need.items() if enc_u(nk) + b'\x00' not in raw}
+    for _, rows_n in sitems(need):
+        for rel, n in sorted(rows_n):
+            add('CE-L10', '{}: requiredPlugin {!r} is in no winning SKSE DLL'.format(rel, n))
     return out
 
 def live_counterexamples(ctx):
@@ -2860,10 +2904,14 @@ def route_overwrite_runtime(ctx, *, dry_run=False, include_ffc=True):
     pfxs = (*(_OW_RUNTIME_PFX if include_ffc else _OW_RUNTIME_PFX[:2]), *_OW_BACKUP_PFX)
     rt_dir = mp(ctx, RUNTIME_OUTPUT_MOD)
     bak_dir = m2(ctx, 'modops/backups/sseedit-backups')
+    ow_a = Path(_pabs(ow))
     rt = False
-    for p in sorted(grglob(ow)):
-        if _rfile(p) and (low := cf((rel := relp(p, ow)))).startswith(pfxs):
-            rt |= _move_ow_rt(p, rel, low, rt_dir, bak_dir, out, dry_run)
+    for dp, dns, fns in os.walk(ow, followlinks=False):
+        dns[:] = sorted((d for d in dns if not is_link(Path(dp, d))))
+        for fn in sorted(fns):
+            p = Path(dp, fn)
+            if _rfile(p) and Path(_pabs(p)).is_relative_to(ow_a) and (low := cf((rel := relp(p, ow)))).startswith(pfxs):
+                rt |= _move_ow_rt(p, rel, low, rt_dir, bak_dir, out, dry_run)
     if rt and not dry_run:
         _finish_rt(ctx, rt_dir)
     if not dry_run and (out['routed'] or out['backed_up']):
@@ -3504,7 +3552,11 @@ def build_seq_overrides(ctx, order, visible, *, out_dir=None, have_assets=None):
         and nany((wraps(a, 'sound/voice/%s/' % pk, _AUD_EXTS) for a in hcf))])
 
 _BOS_NIF_RX = _rc(r'(?i)(?:data[\\/])?(?:meshes[\\/])?[a-z0-9_./\\\- ]+\.nif')
-_PBR_TEX_KEYS = frozenset('diffuse normal rmaos cnr parallax emissive subsurface coat_normal'.split())
+_PBR_TEX_KEYS = frozenset(
+    'diffuse normal glow emissive rmaos cnr parallax cubemap subsurface coat coat_normal fuzz texture textures texture_path pbr_texture base_texture'.split()
+)
+_PBR_SKIP_PFX = tuple('match exclude filter comment'.split())
+_PBR_SKIP_KEYS = frozenset('name description author'.split())
 _CREATURE_VOICE = tuple((
     'creature dragon animal monster draugr atronach spriggan troll wolf bear spider skeever chaurus falmer giant mammoth '
     'horse dog chicken cow goat deer elk fox horker mudcrab slaughterfish sabrecat icewraith wisp gargoyle dwemer automaton'
@@ -3526,26 +3578,36 @@ def _missing_bos_meshes(mods_dir, mods_low_to_high, have_nifs):
         for ln in map(str.strip, _try('', rtext_s, fp).splitlines()) if ln and vnin(ln, 0, ';#[')
         for m in _BOS_NIF_RX.finditer(ln.split('|', 1)[-1]) if (nif := _norm_asset_rel(m[0], 'meshes/')) not in have]
 
+_PBR_EXTS = tuple('.dds _n.dds _rmaos.dds _p.dds'.split())
+
 def _audit_pbr_jsons(mods_dir, mods_low_to_high, have_dds):
     have = smap(slcf, have_dds)
+    suf = {h[i + 1:] for h in have for i, ch in enumerate(h) if ch == '/'} | have
     out = []
 
     def walk(o, k=''):
         if is_dict(o):
             for ck, v in o.items():
-                yield from walk(v, cf(ck))
+                if not ((fk := cf(ck)).startswith(_PBR_SKIP_PFX) or fk in _PBR_SKIP_KEYS):
+                    yield from walk(v, fk)
         elif is_list(o):
             for it in o:
                 yield from walk(it, k)
-        elif is_text(o) and (s := o.strip()) and vne(s, 0, '*') and (cf_end(s, '.dds') or (k in _PBR_TEX_KEYS and ('/' in s or '\\' in s or '.' not in s))):
-            yield _norm_asset_rel(s, 'textures/', '.dds')
+        elif is_text(o) and (s := o.strip()) and not any_in('*?', s) and k in _PBR_TEX_KEYS and (raw := _norm_asset_rel(s, '')) and not raw.endswith('/'):
+            sub = raw[9:] if (has_t := raw.startswith('textures/')) else raw
+            if (is_d := sub.endswith('.dds')) or '.' not in sub.rsplit('/', 1)[-1]:
+                yield (sub, is_d, has_t)
     for rel, (mod, fp) in sitems(_win_mod_files(mods_dir, mods_low_to_high, ('PBRTextureSets', 'PBRNifPatcher'), '.json')):
         try:
             doc = _jl(rtext_s(fp))
         except _E_OV as exc:
             ap_d(out, 'code mod file path reason', 'PBR_INVALID_JSON', mod, rel, str(fp), _err(exc))
             continue
-        out += [mk('code mod file path texture', 'PBR_MISSING_DDS', mod, rel, str(fp), t) for t in suniq(walk(doc)) if t not in have]
+        for sub, is_d, has_t in suniq(walk(doc)):
+            exts = ('',) if is_d else _PBR_EXTS
+            pfxs = ('',) if is_d or sub.startswith('pbr/') else ('', 'pbr/')
+            if nany(('textures/' + p + sub + e in have for e in exts for p in pfxs)) and (has_t or nany((sub + e in suf for e in exts))):
+                ap_d(out, 'code mod file path texture', 'PBR_MISSING_DDS', mod, rel, str(fp), 'textures/' + (sub if is_d else sub + '.dds'))
     return out
 
 def repair_pbr_jsons(findings, *, dry_run=False, ctx=None):
@@ -3554,7 +3616,7 @@ def repair_pbr_jsons(findings, *, dry_run=False, ctx=None):
         bool(hidden and not dry_run and ctx is not None and _try(False, __import__('modops_tour').stale, ctx, 'pgpatcher', err=Exception)),
         bool(dry_run))
 
-def _scan_v1113_plugins(eff_order, visible, *, deleted_refs=None, want_xtel=True, want_alfr=True):
+def _scan_v1113_plugins(eff_order, visible, *, deleted_refs=None, want_xtel=True, want_alfr=True, skip_refs=False):
     del_refs = set(deleted_refs or ())
     xtels = {}
     lands = {}
@@ -3562,32 +3624,36 @@ def _scan_v1113_plugins(eff_order, visible, *, deleted_refs=None, want_xtel=True
 
     def fks(k):
         return '%s:%06X' % k
+    top = (b'QUST',) if skip_refs else (b'CELL', b'WRLD') if not want_alfr else (b'CELL', b'WRLD', b'QUST')
     for pk, _pp, buf, sz, hd, ns in _each_plugin(eff_order, visible):
         xy = None
-        for at, tg, fl, f, re_, wk, _cc in iter_records(buf, sz, hd['start'], with_grup=2):
-            if f and not fl & 4096:
-                rk = _fref(ns, f)
-                if tg in {b'REFR', b'ACHR'}:
-                    if fl & 32:
-                        del_refs.add(rk)
-                        xtels.pop(rk, None)
-                    else:
-                        del_refs.discard(rk)
-                        if want_xtel and tg == b'REFR' and (xt := _sub1(buf, at, re_, fl, b'XTEL')) and lge(xt, 16):
-                            xtels[rk] = (pk, _fref(ns, u32(xt)), f32(xt, 12))
-                elif want_xtel and wk is not None and not fl & 32 and tg in {b'CELL', b'LAND'}:
-                    if tg == b'CELL':
-                        xy = _up('<ii', xc) if (xc := _sub1(buf, at, re_, fl, b'XCLC')) and lge(xc, 8) else None
-                    elif xy and (vh := _sub1(buf, at, re_, fl, b'VHGT')) and lge(vh, 1093):
-                        _r = f32(vh)
-                        ds = _up('<1089b', vh, 4)
-                        lands[_fref(ns, wk), *xy] = (pk, lmap(ig(32), (g := [[(cur := (_r := _r + ds[r])),
-                            *[(cur := cur + d) for d in ds[r + 1:r + 33]]] for r in range(0, 1089, 33)])), lmap(ig(0), g), g[32], g[0])
-                elif want_alfr and tg == b'QUST':
-                    if fl & 32:
-                        quests.pop(rk, None)
-                    elif (raw := _record_body(buf, at, re_, fl)):
-                        quests[rk] = (pk, [_fref(ns, u) for _, v in iter_subrecords(raw, wanted={b'ALFR'}) if lge(v, 4) and (u := u32(v))])
+        try:
+            for at, tg, fl, f, re_, wk, _cc in iter_records(buf, sz, hd['start'], top=top, with_grup=2):
+                if f and not fl & 4096:
+                    rk = _fref(ns, f)
+                    if tg in {b'REFR', b'ACHR'}:
+                        if fl & 32:
+                            del_refs.add(rk)
+                            xtels.pop(rk, None)
+                        else:
+                            del_refs.discard(rk)
+                            if want_xtel and tg == b'REFR' and (xt := _sub1(buf, at, re_, fl, b'XTEL')) and lge(xt, 16):
+                                xtels[rk] = (pk, _fref(ns, u32(xt)), f32(xt, 12))
+                    elif want_xtel and wk is not None and not fl & 32 and tg in {b'CELL', b'LAND'}:
+                        if tg == b'CELL':
+                            xy = _up('<ii', xc) if (xc := _sub1(buf, at, re_, fl, b'XCLC')) and lge(xc, 8) else None
+                        elif xy and (vh := _sub1(buf, at, re_, fl, b'VHGT')) and lge(vh, 1093):
+                            _r = f32(vh)
+                            ds = _up('<1089b', vh, 4)
+                            lands[_fref(ns, wk), *xy] = (pk, lmap(ig(32), (g := [[(cur := (_r := _r + ds[r])),
+                                *[(cur := cur + d) for d in ds[r + 1:r + 33]]] for r in range(0, 1089, 33)])), lmap(ig(0), g), g[32], g[0])
+                    elif want_alfr and tg == b'QUST':
+                        if fl & 32:
+                            quests.pop(rk, None)
+                        elif (raw := _record_body(buf, at, re_, fl)):
+                            quests[rk] = (pk, [_fref(ns, u) for _, v in iter_subrecords(raw, wanted={b'ALFR'}) if lge(v, 4) and (u := u32(v))])
+        except _READ_Z:
+            continue
     return mk('xtel seams alfr deleted_refs',
         [{**mk('code plugin ref target', code, pk, fks(rk), fks(tgt)), **ex} for rk, (pk, tgt, dz) in sitems(xtels) for cond, code, ex in (
             (tgt in del_refs, 'XTEL_DELETED_TARGET', {}),
@@ -3602,39 +3668,58 @@ def _scan_v1113_plugins(eff_order, visible, *, deleted_refs=None, want_xtel=True
 def _audit_xtel_and_vhgt(eff_order, visible, *, deleted_refs=None):
     return pick_k(_scan_v1113_plugins(eff_order, visible, deleted_refs=deleted_refs, want_alfr=False), ('xtel', 'seams', 'deleted_refs'))
 
-def _audit_qust_alfr(eff_order, visible, deleted_refs=None):
-    return _scan_v1113_plugins(eff_order, visible, deleted_refs=deleted_refs, want_xtel=False)['alfr']
+def _audit_qust_alfr(eff_order, visible, deleted_refs=None, *, _precomputed_refs=False):
+    return _scan_v1113_plugins(eff_order, visible, deleted_refs=deleted_refs, want_xtel=False, skip_refs=_precomputed_refs)['alfr']
 
 def audit_voice_fuz_headers(mods_dir, mods_low_to_high, bsa_files=()):
     out = []
 
     def add(c, m, f, r, k='reason'):
         out.append({'code': c, 'mod': m, 'file': f, k: r})
-    for rel, (mod, fp) in sitems(_win_mod_files(mods_dir, mods_low_to_high, ('sound',), _AUD_EXTS)):
-        if (sz := _try(-1, fsz, fp)) <= 0:
-            add('AUDIO_EMPTY_FILE', mod, rel, 'ZERO_BYTE_AUDIO')
-        elif rel.endswith('.fuz'):
-            if llt((hdr := _try(b'', rbytes, fp)[:12]), 12) or hdr[:4] != b'FUZE':
-                add('FUZ_BAD_HEADER', mod, rel, 'INVALID_FUZE_MAGIC')
-            else:
-                if (lip := u32(hdr, 8)) == 0 and rel.startswith('sound/voice/') and not any_in(_CREATURE_VOICE, rel):
-                    add('FUZ_ZERO_LIP', mod, rel, 0, 'lip_size')
-                if 12 + lip >= sz:
-                    add('AUDIO_EMPTY_FILE', mod, rel, 'FUZ_NO_AUDIO_PAYLOAD')
-    return out + [mk('code mod file reason', 'AUDIO_EMPTY_FILE', pn_of(b), slcf(e['name']), 'ZERO_BYTE_BSA_AUDIO')
-        for b in bsa_files for e in _try((), bsa_inventory, b, err=ArchiveUnverified)
-        if cf_end(e['name'], _AUD_EXTS) and g0(e, 'length') == 0]
+    loose_win = _win_mod_files(mods_dir, mods_low_to_high, ('sound',), _AUD_EXTS)
+    for rel, (mod, fp) in sitems(loose_win):
+        try:
+            if (sz := fsz(fp)) <= 0:
+                add('AUDIO_EMPTY_FILE', mod, rel, 'ZERO_BYTE_AUDIO')
+            elif rel.endswith('.fuz'):
+                with fp.open('rb') as h:
+                    hdr = h.read(12)
+                if llt(hdr, 12) or hdr[:4] != b'FUZE':
+                    add('FUZ_BAD_HEADER', mod, rel, 'INVALID_FUZE_MAGIC')
+                else:
+                    if (lip := u32(hdr, 8)) == 0 and rel.startswith('sound/voice/') and not any_in(_CREATURE_VOICE, rel):
+                        add('FUZ_ZERO_LIP', mod, rel, 0, 'lip_size')
+                    if 12 + lip >= sz:
+                        add('AUDIO_EMPTY_FILE', mod, rel, 'FUZ_NO_AUDIO_PAYLOAD')
+        except OSError as exc:
+            add('AUDIO_READ_ERROR', mod, rel, _err(exc))
+    bsa_win = {slcf(e['name']).lstrip('/'): (pn_of(b), g0(e, 'length') & 1073741823) for b in bsa_files
+        for e in _try((), bsa_inventory, b, err=(*READ_ERRORS, ArchiveUnverified)) if cf_end(e['name'], _AUD_EXTS)}
+    return out + [mk('code mod file reason', 'AUDIO_EMPTY_FILE', bmod, rel, 'ZERO_BYTE_BSA_AUDIO')
+        for rel, (bmod, blen) in sitems(bsa_win) if blen == 0 and rel not in loose_win]
 
-def run_v1113_static_gates(ctx, eff_order, visible, have_nifs, have_dds, *, dr_report=None, deleted_refs=None):
-    bos = _missing_bos_meshes((mods_dir := mp(ctx)), (ord_mods := ordered_mods(ctx.profile_dir) if ga(ctx, 'profile_dir')
-        and isf(pf(ctx, 'modlist.txt')) else []), have_nifs)
-    pbr = _audit_pbr_jsons(mods_dir, ord_mods, have_dds)
-    xt, sm, al = gv(_scan_v1113_plugins(eff_order, visible, deleted_refs=deleted_refs), 'xtel seams alfr')
-    return mk('schema ok udr seq bos_missing pbr_issues xtel_issues land_seams fuz_issues quest_alias_issues findings',
-        'modops.v1113-static-gates.v1', not (findings := [*bos, *pbr, *xt, *sm, *(fuz := audit_voice_fuz_headers(mods_dir, ord_mods)), *al]),
+def run_v1113_static_gates(ctx, eff_order, visible, have_nifs=None, have_dds=None, *, dr_report=None, deleted_refs=None):
+    mods_dir = mp(ctx)
+    ord_mods = ordered_mods(ctx.profile_dir) if ga(ctx, 'profile_dir') and isf(pf(ctx, 'modlist.txt')) else []
+    bos = _missing_bos_meshes(mods_dir, ord_mods, have_nifs) if have_nifs else []
+    pbr = _audit_pbr_jsons(mods_dir, ord_mods, have_dds) if have_dds else []
+    xt, sm, dr = gv(_audit_xtel_and_vhgt(eff_order, visible, deleted_refs=deleted_refs), 'xtel seams deleted_refs')
+    al = _audit_qust_alfr(eff_order, visible, deleted_refs=dr, _precomputed_refs=True)
+    p_st = smap(stcf, eff_order)
+    bsas = [p for _, p in sorted({ncf(p): (i, p) for i, m in enumerate(ord_mods) for p in _ls(Path(mods_dir, m), '*.bsa')}.values())
+        if not p_st or any((_bsa_hit(stemcf(p), s) for s in p_st))]
+    fuz = audit_voice_fuz_headers(mods_dir, ord_mods, bsas)
+    hw_d = {**as_dict(ga(ctx, '_hw_policy')),
+        **gmap(as_dict(ga(ctx, 'profile_dir') and read_json_or(pf(ctx, 'modops-hardware-report.json'), {})), 'display')}
+    ui_vp = _try(None, lambda: __import__('modops_uiqa').lint_ui_viewport_bounds(mods_dir, ord_mods,
+        gi0(hw_d, 'width') or 1920, gi0(hw_d, 'height') or 1080), err=Exception)
+    mpins = _try(None, lambda: __import__('modops_sources').lint_mirror_pins(), err=Exception)
+    findings = [*bos, *pbr, *xt, *sm, *fuz, *al, *gseq(as_dict(ui_vp), 'violations'), *gseq(as_dict(mpins), 'errors')]
+    return mk('schema ok udr seq bos_missing pbr_issues xtel_issues land_seams fuz_issues quest_alias_issues ui_viewport mirror_pins findings',
+        'modops.v1113-static-gates.v1', not findings,
         build_udr_undelete_patch(ctx, dr_report, eff_order, visible) if dr_report is not None else None,
-        build_seq_overrides(ctx, eff_order, visible, have_assets=set(have_nifs) | set(have_dds)),
-        bos, pbr, xt, sm, fuz, al, findings)
+        build_seq_overrides(ctx, eff_order, visible, have_assets=(set(have_nifs or ()) | set(have_dds or ())) or None),
+        bos, pbr, xt, sm, fuz, al, ui_vp, mpins, findings)
 
 def watched(ctx, entries):
     config = (root := REPO_ROOT) / 'config'

@@ -221,27 +221,25 @@ def unquarantine_outputs(ctx, mods):
     update_quarantine_file(pf(ctx, 'modops-quarantine.json'), lambda d: [d.pop(k, None) for k in list(d) if cf(k) in keys])
 _BSOD_QUERY = "*[System[Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] and (EventID=1001 or EventID=1019) and TimeCreated[timediff(@SystemTime) <= %d]]]"
 
+def _wevt_xml(q, limit=40):
+    (api := wdll('wevtapi')).EvtQuery.restype = _cvp
+    if not (query := _cvp(api.EvtQuery(None, 'System', q, 513))):
+        raise ctypes.WinError(_gle())
+    raw_ev, ev_h, sz, txt_b = [], _cvp(), _culong(), _cub(8192)
+    try:
+        while llt(raw_ev, limit) and api.EvtNext(query, 1, _byr(ev_h), 1500, 0, _byr(sz)):
+            done = api.EvtRender(None, ev_h, 1, _csz(txt_b), txt_b, _byr(sz), _byr(_culong()))
+            err = _gle()
+            api.EvtClose(ev_h)
+            if not done: raise ctypes.WinError(err)
+            raw_ev.append(txt_b.value)
+        if llt(raw_ev, limit) and (err := _gle()) != 259: raise ctypes.WinError(err)
+    finally: api.EvtClose(query)
+    return raw_ev
+
 def bsod_preflight_warning(days=7, *, read=None, scan=None):
     try:
-        if read is None:
-            (api := wdll('wevtapi')).EvtQuery.restype = _cvp
-            if not (query := _cvp(api.EvtQuery(None, 'System', _BSOD_QUERY % (int(days) * 86400000), 513))):
-                raise ctypes.WinError(_gle())
-            raw_ev = []
-            ev_h = _cvp()
-            sz = _culong()
-            txt_b = _cub(8192)
-            try:
-                while llt(raw_ev, 40) and api.EvtNext(query, 1, _byr(ev_h), 1500, 0, _byr(sz)):
-                    done = api.EvtRender(None, ev_h, 1, _csz(txt_b), txt_b, _byr(sz), _byr(_culong()))
-                    err = _gle()
-                    api.EvtClose(ev_h)
-                    if not done: raise ctypes.WinError(err)
-                    raw_ev.append(txt_b.value)
-                if llt(raw_ev, 40) and (err := _gle()) != 259: raise ctypes.WinError(err)
-            finally: api.EvtClose(query)
-        else:
-            raw_ev = read(int(days))
+        raw_ev = _wevt_xml(_BSOD_QUERY % (int(days) * 86400000), 40) if read is None else read(int(days))
         crashes = []
         blamed = {}
         for event in map(ET.fromstring, raw_ev):
@@ -437,8 +435,11 @@ def disable_extra_dyndolod_resources(ctx, entries):
     return _disable_rows(modlist, rtext_s(modlist), extra) if extra and isf(modlist) else []
 
 def choose_preset(automation, free_ram_gb, *, policy=None):
-    return preset if (preset := automation.get('preset')) in _QT949 else dp if is_dict(policy) and (dp := policy.get('dyndolod_preset')) in _QT949 else 'High' if (free_ram_gb
-            or 0) >= float(automation.get('high_min_free_ram_gb', 24)) else 'Medium'
+    if (preset := automation.get('preset')) in _QT949: return preset
+    ram_p = ('High' if free_ram_gb >= float(automation.get('high_min_free_ram_gb', 24)) else 'Medium') if free_ram_gb is not None else None
+    dp = policy.get('dyndolod_preset') if is_dict(policy) else None
+    pol_p = 'Medium' if dp == 'Low' else dp if dp in _QT949 else None
+    return 'Medium' if 'Medium' in (ram_p, pol_p) else 'High' if 'High' in (ram_p, pol_p) else 'Medium'
 
 def ensure_xlodgen(ctx):
     if not ga(ctx, 'seven_zip'):
@@ -582,17 +583,19 @@ def autogen_lod(ctx, spec, hooks, *, snapshot, restore, free_ram_gb=None, execut
         return mk('status missing note', 'WAITING_FOR_NEXUS_CLICK', missing, 'DynDOLOD Standalone and Resources are Nexus-only; the click page lists them')
     if not execute:
         return {'status': 'NEEDS_GENERATION', 'fingerprint': fingerprint}
+    outside = work_base if not _abs((work_base := (Path(ctx.tools) if ga(ctx,
+        'tools') else ctx.mo2.with_name('ModOps-Tools')))).is_relative_to(_abs(ctx.mo2)) else ctx.mo2.with_name('ModOps-LodWork')
+    stage_ctx = ctx if outside == work_base else type('Ctx', (), {'tools': outside})()
     try:
-        paths['xlodgen'] = ensure_xlodgen(ctx)
+        x_exe = ensure_xlodgen(ctx)
+        paths['xlodgen'] = (toolpins.require('xlodgen', stage_standalone_tool(stage_ctx, x_exe), origin='staged copy')
+            if isf(x_exe) and _abs(x_exe).is_relative_to(_abs(ctx.mo2)) else x_exe)
     except (OSError, ValueError, _modops().ModopsError) as exc:
         paths['xlodgen'] = Path(sub2(DEFAULT_TOOLS, 'xlodgen', 'exe'))
         failed = failed or '拿不到 xLODGen（%s）' % _err(exc)
-    outside = work_base if not _abs((work_base := (Path(ctx.tools) if ga(ctx,
-        'tools') else ctx.mo2.with_name('ModOps-Tools')))).is_relative_to(_abs(ctx.mo2)) else ctx.mo2.with_name('ModOps-LodWork')
     for key in _QT8:
-        paths[key] = toolpins.require(key, stage_standalone_tool(ctx if outside == work_base else type('Ctx', (), {'tools': outside})(), paths[key]),
-            origin='staged copy')
-    pol = policy if is_dict(policy) else (modops_hardware.policy_for_ctx(ctx) if free_ram_gb is None and (is_dict(ga(ctx, '_hw_policy'))
+        paths[key] = toolpins.require(key, stage_standalone_tool(stage_ctx, paths[key]), origin='staged copy')
+    pol = policy if is_dict(policy) else (modops_hardware.policy_for_ctx(ctx) if (is_dict(ga(ctx, '_hw_policy'))
         or (ga(ctx, 'profile_dir') and isf(pf(ctx, 'modops-hardware-report.json')))) else None)
     preset = choose_preset(automation, free_ram_gb, policy=pol)
     rm_tree((work := (outside / 'lod-work')))
@@ -604,7 +607,13 @@ def autogen_lod(ctx, spec, hooks, *, snapshot, restore, free_ram_gb=None, execut
     dependents = lod_output_dependents(ctx)
     restamp = {}
     later = ['ModOps - CHT Fill', 'ModOps - Face Forward']
-    dependents += [p.name for name in later if isd(mods / name) for p in _plugins(mods / name) if p not in dependents]
+    seen_d = cfs(dependents)
+    for name in later:
+        if isd(mods / name):
+            for p in _plugins(mods / name):
+                if (pk := ncf(p)) not in seen_d:
+                    seen_d.add(pk)
+                    dependents.append(p.name)
     try:
         built = build_lod_tools(ctx, automation, paths, work, preset)
         skipped = {}
@@ -612,7 +621,7 @@ def autogen_lod(ctx, spec, hooks, *, snapshot, restore, free_ram_gb=None, execut
         def keep_terrain(why, tried=None):
             old = _out_mod(mods, 'xlodgen')
             result['reason'] = why + ('' if '地形 LOD 維持原狀' in why else '；遠處地形 LOD 維持原狀，其他 LOD 照常')
-            return mk('status reason mod tried', 'KEPT', result['reason'], old if isd(mods / old) else None, tried)
+            return mk('status reason mod tried', 'KEPT', result['reason'], old if old and isd(mods / old) else None, tried)
         if failed and sub2(due, 'xlodgen', 1):
             skipped['xlodgen'] = keep_terrain(failed, kept.get('tried'))
 
@@ -625,13 +634,13 @@ def autogen_lod(ctx, spec, hooks, *, snapshot, restore, free_ram_gb=None, execut
                 restamp[key] = _rec_p(mods, sub2(skipped, key, 'mod'))
             if key in skipped:
                 _c2 = results[key] = skipped[key]
-                was_dis = _enable_lod_mod(_c0, (mod_name := _c2['mod']))
-                if 'reused' in _c2:
+                was_dis = _enable_lod_mod(_c0, mod_name) if (mod_name := _c2['mod']) else False
+                if 'reused' in _c2 and mod_name:
                     if was_dis:
                         _c2['was_disabled'] = True
                     act = cfs(active_plugins_list(_c0))
-                    if was_dis or not (geq(state, 'status', 'CURRENT') and same and (cfo(g2(st_tools, key, 'mod')) == cf(mod_name
-                        or ''))) or any((ncf(p) not in act for p in _plugins(mods / mod_name))):
+                    if was_dis or not (geq(state, 'status', 'CURRENT') and same and (cfo(g2(st_tools, key, 'mod')) == cf(mod_name))) or any(
+                        (ncf(p) not in act for p in _plugins(mods / mod_name))):
                         _reg(mod_name)
                 continue
             tdir = vp(tool, 'exe').parent
