@@ -1,1282 +1,686 @@
-"""Deterministic randomized property-based regression tests mined from git log (W13..W36.5).
-
-Uses only Python stdlib random (fixed seeds) plus minimal shrinking helpers.
-Zero third-party dependencies and zero writes outside temporary directories.
-"""
-from fixture import pn, po, put, rbytes, rtxt, wjson, md, ae, ain, at
-import json
-import os
-import random
-import struct
-import tempfile
-import threading
-import unittest
-import zlib
+"""Deterministic randomized property-based regression tests mined from git log (W13..W36.5)."""
+from fixture import pn, po, put, rbytes, rtxt, wjson, md, ae, at
+import contextlib, itertools, json, os, random, re, struct, tempfile, threading, unittest, zlib
 from pathlib import Path
-from types import SimpleNamespace
-from unittest import mock
-
-import fixture
-from _helpers import (
-    U32, bsa_file, group, group as _grup, plugin_bytes, record, record as _rec,
-    sub, sub as _sub, tes4_raw as _tes4, write_bsa as _write_bsa_v105,
-)
-import modops
-import modops_add as madd
-import modops_autodebug as mad
-import modops_compat_patches as mcp
-import modops_conflict_patch as cp
-import modops_conflict_rules as cr
-import modops_fastpath as fp
-import modops_finalscan as fscan
-import modops_gui_run as mgr
-import modops_lod as mlod
-import modops_model_translate as mmt
-import modops_owner_click as moc
-import modops_rules as mrules
-import modops_s2twp as s2t
-import modops_saves as msaves
-import modops_shared as mshared
-import modops_size as msize
-import modops_sort as msort
-import modops_sources as msrc
-import modops_stability as mstab
-import modops_translate as mtr
-import modops_vfs_engine as vfs
-import modops_worldqa as mwq
+from types import SimpleNamespace as NS
+from _helpers import U32, group as _grup, record as _rec, sub as _sub, tes4_raw as _tes4, write_bsa as _write_bsa_v105
+import modops, modops_add as madd, modops_autodebug as mad, modops_compat_patches as mcp, modops_conflict_patch as cp, modops_conflict_rules as cr
+import modops_fastpath as fp, modops_finalscan as fscan, modops_gui_run as mgr, modops_lod as mlod, modops_model_translate as mmt
+import modops_owner_click as moc, modops_rules as mrules, modops_s2twp as s2t, modops_saves as msaves, modops_shared as mshared, modops_size as msize
+import modops_sort as msort, modops_sources as msrc, modops_stability as mstab, modops_translate as mtr, modops_vfs_engine as vfs, modops_worldqa as mwq
 _jl = json.loads
+ME = modops.ModopsError
+pk = struct.pack
+
+@contextlib.contextmanager
+def _td():
+    with tempfile.TemporaryDirectory() as d:
+        yield Path(d)
+
+def _ar(exc, fn, *a, rx=None, **kw):
+    try:
+        fn(*a, **kw)
+    except exc as e:
+        if rx and not re.search(rx, str(e)):
+            raise AssertionError(f'{rx!r} not in {e!r}')
+        return e
+    raise AssertionError(f'{exc} not raised')
+
+def _wf(root, files):
+    for k, v in files.items():
+        put(root / k, v)
+
+def _p4(ms=(), fl=0, r=b''):
+    return _tes4(flags=fl, masters=ms, recs=r)
+
+def _pos(xs):
+    return {x: i for i, x in enumerate(xs)}
+
+def _scan_meta(files, *, own_master=False):
+    meta = {}
+    for p, raw in files:
+        if raw is not None:
+            put(p, raw)
+        recs = {}
+        with p.open('rb') as fh:
+            hdr = vfs.read_tes4(fh, (sz := p.stat().st_size))
+            ms = [x.casefold() for x in hdr['masters']] + [(pk_ := p.name.casefold())]
+            for off, kind, flags, fid, end, _ in vfs.iter_records(fh, sz, hdr['start']):
+                recs[ms[fid >> 24] if own_master else 'skyrim.esm', fid & 16777215, kind] = (off, end, flags)
+        meta[pk_] = {'path': p, 'name': p.name, 'masters': hdr['masters'], 'masters_set': {m.casefold() for m in hdr['masters']}, 'recs': recs}
+    return meta
 
 def _shrink_list(items):
-    if (n := len(items)) == 0:
-        return
-    if n > 1:
-        yield items[: n // 2]
-        yield items[n // 2 :]
+    if (n := len(items)) > 1:
+        yield items[:n // 2]
+        yield items[n // 2:]
     for i in range(n):
-        yield items[:i] + items[i + 1 :]
-
-def _shrink_int(val):
-    if val == 0:
-        return
-    yield 0
-    if abs(val) > 1:
-        yield val // 2
-        yield val - (1 if val > 0 else -1)
-
-def _forall(test_case, name, seed, trials, gen, prop, shrink=None):
-    rng = random.Random(seed)
-    for trial in range(trials):
-        ok, detail = prop((sample := gen(rng)))
-        if ok:
-            continue
-        best = sample
-        best_detail = detail
-        if shrink is not None:
-            for _ in range(32):
-                improved = False
-                for cand in shrink(best):
-                    try:
-                        c_ok, c_detail = prop(cand)
-                    except Exception:
-                        continue
-                    if not c_ok:
-                        best = cand
-                        best_detail = c_detail
-                        improved = True
-                        break
-                if not improved:
-                    break
-        test_case.fail(
-            f"[{name}] seed={seed} trial={trial} failed: {best_detail} | minimal={best!r}"
-        )
+        yield items[:i] + items[i + 1:]
 
 class PropertyRegressionTests(unittest.TestCase):
 
+    def _fa(self, seed, trials, gen, prop, shrink=None):
+        rng = random.Random(seed)
+        def run(s):
+            try:
+                return (True, '') if (r := prop(s)) is None else r
+            except AssertionError as e:
+                return (False, str(e))
+        for trial in range(trials):
+            ok, detail = run((best := gen(rng)))
+            if ok:
+                continue
+            if shrink:
+                for _ in range(32):
+                    for cand in shrink(best):
+                        try:
+                            c_ok, c_det = run(cand)
+                        except Exception:
+                            continue
+                        if not c_ok:
+                            best = cand
+                            detail = c_det
+                            break
+                    else:
+                        break
+            self.fail(f'seed={seed} trial={trial}: {detail} | {best!r}')
+
     def test_w35_group_mods_case_insensitive_rules_and_pbr_base_dominance(self):
-        with tempfile.TemporaryDirectory() as td:
-            mods_dir = Path(td)
-            spec_names = ["Tomato Solitude True PBR", "Cathedral PBR Plants", "Nordic Ruins PBR"]
-            extra_names = ["Alpha Mod", "Beta Patch", "Gamma Fix", "Delta Mesh"]
-            all_names = (base_names := ["Vanilla PBR AIO 1.33.1", "Static Mesh Improvement Mod - SMIM PBR 2.1"]) + spec_names + extra_names
-            for i, m in enumerate(all_names):
-                put((mods_dir / m / f"unique_{i}.txt"), m)
-            num_themes = len(msort.LABELS["themes"]) - 1
-
-            def gen(rng):
-                # High-first order: specialized PBR always wins over base PBR, Beta Patch > Alpha Mod
-                high = list(spec_names) + ["Beta Patch", "Gamma Fix"] + list(base_names) + ["Alpha Mod", "Delta Mesh"]
-                # Randomize intra-bucket order while keeping spec > base and Beta > Alpha
-                rng.shuffle(spec_names_shuf := list(spec_names))
-                rng.shuffle(base_names_shuf := list(base_names))
-                high = spec_names_shuf + ["Beta Patch", "Gamma Fix"] + base_names_shuf + ["Alpha Mod", "Delta Mesh"]
-                # Deliberately randomize casing in rules
-                return (high, {n: (rng.randrange(0, num_themes), "") for n in high}, [
-                    ("beta patch", "ALPHA MOD"),
-                    ("GAMMA FIX", "delta mesh"),
-                ])
-
+        with _td() as mods_dir:
+            base, spec, rest, rules = _jl((
+                '[["Vanilla PBR AIO 1.33.1","Static Mesh Improvement Mod - SMIM PBR 2.1"],'
+                '["Tomato Solitude True PBR","Cathedral PBR Plants","Nordic Ruins PBR"],'
+                '["Alpha Mod","Beta Patch","Gamma Fix","Delta Mesh"],'
+                '[["beta patch","ALPHA MOD"],["GAMMA FIX","delta mesh"]]]'
+            ))
+            for i, m in enumerate(base + spec + rest):
+                put(mods_dir / m / f'unique_{i}.txt', m)
+            nt = len(msort.LABELS['themes']) - 1
+            def gen(r):
+                high = r.sample(spec, len(spec)) + ['Beta Patch', 'Gamma Fix'] + r.sample(base, len(base)) + ['Alpha Mod', 'Delta Mesh']
+                return (high, {n: (r.randrange(nt), '') for n in high}, [tuple(x) for x in rules])
             def prop(sample):
-                high, places, rules = sample
-                grouped = msort.group_mods(mods_dir, high, set(), places, rules=rules)
-                if set((low_first := [m for _, grp in grouped for m in grp])) != set(high) or len(low_first) != len(high):
-                    return False, f"not a permutation: {low_first}"
-                pos = {m: i for i, m in enumerate(low_first)}
-                for b in base_names:
-                    for s in spec_names:
-                        if pos[b] > pos[s]:
-                            return False, f"PBR base {b} beat specialized {s}"
-                if pos["Alpha Mod"] > pos["Beta Patch"]:
-                    return False, "case-mismatched rule Alpha < Beta inverted"
-                if pos["Delta Mesh"] > pos["Gamma Fix"]:
-                    return False, "case-mismatched rule Delta < Gamma inverted"
-                return True, ""
-
-            _forall(self, "w35_group_mods_pbr_and_rules", 3501, 40, gen, prop)
+                high, places, rls = sample
+                pos = _pos((low := [m for _, g in msort.group_mods(mods_dir, high, set(), places, rules=rls) for m in g]))
+                at(set(low) == set(high) and len(low) == len(high) and all(pos[b] <= pos[s] for b in base for s in spec)
+                   and pos['Alpha Mod'] <= pos['Beta Patch'] and pos['Delta Mesh'] <= pos['Gamma Fix'])
+            self._fa(3501, 40, gen, prop)
 
     def test_w35_lod_placement_idempotence_and_master_block_closure(self):
-        def gen(rng):
-            n_m = rng.randint(1, 3)
-            n_e = rng.randint(1, 3)
-            ms = ["Skyrim.esm"] + [f"M{i}.esm" for i in range(n_m)]
-            es = [f"E{i}.esp" for i in range(n_e)]
-            has_dynd_esm_dep = rng.random() < 0.7
-            has_hoisted = rng.random() < 0.7
-            names = list(ms)
-            masters = {"Skyrim.esm": []}
-            for i, m in enumerate(ms[1:], 1):
-                masters[m] = ["Skyrim.esm"] + [x for x in ms[1:i] if rng.random() < 0.4]
-            if has_hoisted:
-                names.append("HoistedWorld.esp")
-                masters["HoistedWorld.esp"] = ["Skyrim.esm"]
-            names.append("DynDOLOD.esm")
-            masters["DynDOLOD.esm"] = ["Skyrim.esm"] + (["HoistedWorld.esp"] if has_hoisted else [])
-            if has_dynd_esm_dep:
-                names.append("DynDep.esl")
-                masters["DynDep.esl"] = ["Skyrim.esm", "DynDOLOD.esm"]
-            for i, e in enumerate(es):
-                names.append(e)
-                masters[e] = ["Skyrim.esm"] + ([ms[1]] if rng.random() < 0.5 else [])
-            names.extend(["DynDOLOD.esp", "Occlusion.esp"])
-            masters["DynDOLOD.esp"] = ["Skyrim.esm", "DynDOLOD.esm"]
-            masters["Occlusion.esp"] = ["Skyrim.esm", "DynDOLOD.esm", "DynDOLOD.esp"]
-            if rng.random() < 0.5:
-                names.append("ModOps - CHT Fill.esp")
-                masters["ModOps - CHT Fill.esp"] = ["Skyrim.esm", "DynDOLOD.esp"]
-            master_flags = {n: n.endswith((".esm", ".esl")) for n in names}
-            # Perturb DynDOLOD.esm position inside valid master block
-            shuffled = list(names)
-            if rng.random() < 0.5 and "DynDep.esl" in shuffled:
-                shuffled.remove("DynDep.esl")
-                shuffled.append("DynDep.esl")
-            return (shuffled, master_flags, masters)
-
+        def gen(r):
+            rr = r.random
+            ms = ['Skyrim.esm'] + [f'M{i}.esm' for i in range(r.randint(1, 3))]
+            es = [f'E{i}.esp' for i in range(r.randint(1, 3))]
+            dep = rr() < 0.7
+            hoist = rr() < 0.7
+            names = [*ms, *(['HoistedWorld.esp'] if hoist else []), 'DynDOLOD.esm', *(['DynDep.esl'] if dep else []), *es, 'DynDOLOD.esp', 'Occlusion.esp']
+            masters = {'Skyrim.esm': [], 'DynDOLOD.esm': ['Skyrim.esm', *(['HoistedWorld.esp'] if hoist else [])],
+                       'DynDOLOD.esp': ['Skyrim.esm', 'DynDOLOD.esm'], 'Occlusion.esp': ['Skyrim.esm', 'DynDOLOD.esm', 'DynDOLOD.esp'],
+                       **{m: ['Skyrim.esm'] + [x for x in ms[1:i] if rr() < 0.4] for i, m in enumerate(ms[1:], 1)},
+                       **{e: ['Skyrim.esm', *([ms[1]] if rr() < 0.5 else [])] for e in es},
+                       **({'HoistedWorld.esp': ['Skyrim.esm']} if hoist else {}),
+                       **({'DynDep.esl': ['Skyrim.esm', 'DynDOLOD.esm']} if dep else {})}
+            if rr() < 0.5:
+                names.append('ModOps - CHT Fill.esp')
+                masters['ModOps - CHT Fill.esp'] = ['Skyrim.esm', 'DynDOLOD.esp']
+            mf = {n: n.endswith(('.esm', '.esl')) for n in names}
+            if rr() < 0.5 and 'DynDep.esl' in names:
+                names.remove('DynDep.esl')
+                names.append('DynDep.esl')
+            return (names, mf, masters)
         def prop(sample):
-            names, mflags, masters = sample
-            out = mlod.place_lod_plugins(names, (is_m := lambda n: mflags[n]), masters_of=(mof := lambda n: masters[n]))
-            if sorted(out) != sorted(names) or len(out) != len(names):
-                return False, "output not a permutation"
-            pos = {n: i for i, n in enumerate(out)}
-            for p in out:
-                for m in masters[p]:
-                    if pos[m] > pos[p]:
-                        return False, f"master {m} after dependent {p} in {out}"
-            if "DynDep.esl" in pos:
-                for e in out:
-                    if not mflags[e] and e != "HoistedWorld.esp" and pos["DynDep.esl"] > pos[e]:
-                        return False, f"master-flagged DynDep.esl placed after non-master {e}: {out}"
-            if (out2 := mlod.place_lod_plugins(out, is_m, masters_of=mof)) != out:
-                return False, f"not idempotent: {out} -> {out2}"
-            return True, ""
-
-        _forall(self, "w35_place_lod_plugins", 3502, 120, gen, prop)
+            names, mf, masters = sample
+            pos = _pos((out := mlod.place_lod_plugins(names, mf.__getitem__, masters_of=masters.__getitem__)))
+            at(sorted(out) == sorted(names) and all(pos[m] <= pos[p] for p in out for m in masters[p])
+               and ('DynDep.esl' not in pos or all(pos['DynDep.esl'] <= pos[e] for e in out if not mf[e] and e != 'HoistedWorld.esp'))
+               and mlod.place_lod_plugins(out, mf.__getitem__, masters_of=masters.__getitem__) == out)
+        self._fa(3502, 120, gen, prop)
 
     def test_w35_safe_name_reserved_windows_names_and_uniqueness(self):
-        reserved = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+        reserved = {'CON', 'PRN', 'AUX', 'NUL', *(f'COM{i}' for i in range(1, 10)), *(f'LPT{i}' for i in range(1, 10))}
         tricky = _jl('["CON","prn.txt","NUL","COM1","LPT9.esp","a/b:c*d?e\\"f<g>h|i","   ...  ","","Normal Mod"]')
-
-        def gen(rng):
-            return [(rng.choice(tricky), rng.randint(1, 99999)) for _ in range(rng.randint(2, 12))]
-
         def prop(pairs):
             seen = set()
             outs = []
             for raw, mid in pairs:
-                stem = (name := msrc._safe_name(raw, mid, seen)).split(".", 1)[0].upper()
-                if stem in reserved:
-                    return False, f"reserved device name produced: {name!r}"
-                if any(c in name for c in '\\/:*?"<>|') or any(ord(c) < 32 for c in name):
-                    return False, f"illegal path char in {name!r}"
-                if not name or name != name.strip(" ."):
-                    return False, f"empty or leading/trailing dot/space: {name!r}"
+                name = msrc._safe_name(raw, mid, seen)
+                at(name.split('.', 1)[0].upper() not in reserved and not any(c in name for c in '\\/:*?"<>|')
+                   and not any(ord(c) < 32 for c in name) and name and name == name.strip(' .'))
                 outs.append(name.casefold())
-            if len(set(outs)) != len(outs):
-                return False, f"duplicate names emitted: {outs}"
-            return True, ""
-
-        _forall(self, "w35_safe_name", 3503, 100, gen, prop, shrink=_shrink_list)
+            ae(len(set(outs)), len(outs))
+        self._fa(3503, 100, lambda r: [(r.choice(tricky), r.randint(1, 99999)) for _ in range(r.randint(2, 12))], prop, _shrink_list)
 
     def test_w34_w31_cht_rebuild_body_and_s2twp_and_allowlist_invariants(self):
-        # 1. _rebuild_body preserves every non-text subrecord byte-for-byte
-        non_text_tags = [b"EDID", b"OBND", b"DATA", b"KWDA", b"MODL", b"YNAM"]
-
-        def gen_body(rng):
-            n_subs = rng.randint(1, 6)
-            subs = []
-            for _ in range(n_subs):
-                if rng.random() < 0.4:
-                    subs.append((b"FULL", f"Item {rng.randint(0, 99)}".encode("utf-8") + b"\0"))
-                else:
-                    subs.append((rng.choice(non_text_tags), bytes(rng.randrange(0, 256) for _ in range(rng.randint(1, 16)))))
-            return subs
-
+        tags = (b'EDID', b'OBND', b'DATA', b'KWDA', b'MODL', b'YNAM')
+        def gen_body(r):
+            return [(b'FULL', f'Item {r.randint(0, 99)}'.encode() + b'\x00') if r.random() < 0.4
+                    else (r.choice(tags), bytes(r.randrange(256) for _ in range(r.randint(1, 16)))) for _ in range(r.randint(1, 6))]
         def prop_body(subs):
-            body = b"".join(_sub(t, p) for t, p in subs)
-            full_indices = [i for i, (t, _) in enumerate(subs) if t == b"FULL"]
-            reps = {("FULL", idx): f"繁體中文項目{idx}" for idx in range(len(full_indices))}
-            if (res := mtr._rebuild_body(body, frozenset((b"FULL",)), reps)) is None:
-                return False, "valid body failed round-trip"
-            rebuilt, count = res
-            if count != len(reps):
-                return False, f"replaced {count} != {len(reps)}"
-            if len((parsed := list(mtr.iter_subrecords(rebuilt)))) != len(subs):
-                return False, "subrecord count changed"
-            for (ot, op), (nt, np) in zip(subs, parsed):
-                if ot != nt:
-                    return False, f"tag mutated {ot} -> {nt}"
-                if ot != b"FULL" and op != np:
-                    return False, f"non-text subrecord {ot} mutated"
-            return True, ""
-
-        _forall(self, "w34_rebuild_body_nontext", 3401, 100, gen_body, prop_body, shrink=_shrink_list)
-
-        # 2. s2twp conversion is idempotent on already converted Traditional Chinese text
-        for s in ["铁剑", "龙裔的冒险", "游戏设定与视频选项", "软件更新检查", "自动保存失败", "魔法抗性藥水"]:
-            twice = s2t.convert((once := s2t.convert(s)))
-            ae(once, twice, f"s2twp not idempotent on {s!r}")
-
-        # 3. script_leak_gate fails closed iff any leak count > 0
-        for kr in (0, 1, 5):
-            for jp in (0, 1, 3):
-                for cn in (0, 1, 2):
-                    counts = {"korean_left": kr, "japanese_left": jp, "simplified_left": cn}
-                    if kr or jp or cn:
-                        with self.assertRaises(RuntimeError):
-                            fscan.script_leak_gate(counts)
-                    else:
-                        fscan.script_leak_gate(counts)
+            reps = {('FULL', idx): f'繁體中文項目{idx}' for idx in range(sum(t == b'FULL' for t, _ in subs))}
+            at((res := mtr._rebuild_body(b''.join(_sub(t, p) for t, p in subs), frozenset((b'FULL',)), reps)) is not None
+               and (len(reps), len(subs)) == (res[1], len((parsed := list(mtr.iter_subrecords(res[0])))))
+               and all(ot == nt and (ot == b'FULL' or op == np) for (ot, op), (nt, np) in zip(subs, parsed)))
+        self._fa(3401, 100, gen_body, prop_body, _shrink_list)
+        at(all((once := s2t.convert(s)) == s2t.convert(once)
+               for s in _jl('["铁剑","龙裔的冒险","游戏设定与视频选项","软件更新检查","自动保存失败","魔法抗性藥水"]')))
+        for kr, jp, cn in itertools.product((0, 1, 5), (0, 1, 3), (0, 1, 2)):
+            counts = {'korean_left': kr, 'japanese_left': jp, 'simplified_left': cn}
+            _ar(RuntimeError, fscan.script_leak_gate, counts) if (kr or jp or cn) else fscan.script_leak_gate(counts)
 
     def test_w30_folder_digest_casefold_sort_and_permutation_invariance(self):
-        def gen(rng):
-            n = rng.randint(1, 8)
+        ch = 'a A b B z Z'.split()
+        pr = _jl('["","Sub/","sub_A/","SUB_b/"]')
+        def gen(r):
             pairs = []
             used = set()
-            for i in range(n):
-                stem = f"File_{i}_{rng.choice(['a', 'A', 'b', 'B', 'z', 'Z'])}"
-                if (rel := f"{rng.choice(["", "Sub/", "sub_A/", "SUB_b/"])}{stem}.txt").casefold() in used:
-                    continue
-                used.add(rel.casefold())
-                pairs.append((rel, f"payload-{rng.randint(0, 9999)}".encode("utf-8")))
+            for i in range(r.randint(1, 8)):
+                if (rel := f'{r.choice(pr)}File_{i}_{r.choice(ch)}.txt').casefold() not in used:
+                    used.add(rel.casefold())
+                    pairs.append((rel, f'payload-{r.randint(0, 9999)}'.encode()))
             return pairs
-
         def prop(pairs):
-            with tempfile.TemporaryDirectory() as d1, tempfile.TemporaryDirectory() as d2:
-                p1 = Path(d1)
-                p2 = Path(d2)
-                for rel, data in pairs:
-                    put((t := p1 / rel), data)
-                for rel, data in reversed(pairs):
-                    put((t := p2 / rel), data)
-                if mshared.folder_digest(p1, (".txt",)) != mshared.folder_digest(p2, (".txt",)):
-                    return False, "folder_digest changed under creation-order reversal"
-            return True, ""
-
-        _forall(self, "w30_folder_digest_order_invariance", 3001, 25, gen, prop, shrink=_shrink_list)
+            with _td() as p1, _td() as p2:
+                _wf(p1, dict(pairs))
+                _wf(p2, dict(reversed(pairs)))
+                ae(mshared.folder_digest(p1, ('.txt',)), mshared.folder_digest(p2, ('.txt',)))
+        self._fa(3001, 25, gen, prop, _shrink_list)
 
     def test_w29_w28_conflict_patch_forward_a_plus_tagged_and_absent_acbs(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            base_npc = _rec(
-                b"NPC_",
-                0x800,
-                _sub(b"EDID", b"Guard\0") + _sub(b"ACBS", (acbs24 := b"\0" * 24)) + _sub(b"CNTO", struct.pack("<II", 0x900, 1)) + _sub(b"FULL", b"Guard\0"),
-            )
-            loser1_npc = _rec(
-                b"NPC_",
-                0x800,
-                _sub(b"EDID", b"Guard\0")
-                + _sub(b"ACBS", acbs24)
-                + _sub(b"CNTO", struct.pack("<II", 0x900, 1))
-                + _sub(b"CNTO", struct.pack("<II", 0x901, 1))
-                + _sub(b"FULL", b"Guard\0"),
-            )
-            loser2_npc = _rec(
-                b"NPC_",
-                0x800,
-                _sub(b"EDID", b"Guard\0")
-                + _sub(b"ACBS", acbs24)
-                + _sub(b"CNTO", struct.pack("<II", 0x900, 1))
-                + _sub(b"CNTO", struct.pack("<II", 0x902, 1))
-                + _sub(b"FULL", b"Guard\0"),
-            )
-            winner_npc = _rec(
-                b"NPC_",
-                0x800,
-                _sub(b"EDID", b"Guard\0") + _sub(b"ACBS", acbs24) + _sub(b"CNTO", struct.pack("<II", 0x900, 1)) + _sub(b"FULL", b"Elite Guard\0"),
-            )
-            no_acbs_npc = _rec(b"NPC_", 0x801, _sub(b"EDID", b"NoAcbs\0") + _sub(b"FULL", b"NoAcbs\0"))
-            with_acbs_npc = _rec(b"NPC_", 0x801, _sub(b"EDID", b"NoAcbs\0") + _sub(b"ACBS", acbs24) + _sub(b"FULL", b"WinNoAcbs\0"))
-
-            p_l1 = root / "Loser1.esp"
-            p_l2 = root / "Loser2.esp"
-            p_win = root / "Winner.esp"
-            put((p_base := root / "Skyrim.esm"), _tes4(flags=1, recs=_grup(b"NPC_", base_npc + with_acbs_npc)))
-            put(p_l1, _tes4(masters=["Skyrim.esm"], recs=_grup(b"NPC_", loser1_npc + no_acbs_npc)))
-            put(p_l2, _tes4(masters=["Skyrim.esm"], recs=_grup(b"NPC_", loser2_npc)))
-            put(p_win, _tes4(masters=["Skyrim.esm"], recs=_grup(b"NPC_", winner_npc + with_acbs_npc)))
-
-            order = ["Skyrim.esm", "Loser1.esp", "Loser2.esp", "Winner.esp"]
-            meta = {}
-            for p in (p_base, p_l1, p_l2, p_win):
-                pk = p.name.casefold()
-                recs = {}
-                data = rbytes(p)
-                with p.open("rb") as fh:
-                    hdr = vfs.read_tes4(fh, len(data))
-                    for pos_off, kind, flags, fid, end, _ in vfs.iter_records(fh, len(data), hdr["start"]):
-                        recs[("skyrim.esm", fid & 0xFFFFFF, kind)] = (pos_off, end, flags)
-                meta[pk] = {
-                    "path": p,
-                    "name": p.name,
-                    "masters": hdr["masters"],
-                    "masters_set": {m.casefold() for m in hdr["masters"]},
-                    "recs": recs,
-                }
-            positions = {n.casefold(): i for i, n in enumerate(order)}
-            owner_type = lambda pk, oid: b"MISC"
+        with _td() as root:
+            acbs = _sub(b'ACBS', b'\x00' * 24)
+            def cnto(fid):
+                return _sub(b'CNTO', pk('<II', fid, 1))
+            def guard(name, *xs):
+                return _rec(b'NPC_', 2048, _sub(b'EDID', b'Guard\x00') + acbs + b''.join(xs) + _sub(b'FULL', name))
+            with_acbs = _rec(b'NPC_', 2049, _sub(b'EDID', b'NoAcbs\x00') + acbs + _sub(b'FULL', b'WinNoAcbs\x00'))
+            files = [
+                (root / 'Skyrim.esm', _p4(fl=1, r=_grup(b'NPC_', guard(b'Guard\x00', cnto(2304)) + with_acbs))),
+                (root / 'Loser1.esp', _p4(['Skyrim.esm'], r=_grup(b'NPC_', guard(b'Guard\x00', cnto(2304), cnto(2305))
+                                                                  + _rec(b'NPC_', 2049, _sub(b'EDID', b'NoAcbs\x00') + _sub(b'FULL', b'NoAcbs\x00'))))),
+                (root / 'Loser2.esp', _p4(['Skyrim.esm'], r=_grup(b'NPC_', guard(b'Guard\x00', cnto(2304), cnto(2306))))),
+                (root / 'Winner.esp', _p4(['Skyrim.esm'], r=_grup(b'NPC_', guard(b'Elite Guard\x00', cnto(2304)) + with_acbs))),
+            ]
+            meta = _scan_meta(files)
+            pos = _pos(p.name.casefold() for p, _ in files)
             with cp.Reader(meta) as reader:
-                # Test FORWARD_TAGGED + FORWARD_A composition (must keep BOTH 0x901 and 0x902!)
-                built1 = cp.build_record({
-                    "rk": ("skyrim.esm", 0x800, b"NPC_"),
-                    "winner": "winner.esp",
-                    "later_gen": [],
-                    "forwards": [
-                        {"sub": "CNTO", "loser": "loser1.esp", "base": "skyrim.esm", "class": cr.FORWARD_TAGGED, "tags": ["Invent.Add"], "reason": "TAG"},
-                        {"sub": "CNTO", "loser": "loser2.esp", "base": "skyrim.esm", "class": cr.FORWARD_A, "tags": [], "reason": "A_ONLY"},
-                    ],
-                }, reader, meta, owner_type, positions)
-                ae({0x900, 0x901, 0x902}, {parts[0].key[1] for tag, parts in built1["subs"] if tag == "CNTO"}, "FORWARD_A clobbered FORWARD_TAGGED item!")
-                # Test absent ACBS in loser skips cleanly instead of raising IndexError
-                built2 = cp.build_record({
-                    "rk": ("skyrim.esm", 0x801, b"NPC_"),
-                    "winner": "winner.esp",
-                    "later_gen": [],
-                    "forwards": [
-                        {"sub": "ACBS", "loser": "loser1.esp", "base": "skyrim.esm", "class": cr.FORWARD_A, "tags": [], "reason": "A_ONLY"},
-                    ],
-                }, reader, meta, owner_type, positions)
-                at(any(n["reason"] == "TEMPLATE_FLAGS_DIFFER" for n in built2["notes"]))
+                b1 = cp.build_record({'rk': ('skyrim.esm', 2048, b'NPC_'), 'winner': 'winner.esp', 'later_gen': [], 'forwards': [
+                    {**_jl('{"sub":"CNTO","loser":"loser1.esp","base":"skyrim.esm","tags":["Invent.Add"],"reason":"TAG"}'), 'class': cr.FORWARD_TAGGED},
+                    {**_jl('{"sub":"CNTO","loser":"loser2.esp","base":"skyrim.esm","tags":[],"reason":"A_ONLY"}'), 'class': cr.FORWARD_A}]},
+                    reader, meta, lambda _p, _o: b'MISC', pos)
+                b2 = cp.build_record({'rk': ('skyrim.esm', 2049, b'NPC_'), 'winner': 'winner.esp', 'later_gen': [], 'forwards': [
+                    {**_jl('{"sub":"ACBS","loser":"loser1.esp","base":"skyrim.esm","tags":[],"reason":"A_ONLY"}'), 'class': cr.FORWARD_A}]},
+                    reader, meta, lambda _p, _o: b'MISC', pos)
+                ae(({2304, 2305, 2306}, True), ({ps[0].key[1] for tag, ps in b1['subs'] if tag == 'CNTO'},
+                    any(n['reason'] == 'TEMPLATE_FLAGS_DIFFER' for n in b2['notes'])))
 
     def test_w28_rules_archive_order_detects_named_bsa_flips(self):
-        for suffix in [" - Meshes.bsa", " - Main.bsa", " - Textures.bsa", " - Animations.bsa"]:
-            with tempfile.TemporaryDirectory() as td:
-                mo2 = (root := Path(td)) / "mo2"
-                prof = root / "mo2/profiles/P"
-                game = root / "game"
-                md(mo2 / "mods/ModA")
-                md(mo2 / "mods/ModB")
-                md(prof)
-                md(game / "Data")
-                put(mo2 / "mods/ModA/A.esp", _tes4())
-                put(mo2 / "mods/ModB/B.esp", _tes4())
-                _write_bsa_v105(mo2 / "mods/ModA" / ("A" + suffix), {"meshes/shared.nif": b"NIF_A"})
-                _write_bsa_v105(mo2 / "mods/ModB" / ("B" + suffix), {"meshes/shared.nif": b"NIF_B"})
-                put(prof / "modlist.txt", "+ModB\n+ModA\n")
-                ctx = SimpleNamespace(mo2=mo2, profile_dir=prof, game=game, catalogue=None, dry=True)
-                put(prof / "plugins.txt", "*A.esp\n*B.esp\n")
-                d1 = mrules.digest(mrules.inputs(ctx, "pgpatcher"))
-                put(prof / "plugins.txt", "*B.esp\n*A.esp\n")
-                self.assertNotEqual(d1, mrules.digest(mrules.inputs(ctx, "pgpatcher")), f"~archive order missed flip for {suffix}")
+        for suffix in _jl('[" - Meshes.bsa"," - Main.bsa"," - Textures.bsa"," - Animations.bsa"]'):
+            with _td() as root:
+                md(root / 'game/Data')
+                _wf((mo2 := root / 'mo2'), {'mods/ModA/A.esp': _p4(), 'mods/ModB/B.esp': _p4(), 'profiles/P/modlist.txt': '+ModB\n+ModA\n'})
+                _write_bsa_v105(mo2 / 'mods/ModA' / ('A' + suffix), {'meshes/shared.nif': b'NIF_A'})
+                _write_bsa_v105(mo2 / 'mods/ModB' / ('B' + suffix), {'meshes/shared.nif': b'NIF_B'})
+                ctx = NS(mo2=mo2, profile_dir=(prof := mo2 / 'profiles/P'), game=root / 'game', catalogue=None, dry=True)
+                put(prof / 'plugins.txt', '*A.esp\n*B.esp\n')
+                d1 = mrules.digest(mrules.inputs(ctx, 'pgpatcher'))
+                put(prof / 'plugins.txt', '*B.esp\n*A.esp\n')
+                at(d1 != mrules.digest(mrules.inputs(ctx, 'pgpatcher')))
 
     def test_w26_w25_repair_active_masters_hoisting_and_skyrim_ccc_implicit(self):
-        with tempfile.TemporaryDirectory() as td:
-            mo2 = (root := Path(td)) / "mo2"
-            gd = root / "game/Data"
-            md((prof := root / "mo2/profiles/P"))
-            md(gd)
-            put(root / "game/Skyrim.ccc", "ccFish.esm\n")
-            put(gd / "Skyrim.esm", _tes4(flags=1))
-            put(gd / "ccFish.esm", _tes4(flags=1, masters=["Skyrim.esm"]))
-            md(mo2 / "mods/Pack")
-            put(mo2 / "mods/Pack/Hoisted.esp", _tes4(masters=["Skyrim.esm"]))
-            put(mo2 / "mods/Pack/Later.esm", _tes4(flags=1, masters=["Skyrim.esm", "Hoisted.esp"]))
-            put(mo2 / "mods/Pack/UserA.esp", _tes4(masters=["Skyrim.esm", "Hoisted.esp"]))
-            put(mo2 / "mods/Pack/UserFish.esp", _tes4(masters=["Skyrim.esm", "ccFish.esm"]))
-            put(prof / "modlist.txt", "+Pack\n")
-            put(prof / "plugins.txt", "*Skyrim.esm\nccFish.esm\n*UserA.esp\n*Hoisted.esp\n*Later.esm\n*UserFish.esp\n")
-            deactivated = modops.repair_active_masters(SimpleNamespace(mo2=mo2, profile_dir=prof, game=root / "game", dry=False))
-            ae([], deactivated, f"valid hoisted/Skyrim.ccc plugins falsely deactivated: {deactivated}")
+        with _td() as root:
+            _wf(root, {
+                'game/Skyrim.ccc': 'ccFish.esm\n', 'game/Data/Skyrim.esm': _p4(fl=1),
+                'game/Data/ccFish.esm': _p4(['Skyrim.esm'], 1), 'mo2/mods/Pack/Hoisted.esp': _p4(['Skyrim.esm']),
+                'mo2/mods/Pack/Later.esm': _p4(['Skyrim.esm', 'Hoisted.esp'], 1),
+                'mo2/mods/Pack/UserA.esp': _p4(['Skyrim.esm', 'Hoisted.esp']),
+                'mo2/mods/Pack/UserFish.esp': _p4(['Skyrim.esm', 'ccFish.esm']),
+                'mo2/profiles/P/modlist.txt': '+Pack\n',
+                'mo2/profiles/P/plugins.txt': '*Skyrim.esm\nccFish.esm\n*UserA.esp\n*Hoisted.esp\n*Later.esm\n*UserFish.esp\n',
+            })
+            ae([], modops.repair_active_masters(NS(mo2=root / 'mo2', profile_dir=root / 'mo2/profiles/P', game=root / 'game', dry=False)))
 
     def test_w25_fastpath_install_digests_permutation_and_final_blockers(self):
-        def gen(rng):
-            n = rng.randint(2, 12)
-            keys = [f"meshes/dir{i % 3}/sub{i % 2}/f{i}.nif" for i in range(n)]
-            vals = {k: f"{rng.randint(1, 999)}:{rng.randint(1, 999)}" for k in keys}
-            rng.shuffle((perm := list(keys)))
-            return vals, perm
-
+        def gen(r):
+            keys = [f'meshes/dir{i % 3}/sub{i % 2}/f{i}.nif' for i in range(r.randint(2, 12))]
+            return ({k: f'{r.randint(1, 999)}:{r.randint(1, 999)}' for k in keys}, r.sample(keys, len(keys)))
         def prop(sample):
             vals, perm = sample
-            with tempfile.TemporaryDirectory() as td:
-                put((prof := Path(td)) / "modlist.txt", "+ModA\n")
-                ctx = SimpleNamespace(profile_dir=prof)
-                orig = mrules.inputs
-                try:
-                    mrules.inputs = lambda c, t: dict(vals)
+            with _td() as prof:
+                put(prof / 'modlist.txt', '+ModA\n')
+                ctx = NS(profile_dir=prof)
+                with pn(mrules, 'inputs', lambda c, t: dict(vals)):
                     d1 = fp.install_digests(ctx)
-                    mrules.inputs = lambda c, t: {k: vals[k] for k in perm}
-                    d2 = fp.install_digests(ctx)
-                finally:
-                    mrules.inputs = orig
-                if d1 != d2:
-                    return False, "install_digests depended on dict order"
-            return True, ""
-
-        _forall(self, "w25_install_digests_perm", 2501, 40, gen, prop)
-
-        # final_blockers: any non-DONE critical/offline row or bad deleted-records status blocks sealing
-        with tempfile.TemporaryDirectory() as td:
-            ctx = SimpleNamespace(profile_dir=(prof := Path(td)))
+                with pn(mrules, 'inputs', lambda c, t: {k: vals[k] for k in perm}):
+                    ae(d1, fp.install_digests(ctx))
+        self._fa(2501, 40, gen, prop)
+        with _td() as prof:
+            ctx = NS(profile_dir=prof)
             from modops_done import CRITICAL_ROWS
             all_ids = tuple(dict.fromkeys((*CRITICAL_ROWS, *fp.OFFLINE_ROWS)))
-            # Missing deleted-records report must block
-            at(fp.final_blockers(ctx, (done_ok := {"rows": [{"id": r, "status": "DONE"} for r in all_ids]})))
-            wjson(prof / fp.DELETED_RECORDS_REPORT, {"status": "PASS"})
-            ae([], fp.final_blockers(ctx, done_ok))
-            for bad_id in all_ids:
-                at(fp.final_blockers(ctx, 
-                        {"rows": [{"id": r, "status": ("FAILED" if r == bad_id else "DONE")} for r in all_ids]}), f"did not block on {bad_id}=FAILED")
+            done_ok = {'rows': [{'id': r, 'status': 'DONE'} for r in all_ids]}
+            at(fp.final_blockers(ctx, done_ok))
+            wjson(prof / fp.DELETED_RECORDS_REPORT, {'status': 'PASS'})
+            at(not fp.final_blockers(ctx, done_ok)
+               and all(fp.final_blockers(ctx, {'rows': [{'id': r, 'status': 'FAILED' if r == b else 'DONE'} for r in all_ids]}) for b in all_ids))
 
     def test_w23_quality_vfs_rank_monotonic_hierarchy(self):
-        spec_pbr = ["Tomato Solitude True PBR", "Nordic Ruins PBR", "PBR Things"]
-        aio_base = ["Vanilla PBR AIO 1.33.1", "Static Mesh Improvement Mod - SMIM PBR 2.1"]
-        cm = ["Complex Material Roads", "Complex Parallax Snow"]
-        hi4k = ["Nordic Stone 4K", "High-Poly Bread"]
-        tiers = [spec_pbr, ["Skurkbro's Retexture Project AIO", "Vanaheimr - Landscapes - AIO"], aio_base, cm, hi4k, ["Generic Clutter Pack"], 
-                ["Skyland Architecture", "Ruins 2K"], 
-                ["Old Pack 1K", "Noble Skyrim", "Mod (Legacy)"]]
-        for i in range(len(tiers) - 1):
-            for hi in tiers[i]:
-                for lo in tiers[i + 1]:
-                    self.assertLess((r_hi := msort.quality_vfs_rank(hi)), (r_lo := msort.quality_vfs_rank(lo)), f"{hi} ({r_hi}) should outrank {lo} ({r_lo})")
+        tiers = _jl((
+            '[["Tomato Solitude True PBR","Nordic Ruins PBR","PBR Things"],'
+            '["Skurkbro\'s Retexture Project AIO","Vanaheimr - Landscapes - AIO"],'
+            '["Vanilla PBR AIO 1.33.1","Static Mesh Improvement Mod - SMIM PBR 2.1"],'
+            '["Complex Material Roads","Complex Parallax Snow"],["Nordic Stone 4K","High-Poly Bread"],'
+            '["Generic Clutter Pack"],["Skyland Architecture","Ruins 2K"],'
+            '["Old Pack 1K","Noble Skyrim","Mod (Legacy)"]]'
+        ))
+        at(all(msort.quality_vfs_rank(hi) < msort.quality_vfs_rank(lo) for a, b in zip(tiers, tiers[1:]) for hi in a for lo in b))
 
     def test_w22_w17_normalized_exclusions_and_runtime_incompatible_dlls(self):
-        for entry in _jl(
-            '[{"exclude_files":["textures\\\\a.dds"]},{"exclude_files":["../escape.dds"]},{"exclude_files":["meshes'
-            '/a.nif","MESHES/A.NIF"]},{"exclude_files":["Foo.esp"],"plugins":["Foo.esp"]},{"exclude_files":["Foo.'
-            'bsa"]},{"exclude_files":["scripts/foo.pex"]},{"exclude_files":["skse/plugins/bad.dll"]},{"exclude_fi'
-            'les":["skse/plugins/ok.dll"],"required_files":["skse/plugins/ok.dll"],"runtime_incompatible_dlls":["'
-            'skse/plugins/ok.dll"]}]'
-        ):
-            with self.assertRaises(modops.ModopsError, msg=f"accepted bad exclusion: {entry}"):
-                modops.normalized_exclusions(entry)
-        ae(["meshes/bad.nif", "skse/plugins/old1597.dll", "OptionalPatch.esp"], modops.normalized_exclusions(_jl(
-            '{"exclude_files":["meshes/bad.nif","skse/plugins/old1597.dll","OptionalPatch.esp"],"runtime_incompat'
-            'ible_dlls":["skse/plugins/old1597.dll"]}'
-        )))
+        for entry in _jl((
+            '[{"exclude_files":["textures\\\\a.dds"]},{"exclude_files":["../escape.dds"]},'
+            '{"exclude_files":["meshes/a.nif","MESHES/A.NIF"]},{"exclude_files":["Foo.esp"],"plugins":["Foo.esp"]},'
+            '{"exclude_files":["Foo.bsa"]},{"exclude_files":["scripts/foo.pex"]},'
+            '{"exclude_files":["skse/plugins/bad.dll"]},{"exclude_files":["skse/plugins/ok.dll"],'
+            '"required_files":["skse/plugins/ok.dll"],"runtime_incompatible_dlls":["skse/plugins/ok.dll"]}]'
+        )):
+            _ar(ME, modops.normalized_exclusions, entry)
+        ae(['meshes/bad.nif', 'skse/plugins/old1597.dll', 'OptionalPatch.esp'], modops.normalized_exclusions(_jl((
+            '{"exclude_files":["meshes/bad.nif","skse/plugins/old1597.dll","OptionalPatch.esp"],'
+            '"runtime_incompatible_dlls":["skse/plugins/old1597.dll"]}'
+        ))))
 
     def test_w20_w19_fomod_assembly_priority_dtd_and_lock_stale_guards(self):
-        with tempfile.TemporaryDirectory() as td:
-            # 1. DTD forbidden
-            dtd_xml = (root := Path(td)) / "dtd.xml"
-            put(dtd_xml, "<!DOCTYPE config [<!ENTITY x 'y'>]><config/>")
-            with self.assertRaises(modops.ModopsError):
-                modops.read_fomod_xml(dtd_xml)
-
-            # 2. Priority ordering: higher priority number wins over lower regardless of XML order
-            for p_a, p_b in [(0, 10), (10, 0), (-5, 5), (5, -5)]:
-                dst = root / f"dst_{p_a}_{p_b}"
-                md((src := root / f"src_{p_a}_{p_b}") / "fomod")
-                (src / "a").mkdir()
-                (src / "b").mkdir()
-                put(src / "a/shared.txt", "FROM_A")
-                put(src / "b/shared.txt", "FROM_B")
-                put(src / "fomod/ModuleConfig.xml", "<config><requiredInstallFiles>"
-                    f"<file source='a/shared.txt' destination='shared.txt' priority='{p_a}'/>"
-                    f"<file source='b/shared.txt' destination='shared.txt' priority='{p_b}'/>"
-                    "</requiredInstallFiles></config>")
-                dst.mkdir()
-                modops.assemble_fomod(src, dst, {}, {"name": "TestMod"})
-                ae(("FROM_B" if p_b >= p_a else "FROM_A"), rtxt(dst / "shared.txt"))
-
-            # 3. Stale fomod_locks candidate hash fails closed with PRESET_STALE
-            dst2 = root / "dst_lock"
-            md((src2 := root / "src_lock") / "fomod")
-            (src2 / "opt1").mkdir()
-            (src2 / "opt2").mkdir()
-            put(src2 / "opt1/a.txt", "1")
-            put(src2 / "opt2/a.txt", "2")
-            put(src2 / "fomod/ModuleConfig.xml", "<config><installSteps order='Explicit'><installStep name='Step1'>"
-                "<optionalFileGroups order='Explicit'><group name='Grp1' type='SelectExactlyOne'>"
-                "<plugins order='Explicit'>"
+        with _td() as root:
+            _ar(ME, modops.read_fomod_xml, put(root / 'dtd.xml', "<!DOCTYPE config [<!ENTITY x 'y'>]><config/>"))
+            for pa, pb in _jl('[[0,10],[10,0],[-5,5],[5,-5]]'):
+                _wf((src := root / f'src_{pa}_{pb}'), {'a/shared.txt': 'FROM_A', 'b/shared.txt': 'FROM_B', 'fomod/ModuleConfig.xml': (
+                    f"<config><requiredInstallFiles><file source='a/shared.txt' destination='shared.txt' priority='{pa}'/>"
+                    f"<file source='b/shared.txt' destination='shared.txt' priority='{pb}'/></requiredInstallFiles></config>"
+                )})
+                modops.assemble_fomod(src, (dst := md(root / f'dst_{pa}_{pb}')), {}, {'name': 'TestMod'})
+                ae('FROM_B' if pb >= pa else 'FROM_A', rtxt(dst / 'shared.txt'))
+            _wf((src2 := root / 'src_lock'), {'opt1/a.txt': '1', 'opt2/a.txt': '2', 'fomod/ModuleConfig.xml': (
+                "<config><installSteps order='Explicit'><installStep name='Step1'><optionalFileGroups order='Explicit'>"
+                "<group name='Grp1' type='SelectExactlyOne'><plugins order='Explicit'>"
                 "<plugin name='Opt1'><files><file source='opt1/a.txt' destination='a.txt'/></files>"
                 "<typeDescriptor><type name='Optional'/></typeDescriptor></plugin>"
                 "<plugin name='Opt2'><files><file source='opt2/a.txt' destination='a.txt'/></files>"
                 "<typeDescriptor><type name='Optional'/></typeDescriptor></plugin>"
-                "</plugins></group></optionalFileGroups></installStep></installSteps></config>")
-            dst2.mkdir()
-            bad_rules = {
-                "fomod_locks": {
-                    "1:2": {"0:Step1/Grp1": {"candidates_sha256": "0" * 64, "choice": ["Opt1"]}}
-                }
-            }
-            with self.assertRaises(modops.ModopsError) as cm:
-                modops.assemble_fomod(src2, dst2, bad_rules, {"name": "LockMod", "modid": 1, "fileid": 2})
-            ain("PRESET_STALE", str(cm.exception))
+                "</plugins></group></optionalFileGroups></installStep></installSteps></config>"
+            )})
+            _ar(ME, modops.assemble_fomod, src2, md(root / 'dst_lock'),
+                {'fomod_locks': {'1:2': {'0:Step1/Grp1': {'candidates_sha256': '0' * 64, 'choice': ['Opt1']}}}},
+                _jl('{"name":"LockMod","modid":1,"fileid":2}'), rx='PRESET_STALE')
 
     def test_w19_w17_size_tier_assignment_monotonicity_and_cycle_rejection(self):
-        policy = msize.size_policy({"scale": _jl('{"size_base":1000,"size_unit":500,"size_max":5000,"size":1000}')})
-
-        def gen(rng):
-            n = rng.randint(2, 8)
-            existing = [{"name": f"Base{i}", "tier": rng.choice([1000, 1500, 2000, 2500]), "enabled": True} for i in range(3)]
+        policy = msize.size_policy({'scale': _jl('{"size_base":1000,"size_unit":500,"size_max":5000,"size":1000}')})
+        ts = _jl('[1000,1500,2000,2500]')
+        def gen(r):
+            existing = [{'name': f'Base{i}', 'tier': r.choice(ts), 'enabled': True} for i in range(3)]
             rows = []
-            for i in range(n):
-                reqs = []
-                if rng.random() < 0.5:
-                    reqs.append(rng.choice(existing)["name"])
-                if i > 0 and rng.random() < 0.5:
-                    reqs.append(f"New{rng.randrange(0, i)}")
-                row = {"name": f"New{i}", "requires": list(dict.fromkeys(reqs))}
-                if rng.random() < 0.3:
-                    row["tier"] = rng.choice([1000, 1500, 2000, 2500])
-                rows.append(row)
-            rng.shuffle(rows)
-            return existing, rows
-
+            for i in range(r.randint(2, 8)):
+                reqs = ([r.choice(existing)['name']] if r.random() < 0.5 else []) + ([f'New{r.randrange(i)}'] if i and r.random() < 0.5 else [])
+                rows.append({'name': f'New{i}', 'requires': list(dict.fromkeys(reqs)), **({'tier': r.choice(ts)} if r.random() < 0.3 else {})})
+            r.shuffle(rows)
+            return (existing, rows)
         def prop(sample):
             existing, rows = sample
-            assigned = msize.assign_batch_tiers(existing, {"entries": rows}, policy, reporter=None)
-            tier_map = {e["name"].casefold(): e["tier"] for e in existing}
-            for i, r in enumerate(rows):
-                tier_map[r["name"].casefold()] = assigned[i]
-            for i, r in enumerate(rows):
-                for req in r.get("requires", ()):
-                    if tier_map[r["name"].casefold()] < tier_map[req.casefold()]:
-                        return False, f"{r['name']} tier < {req} tier"
-            return True, ""
-
-        _forall(self, "size_tier_monotonicity", 1901, 60, gen, prop)
-
-        # Cycle in batch must fail closed
-        cyc = [{"name": "A", "requires": ["B"]}, {"name": "B", "requires": ["A"]}]
-        with self.assertRaises(modops.ModopsError):
-            msize.assign_batch_tiers([], {"entries": cyc}, policy, reporter=None)
+            assigned = msize.assign_batch_tiers(existing, {'entries': rows}, policy, reporter=None)
+            tm = {**{e['name'].casefold(): e['tier'] for e in existing}, **{r['name'].casefold(): assigned[i] for i, r in enumerate(rows)}}
+            at(all(tm[r['name'].casefold()] >= tm[q.casefold()] for r in rows for q in r.get('requires', ())))
+        self._fa(1901, 60, gen, prop)
+        _ar(ME, msize.assign_batch_tiers, [], {'entries': _jl('[{"name":"A","requires":["B"]},{"name":"B","requires":["A"]}]')}, policy, reporter=None)
 
     def test_w26_save_safety_resize_lock_and_unsafe_plugin_preservation(self):
-        def gen(rng):
-            n = rng.randint(2, 7)
-            mods = [{"name": f"Mod{i}", "plugins": [f"P{i}.esp"]} for i in range(n)]
-            return mods, [rng.random() < 0.6 for _ in range(n)], [f"P{i}.esp" for i in range(n) if rng.random() < 0.5]
-
+        def gen(r):
+            n = r.randint(2, 7)
+            return ([{'name': f'Mod{i}', 'plugins': [f'P{i}.esp']} for i in range(n)],
+                    [r.random() < 0.6 for _ in range(n)], [f'P{i}.esp' for i in range(n) if r.random() < 0.5])
         def prop(sample):
-            mods, kept_mask, save_plugs = sample
-            new_rows = [m for m, k in zip(mods, kept_mask) if k]
-            expected_lost = {m["plugins"][0].casefold() for m, k in zip(mods, kept_mask) if not k} & {p.casefold() for p in save_plugs}
-            lock = msize.resize_save_lock(mods, new_rows, save_plugs, allow_save_loss=False, has_saves=True)
-            if expected_lost and not (lock and lock.startswith("QUARANTINED_SAVE_LOCK:")):
-                return False, f"missed save lock for lost plugins {expected_lost}"
-            if not expected_lost and lock is not None:
-                return False, f"spurious save lock {lock}"
-            return True, ""
-
-        _forall(self, "w26_resize_save_lock", 2601, 80, gen, prop)
-
-        # modops_saves.unsafe on real TES4 plugins: removing an own record fails; adding a record passes
-        with tempfile.TemporaryDirectory() as td:
-            old_d = (root := Path(td)) / "old"
-            for d in (old_d, (new_drop_d := root / "drop"), (new_add_d := root / "add")):
-                d.mkdir()
-            r1 = _rec(b"MISC", 0x01000800, _sub(b"EDID", b"R1\0"))
-            r2 = _rec(b"MISC", 0x01000801, _sub(b"EDID", b"R2\0"))
-            r3 = _rec(b"MISC", 0x01000802, _sub(b"EDID", b"R3\0"))
-            put(old_d / "Test.esp", _tes4(masters=["Skyrim.esm"], recs=_grup(b"MISC", r1 + r2)))
-            put(new_drop_d / "Test.esp", _tes4(masters=["Skyrim.esm"], recs=_grup(b"MISC", r1)))
-            put(new_add_d / "Test.esp", _tes4(masters=["Skyrim.esm"], recs=_grup(b"MISC", r1 + r2 + r3)))
-            ae((['test.esp'], []), (msaves.unsafe(
-                    (save := {"path": root / "dummy.ess", "key": ["dummy.ess", 1], "plugins": {"test.esp"}}), [old_d], [new_drop_d], 
-                    (active := msaves.Files([old_d]))), msaves.unsafe(save, [old_d], [new_add_d], active)))
+            mods, kept, plugs = sample
+            lock = msize.resize_save_lock(mods, [m for m, k in zip(mods, kept) if k], plugs, allow_save_loss=False, has_saves=True)
+            at((bool(lock) and lock.startswith('QUARANTINED_SAVE_LOCK:'))
+               if ({m['plugins'][0].casefold() for m, k in zip(mods, kept) if not k} & {p.casefold() for p in plugs}) else lock is None)
+        self._fa(2601, 80, gen, prop)
+        with _td() as root:
+            r1, r2, r3 = (_rec(b'MISC', 16779264 + k, _sub(b'EDID', f'R{k + 1}\x00'.encode())) for k in range(3))
+            _wf(root, {f'{k}/Test.esp': _p4(['Skyrim.esm'], r=_grup(b'MISC', body))
+                       for k, body in (('old', r1 + r2), ('drop', r1), ('add', r1 + r2 + r3))})
+            save = {'path': root / 'dummy.ess', 'key': ['dummy.ess', 1], 'plugins': {'test.esp'}}
+            active = msaves.Files([(old_d := root / 'old')])
+            ae((['test.esp'], []), (msaves.unsafe(save, [old_d], [root / 'drop'], active), msaves.unsafe(save, [old_d], [root / 'add'], active)))
 
     def test_w17_w35_owner_click_and_url_security_invariants(self):
-        bad_urls = _jl(
-            '["http://www.nexusmods.com/skyrimspecialedition/mods/123","javascript:alert(1)","https://www.nexusmo'
-            'ds.com/skyrim/mods/123","https://www.nexusmods.com/skyrimspecialedition/mods/0","https://www.nexusmo'
-            'ds.com/skyrimspecialedition/mods/123?file_id=1&file_id=2","https://github.com/../evil/repo",'
-            '"https://user:pass@github.com/a/b","https://github.com/a/b#frag","-flag-injection"]'
-        )
-        for u in bad_urls:
-            ain("verdict", madd.parse_url(u), f"bad URL unexpectedly accepted: {u}")
-
-        # owner_click_plan: duplicate (modid, fileid) never emits duplicate cards
-        plan = moc.owner_click_plan(required=[
-            _jl('{"name":"ModA","modid":100,"fileid":200,"url":"https://www.nexusmods.com/skyrimspecialedition/mods/100?tab=files&file_id=200"}'),
-            _jl('{"name":"ModA dup","modid":100,"fileid":200,"url":"https://www.nexusmods.com/skyrimspecialedition/mods/100?tab=files&file_id=200"}'),
-            _jl('{"name":"ModB","modid":101,"fileid":201,"url":"https://www.nexusmods.com/skyrimspecialedition/mods/101?tab=files&file_id=201"}'),
-        ])
-        ae(len(set((keys := [(r.get("modid"), r.get("fileid")) for r in plan["groups"]["required"]]))), len(keys), f"duplicate click cards emitted: {keys}")
+        at(all('verdict' in madd.parse_url(u) for u in _jl((
+            '["http://www.nexusmods.com/skyrimspecialedition/mods/123","javascript:alert(1)",'
+            '"https://www.nexusmods.com/skyrim/mods/123","https://www.nexusmods.com/skyrimspecialedition/mods/0",'
+            '"https://www.nexusmods.com/skyrimspecialedition/mods/123?file_id=1&file_id=2",'
+            '"https://github.com/../evil/repo","https://user:pass@github.com/a/b","https://github.com/a/b#frag","-flag-injection"]'
+        ))))
+        keys = [(r.get('modid'), r.get('fileid')) for r in moc.owner_click_plan(required=_jl((
+            '[{"name":"ModA","modid":100,"fileid":200,"url":"https://www.nexusmods.com/skyrimspecialedition/mods/100?tab=files&file_id=200"},'
+            '{"name":"ModA dup","modid":100,"fileid":200,"url":"https://www.nexusmods.com/skyrimspecialedition/mods/100?tab=files&file_id=200"},'
+            '{"name":"ModB","modid":101,"fileid":201,"url":"https://www.nexusmods.com/skyrimspecialedition/mods/101?tab=files&file_id=201"}]'
+        )))['groups']['required']]
+        ae(len(set(keys)), len(keys))
 
     def test_w22_topological_and_sort_mod_priority_random_dags_and_cycles(self):
-        def gen_dag(rng):
-            n = rng.randint(2, 10)
-            order = list((nodes := [f"M{i}" for i in range(n)]))
-            rng.shuffle(order)
-            deps = {x: [] for x in nodes}
-            for i in range(n):
-                for j in range(i + 1, n):
-                    if rng.random() < 0.35:
-                        deps[order[j]].append(order[i])
-            rng.shuffle(nodes)
-            return nodes, deps
-
+        def gen_dag(r):
+            n = r.randint(2, 10)
+            order = r.sample([f'M{i}' for i in range(n)], n)
+            return (r.sample(order, n), {order[j]: [order[i] for i in range(j) if r.random() < 0.35] for j in range(n)})
         def prop_dag(sample):
             nodes, deps = sample
-            if set((out := msort.topological(nodes, deps))) != set(nodes) or len(out) != len(nodes):
-                return False, "not a permutation"
-            pos = {n: i for i, n in enumerate(out)}
-            for node, preds in deps.items():
-                for p in preds:
-                    if pos[p] >= pos[node]:
-                        return False, f"pred {p} not before {node}"
-            # sort_mod_priority returns high-priority-first (dependent beats dependency)
-            high = msort.sort_mod_priority(nodes, deps)
-            hpos = {n: i for i, n in enumerate(high)}
-            for node, preds in deps.items():
-                for p in preds:
-                    if hpos[node] >= hpos[p]:
-                        return False, f"dependent {node} did not beat dependency {p} in high-first"
-            return True, ""
-
-        _forall(self, "topological_and_sort_mod_priority", 2201, 100, gen_dag, prop_dag)
-
-        # Every random cycle must raise ValueError
-        rng = random.Random(2202)
+            pos = _pos((out := msort.topological(nodes, deps)))
+            hpos = _pos(msort.sort_mod_priority(nodes, deps))
+            at(set(out) == set(nodes) and len(out) == len(nodes)
+               and all(pos[p] < pos[n] and hpos[n] < hpos[p] for n, ps in deps.items() for p in ps))
+        self._fa(2201, 100, gen_dag, prop_dag)
+        r = random.Random(2202)
         for _ in range(30):
-            k = rng.randint(2, 6)
-            nodes = [f"C{i}" for i in range(k)]
-            deps = {nodes[i]: [nodes[(i + 1) % k]] for i in range(k)}
-            with self.assertRaises(ValueError):
-                msort.topological(nodes, deps)
+            k = r.randint(2, 6)
+            nodes = [f'C{i}' for i in range(k)]
+            _ar(ValueError, msort.topological, nodes, {nodes[i]: [nodes[(i + 1) % k]] for i in range(k)})
 
     def test_w25_pgpatcher_and_repair_lowest_priority_hierarchy(self):
-        rng = random.Random(2505)
-        pool = [
-            "ModOps - CHT Fill",
-            "ModOps - Conflict Patch",
-            "ModOps - Face Forward",
-            "DynDOLOD Output",
-            "TexGen Output",
-            "EasyNPC Output",
-            "PGPatcher Output",
-            "BodySlide Output",
-            "Pandora Output",
-            "Normal Mod A",
-            "Normal Mod B",
-            msort.REPAIR_MOD,
-            msort.SOURCES,
-        ]
+        r = random.Random(2505)
+        pool, tops, under, regs = _jl((
+            '[["ModOps - CHT Fill","ModOps - Conflict Patch","ModOps - Face Forward","DynDOLOD Output",'
+            '"TexGen Output","EasyNPC Output","PGPatcher Output","BodySlide Output","Pandora Output","Normal Mod A","Normal Mod B"],'
+            '["ModOps - CHT Fill","ModOps - Conflict Patch","DynDOLOD Output","EasyNPC Output"],'
+            '["BodySlide Output","Pandora Output","Normal Mod A"],["Normal Mod A","Normal Mod B"]]'
+        ))
+        pool += [msort.REPAIR_MOD, msort.SOURCES]
         for _ in range(40):
-            rng.shuffle((shuf := list(pool)))
-            pg_ord = msort.pgpatcher_priority(shuf)
-            pos = {n: i for i, n in enumerate(pg_ord)}
-            for top_mod in ("ModOps - CHT Fill", "ModOps - Conflict Patch", "DynDOLOD Output", "EasyNPC Output"):
-                self.assertLess(pos[top_mod], pos["PGPatcher Output"])
-            for under_pg in ("BodySlide Output", "Pandora Output", "Normal Mod A"):
-                self.assertLess(pos["PGPatcher Output"], pos[under_pg])
-            for regular in ("Normal Mod A", "Normal Mod B"):
-                at((pos["BodySlide Output"]) < (pos[regular]) and (pos["Pandora Output"]) < (pos[regular]))
-            ae([msort.REPAIR_MOD, msort.SOURCES], msort.repair_lowest_priority(shuf)[-2:])
+            pos = _pos(msort.pgpatcher_priority((shuf := r.sample(pool, len(pool)))))
+            at(all(pos[t] < pos['PGPatcher Output'] for t in tops) and all(pos['PGPatcher Output'] < pos[u] for u in under)
+               and all(pos['BodySlide Output'] < pos[x] and pos['Pandora Output'] < pos[x] for x in regs)
+               and [msort.REPAIR_MOD, msort.SOURCES] == msort.repair_lowest_priority(shuf)[-2:])
 
     def test_w36_4_grow_plan_measured_precedence(self):
-        def gen(rng):
-            return rng.randint(5, 240), rng.randint(10, 3500)
-
+        cat, add, meas = _jl((
+            '[{"scale":{"size_base":1000,"size_unit":500,"size_max":5000,"size":1000},'
+            '"entries":[{"name":"BaseMod","tier":1000,"enabled":true,"plugins":["Base.esp"],"light":false}]},'
+            '{"entries":[{"name":"NewMod","tier":1000,"plugins":["New.esp"],"light":false,"kind":"nexus","modid":12345,'
+            '"fileid":67890,"category":"Core","version":"1.0","file_name":"NewMod 1.0","file_version":"1.0",'
+            '"runtime_evidence":"verified","why":"test grow_plan","sources":["https://www.nexusmods.com/skyrimspecialedition/mods/12345"],'
+            '"requires":[],"archive":"","cht":null}]},{"measured":1,"assumed":0,"unreadable":0,"safe_esl_candidates":0}]'
+        ))
         def prop(sample):
-            full, light = sample
-            _res, _adds, _untr, got = modops.grow_plan(_jl(
-                '{"scale":{"size_base":1000,"size_unit":500,"size_max":5000,"size":1000},"entries":[{"name":"BaseMod"'
-                ',"tier":1000,"enabled":true,"plugins":["Base.esp"],"light":false}]}'
-            ), {
-                "entries": [_jl(
-                    '{"name":"NewMod","tier":1000,"plugins":["New.esp"],"light":false,"kind":"nexus","modid":12345,"filei'
-                    'd":67890,"category":"Core","version":"1.0","file_name":"NewMod 1.0","file_version":"1.0","runtime_ev'
-                    'idence":"verified","why":"test grow_plan","sources":["https://www.nexusmods.com/skyrimspecialedition'
-                    '/mods/12345"],"requires":[],"archive":"","cht":null}'
-                )]
-            }, measured={
-                "full": full,
-                "light": light,
-                "measured": 1,
-                "assumed": 0,
-                "unreadable": 0,
-                "safe_esl_candidates": 0,
-                "projected_full": full,
-                "projected_light": light,
-            })
-            if got.get("full") != full or got.get("light") != light:
-                return False, f"measured ({full},{light}) not honored: {got}"
-            return True, ""
-
-        _forall(self, "w36_4_grow_plan_measured", 3604, 30, gen, prop)
+            f, l = sample
+            got = modops.grow_plan(cat, add, measured={**meas, 'full': f, 'light': l, 'projected_full': f, 'projected_light': l})[3]
+            ae((f, l), (got.get('full'), got.get('light')))
+        self._fa(3604, 30, lambda r: (r.randint(5, 240), r.randint(10, 3500)), prop)
 
     def test_w36_3_utf16_translation_recovery_property(self):
-        encodings = ("utf-8", "utf-8-sig", "cp1252")
-
-        def gen(rng):
-            enc = rng.choice(encodings)
-            n = rng.randint(1, 6)
-            return enc, [(f"$KEY_{i}", f"Label {i} val {rng.randint(1, 99)}") for i in range(n)], (rng.random() < 0.4)
-
+        def gen(r):
+            return (r.choice(('utf-8', 'utf-8-sig', 'cp1252')),
+                    [(f'$KEY_{i}', f'Label {i} val {r.randint(1, 99)}') for i in range(r.randint(1, 6))], r.random() < 0.4)
         def prop(sample):
-            enc, pairs, add_pua = sample
-            lines = [f"{k}\t{v}" for k, v in pairs]
-            if add_pua and enc != "cp1252":
-                lines.append("$BAD_PUA\t\ue001broken")
-            raw_top = ("\r\n".join(lines) + "\r\n").encode(enc)
-            with tempfile.TemporaryDirectory() as td:
-                p_top = (root := Path(td)) / "mod_english.txt"
-                p_base = root / "base_english.txt"
-                put(p_top, raw_top)
-                put(p_base, b"\xff\xfe" + f"$BASE\tBaseVal\r\n".encode("utf-16-le"))
-                sc = SimpleNamespace(providers={"interface/translations/mod_english.txt": [("Base", p_base), ("Top", p_top)]})
-                if not (recovered := mtr.translation_source(sc, "interface/translations/mod_english.txt", p_top)).startswith(b"\xff\xfe"):
-                    return False, "missing UTF-16-LE BOM"
-                parsed = dict(mtr._translation_txt_pairs(recovered))
-                for k, v in pairs:
-                    if parsed.get(k.casefold()) != v:
-                        return False, f"lost key {k}: got {parsed.get(k.casefold())!r}"
-                if add_pua and enc != "cp1252" and "$bad_pua" in parsed:
-                    return False, "PUA-polluted line was not filtered"
-                if parsed.get("$base") != "BaseVal":
-                    return False, "lost lower provider key $BASE"
-            return True, ""
-
-        _forall(self, "w36_3_utf16_recovery", 3603, 45, gen, prop)
+            enc, pairs, pua = sample
+            lines = [f'{k}\t{v}' for k, v in pairs] + (['$BAD_PUA\t\ue001broken'] if pua and enc != 'cp1252' else [])
+            with _td() as root:
+                p_top = put(root / 'mod_english.txt', ('\r\n'.join(lines) + '\r\n').encode(enc))
+                rec = mtr.translation_source(NS(providers={'interface/translations/mod_english.txt': [
+                    ('Base', put(root / 'base_english.txt', b'\xff\xfe' + '$BASE\tBaseVal\r\n'.encode('utf-16-le'))), ('Top', p_top)]}),
+                    'interface/translations/mod_english.txt', p_top)
+                parsed = dict(mtr._translation_txt_pairs(rec))
+                at(rec.startswith(b'\xff\xfe') and parsed.get('$base') == 'BaseVal'
+                   and all(parsed.get(k.casefold()) == v for k, v in pairs) and (not (pua and enc != 'cp1252') or '$bad_pua' not in parsed))
+        self._fa(3603, 45, gen, prop)
 
     def test_w36_3_autodebug_can_quarantine_random_master_dags(self):
-        def gen(rng):
-            return (rng.random() < 0.5), (rng.random() < 0.7)
-
         def prop(sample):
-            has_reg, has_modops = sample
-            with tempfile.TemporaryDirectory() as td:
-                mo2 = (root := Path(td)) / "mo2"
-                md((prof := root / "mo2/profiles/P"))
-                md(mo2 / "mods/TargetMod")
-                put(mo2 / "mods/TargetMod/Target.esp", _tes4(masters=["Skyrim.esm"]))
-                mods = ["TargetMod"]
-                plugs = ["*Target.esp"]
+            has_reg, has_mo = sample
+            with _td() as root:
+                put((mo2 := root / 'mo2') / 'mods/TargetMod/Target.esp', _p4(['Skyrim.esm']))
+                mods = ['TargetMod']
+                plugs = ['*Target.esp']
                 entries = [_jl('{"name":"TargetMod","plugins":["Target.esp"],"enabled":true}')]
-                if has_modops:
-                    md(mo2 / "mods/ModOps - CHT Fill")
-                    put(mo2 / "mods/ModOps - CHT Fill/ModOps - CHT Fill - Target.esp", _tes4(masters=["Skyrim.esm", "Target.esp"]))
-                    mods.insert(0, "ModOps - CHT Fill")
-                    plugs.append("*ModOps - CHT Fill - Target.esp")
-                    entries.append(_jl('{"name":"ModOps - CHT Fill","plugins":["ModOps - CHT Fill - Target.esp"],"enabled":true}'))
-                if has_reg:
-                    md(mo2 / "mods/ConsumerMod")
-                    put(mo2 / "mods/ConsumerMod/Consumer.esp", _tes4(masters=["Skyrim.esm", "Target.esp"]))
-                    mods.insert(0, "ConsumerMod")
-                    plugs.append("*Consumer.esp")
-                    entries.append(_jl('{"name":"ConsumerMod","plugins":["Consumer.esp"],"enabled":true}'))
-                put(prof / "modlist.txt", "\n".join("+" + m for m in mods) + "\n")
-                put(prof / "plugins.txt", "\n".join(plugs) + "\n")
-                ok, reason = mad.can_quarantine(SimpleNamespace(mo2=mo2, profile_dir=prof, game=None, catalogue=None), "TargetMod", entries)
-                if has_reg and (ok or "MASTER_OF_ACTIVE_PLUGIN" not in reason):
-                    return False, f"regular dependent failed to block: ok={ok} reason={reason}"
-                if not has_reg and not ok:
-                    return False, f"ModOps overlay falsely blocked quarantine: ok={ok} reason={reason}"
-            return True, ""
-
-        _forall(self, "w36_3_can_quarantine", 36031, 24, gen, prop)
+                for on, mn, pn_ in ((has_mo, 'ModOps - CHT Fill', 'ModOps - CHT Fill - Target.esp'), (has_reg, 'ConsumerMod', 'Consumer.esp')):
+                    if on:
+                        put(mo2 / 'mods' / mn / pn_, _p4(['Skyrim.esm', 'Target.esp']))
+                        mods.insert(0, mn)
+                        plugs.append('*' + pn_)
+                        entries.append({'name': mn, 'plugins': [pn_], 'enabled': True})
+                _wf((prof := mo2 / 'profiles/P'), {'modlist.txt': '\n'.join('+' + m for m in mods) + '\n', 'plugins.txt': '\n'.join(plugs) + '\n'})
+                ok, reason = mad.can_quarantine(NS(mo2=mo2, profile_dir=prof, game=None, catalogue=None), 'TargetMod', entries)
+                at((not ok and 'MASTER_OF_ACTIVE_PLUGIN' in reason) if has_reg else ok)
+        self._fa(36031, 24, lambda r: (r.random() < 0.5, r.random() < 0.7), prop)
 
     def test_w36_2_check_terrain_colour_and_worldspace_classification(self):
-        worlds_pool = ["Tamriel", "DLC2SolstheimWorld", "DLC01FalmerValley", "GlenmorilDreamWorld", "Coldharbour"]
-
-        def gen(rng):
-            world = rng.choice(worlds_pool)
-            mode = rng.choice(("good", "purple", "black"))
-            return world, mode, (80, 90, 70) if mode == "good" else (220, 10, 220) if mode == "purple" else (0, 1, 2)
-
+        worlds, rgbs = _jl((
+            '[["Tamriel","DLC2SolstheimWorld","DLC01FalmerValley","GlenmorilDreamWorld","Coldharbour"],'
+            '{"good":[80,90,70],"purple":[220,10,220],"black":[0,1,2]}]'
+        ))
         def prop(sample):
-            world, mode, rgb = sample
-            with tempfile.TemporaryDirectory() as td:
-                out = Path(td)
+            world, mode = sample
+            with _td() as out:
                 for lvl in (4, 8, 16, 32):
-                    for sub_dir, ext in (
-                        (f"textures/terrain/{world}", ".dds"),
-                        (f"textures/terrain/{world}", "_n.dds"),
-                        (f"meshes/terrain/{world}", ".btr"),
-                    ):
-                        put((out / sub_dir / f"{world}.{lvl}.0.0{ext}"), b"X")
-                expect_fail = mode == "purple" or (mode == "black" and mgr._is_core_terrain_world(world))
-                with po(mgr, "tile_colours", se=lambda fs, *a, **kw: [(rgb, 15) for _ in fs]):
+                    for sd, ext in ((f'textures/terrain/{world}', '.dds'), (f'textures/terrain/{world}', '_n.dds'), (f'meshes/terrain/{world}', '.btr')):
+                        put(out / sd / f'{world}.{lvl}.0.0{ext}', b'X')
+                with po(mgr, 'tile_colours', se=lambda fs, *a, **kw: [(tuple(rgbs[mode]), 15) for _ in fs]):
                     try:
-                        mgr.check_terrain(out, [world], "texconv.exe")
+                        mgr.check_terrain(out, [world], 'texconv.exe')
                         failed = False
                     except mgr.AutogenError as exc:
-                        failed = "TERRAIN_BAD_COLOUR" in str(exc)
-                if failed != expect_fail:
-                    return False, f"world={world} mode={mode} expect_fail={expect_fail} got={failed}"
-            return True, ""
-
-        _forall(self, "w36_2_check_terrain", 3602, 40, gen, prop)
+                        failed = 'TERRAIN_BAD_COLOUR' in str(exc)
+                ae(mode == 'purple' or (mode == 'black' and mgr._is_core_terrain_world(world)), failed)
+        self._fa(3602, 40, lambda r: (r.choice(worlds), r.choice(('good', 'purple', 'black'))), prop)
 
     def test_w36_1_compat_cache_state_machine_no_transient_poisoning(self):
-        states = ("MATCH", "NO_MATCH", "API_UNAVAILABLE", "NAME_ONLY")
-
-        def gen(rng):
-            return [rng.choice(states) for _ in range(rng.randint(2, 8))]
-
+        states, base = _jl((
+            '[["MATCH","NO_MATCH","API_UNAVAILABLE","NAME_ONLY"],'
+            '{"id":"c1","nexus_modid":999,"trigger_plugin":"A.esp","patch_plugins":["A_B.esp"],"patch_files":[],"status":"NEEDS_FILE"}]'
+        ))
         def prop(seq):
             cache = {}
-            base_item = _jl('{"id":"c1","nexus_modid":999,"trigger_plugin":"A.esp","patch_plugins":["A_B.esp"],"patch_files":[],"status":"NEEDS_FILE"}')
-            key = mcp._cache_key(base_item)
-            last_non_transient = None
+            key = mcp._cache_key(base)
+            last = None
             for step, st in enumerate(seq):
-                cand = {**base_item, "file_check": st, "file_id": (500 + step if st == "MATCH" else None), "file_name": "Patch.7z"}
-                mcp._cache_store({"candidates": [cand]}, cache, (1000.0 + step * 10.0), {"c1"})
+                mcp._cache_store({'candidates': [{**base, 'file_check': st, 'file_id': 500 + step if st == 'MATCH' else None, 'file_name': 'Patch.7z'}]},
+                                 cache, 1000.0 + step * 10.0, {'c1'})
                 if st not in mcp._TRANSIENT:
-                    last_non_transient = st
-                if key in cache and cache[key].get("check") in mcp._TRANSIENT:
-                    return False, f"transient state {cache[key]} persisted at step {step}"
-                if last_non_transient == "MATCH" and (key not in cache or cache[key].get("check") != "MATCH"):
-                    return False, f"MATCH overwritten by {st} at step {step}"
-            return True, ""
-
-        _forall(self, "w36_1_compat_cache_sm", 3601, 60, gen, prop, shrink=_shrink_list)
+                    last = st
+                at((key not in cache or cache[key].get('check') not in mcp._TRANSIENT)
+                   and (last != 'MATCH' or (key in cache and cache[key].get('check') == 'MATCH')))
+        self._fa(3601, 60, lambda r: [r.choice(states) for _ in range(r.randint(2, 8))], prop, _shrink_list)
 
     def test_w28_w23_spel_remapping_and_graphql_complexity_bound(self):
-        # 1. Nexus modFileContents GraphQL batch complexity <= 10,000 for arbitrary batch lengths
         for n in (1, 15, 20, 45, 100):
-            queries = []
-            def fake_q(q, _v):
-                queries.append(q)
-                return {}
-            msrc._batch_mod_contents([(1000 + i, 5000 + i) for i in range(n)], query_fn=fake_q, contents_fn=None, calls=[0], cap=100)
-            for q in queries:
-                self.assertLessEqual((chunk_n := q.count(":modFileContents(")), 40, f"batch chunk exceeded 20 pairs (40 aliases): {chunk_n}")
-
-        # 2. Randomized SPEL/ENCH/FLST FormID remapping & build_plugin determinism across shuffled master tables
-        def gen(rng):
-            bases = ["BaseA.esm", "BaseB.esm", "BaseC.esm"]
-            return ["Skyrim.esm", *rng.sample(bases, len(bases))], ["Skyrim.esm", *rng.sample(bases, len(bases))], rng.choice(bases), rng.choice((0, 1))
-
+            qs = []
+            msrc._batch_mod_contents([(1000 + i, 5000 + i) for i in range(n)], query_fn=lambda q, _v: qs.append(q) or {}, contents_fn=None, calls=[0], cap=100)
+            at(all(q.count(':modFileContents(') <= 40 for q in qs))
+        bases = ['BaseA.esm', 'BaseB.esm', 'BaseC.esm']
+        efit = pk('<fII', 25.0, 0, 10)
+        spit = pk('<IIIIIIfIf', 10, 0, 0, 0, 0, 0, 0.5, 0, 0.0)
+        enit = pk('<IIIIIIIII', 10, 0, 0, 0, 0, 0, 0, 0, 0)
+        def pack(fb, fe, title, lnams):
+            ef = _sub(b'EFID', U32(fe)) + _sub(b'EFIT', efit)
+            return (_grup(b'SPEL', _rec(b'SPEL', fb, _sub(b'EDID', b'Fire\x00') + _sub(b'FULL', title) + _sub(b'SPIT', spit) + ef))
+                    + _grup(b'ENCH', _rec(b'ENCH', fb + 1, _sub(b'EDID', b'Ench\x00') + _sub(b'FULL', title) + _sub(b'ENIT', enit) + ef))
+                    + _grup(b'FLST', _rec(b'FLST', fb + 2, _sub(b'EDID', b'List\x00') + b''.join(_sub(b'LNAM', U32(x)) for x in lnams))))
         def prop(sample):
-            m_l, m_w, pick, flip_order = sample
-            with tempfile.TemporaryDirectory() as td:
-                root = Path(td)
-                efit = struct.pack("<fII", 25.0, 0, 10)
-                spit = struct.pack("<IIIIIIfIf", 10, 0, 0, 0, 0, 0, 0.5, 0, 0.0)
-                enit = struct.pack("<IIIIIIIII", 10, 0, 0, 0, 0, 0, 0, 0, 0)
-                idx = lambda ms, m: (ms.index(m) << 24)
-
-                def _pack(ms, fid_b, fid_e, fid_f, title, lnams):
-                    spel = _rec(
-                        b"SPEL",
-                        fid_b,
-                        _sub(b"EDID", b"Fire\0") + _sub(b"FULL", title) + _sub(b"SPIT", spit) + _sub(b"EFID", U32(fid_e)) + _sub(b"EFIT", efit),
-                    )
-                    ench = _rec(
-                        b"ENCH",
-                        fid_b + 1,
-                        _sub(b"EDID", b"Ench\0") + _sub(b"FULL", title) + _sub(b"ENIT", enit) + _sub(b"EFID", U32(fid_e)) + _sub(b"EFIT", efit),
-                    )
-                    flst = _rec(b"FLST", fid_b + 2, _sub(b"EDID", b"List\0") + b"".join(_sub(b"LNAM", U32(x)) for x in lnams))
-                    return _grup(b"SPEL", spel) + _grup(b"ENCH", ench) + _grup(b"FLST", flst)
-
-                base_recs = _pack(["Skyrim.esm", "BaseA.esm"], 0x01000800, 0x01000900, 0x01000802, b"Base\0", [0x01000900])
-                l_lnams = [idx(m_l, "BaseA.esm") | 0x900, idx(m_l, pick) | 0x902]
-                l_recs = _pack(m_l, idx(m_l, "BaseA.esm") | 0x800, idx(m_l, pick) | 0x901, idx(m_l, "BaseA.esm") | 0x802, b"Base\0", l_lnams)
-                w_lnams = [idx(m_w, "BaseA.esm") | 0x900]
-                w_recs = _pack(m_w, idx(m_w, "BaseA.esm") | 0x800, idx(m_w, "BaseA.esm") | 0x900, idx(m_w, "BaseA.esm") | 0x802, b"Win\0", w_lnams)
+            ml, mw, pick, flip = sample
+            ba_l = ml.index('BaseA.esm') << 24
+            ba_w = mw.index('BaseA.esm') << 24
+            pk_l = ml.index(pick) << 24
+            with _td() as root:
                 files = [
-                    (root / "Skyrim.esm", _tes4(flags=1)),
-                    (root / "BaseA.esm", _tes4(flags=1, masters=["Skyrim.esm"], recs=base_recs)),
-                    (root / "BaseB.esm", _tes4(flags=1, masters=["Skyrim.esm"])),
-                    (root / "BaseC.esm", _tes4(flags=1, masters=["Skyrim.esm"])),
-                    (root / "Loser.esp", _tes4(masters=m_l, recs=l_recs)),
-                    (root / "Winner.esp", _tes4(masters=m_w, recs=w_recs)),
+                    (root / 'Skyrim.esm', _p4(fl=1)),
+                    (root / 'BaseA.esm', _p4(['Skyrim.esm'], 1, pack(16779264, 16779520, b'Base\x00', [16779520]))),
+                    (root / 'BaseB.esm', _p4(['Skyrim.esm'], 1)), (root / 'BaseC.esm', _p4(['Skyrim.esm'], 1)),
+                    (root / 'Loser.esp', _p4(ml, r=pack(ba_l | 2048, pk_l | 2305, b'Base\x00', [ba_l | 2304, pk_l | 2306]))),
+                    (root / 'Winner.esp', _p4(mw, r=pack(ba_w | 2048, ba_w | 2304, b'Win\x00', [ba_w | 2304]))),
                 ]
-                meta = {}
-                for p, raw in files:
-                    put(p, raw)
-                    pk = p.name.casefold()
-                    recs = {}
-                    with p.open("rb") as fh:
-                        hdr = vfs.read_tes4(fh, (sz := p.stat().st_size))
-                        for pos_off, kind, flags, fid, end, _ in vfs.iter_records(fh, sz, hdr["start"]):
-                            recs[(([x.casefold() for x in hdr["masters"]] + [pk])[fid >> 24], fid & 0xFFFFFF, kind)] = (pos_off, end, flags)
-                    meta[pk] = {"path": p, "name": p.name, "masters": hdr["masters"], "masters_set": {x.casefold() for x in hdr["masters"]}, "recs": recs}
-                pos = {p.name.casefold(): i for i, (p, _) in enumerate(files)}
+                meta = _scan_meta(files, own_master=True)
+                pos = _pos(p.name.casefold() for p, _ in files)
+                fwd = {**_jl('{"loser":"loser.esp","base":"basea.esm","tags":[],"reason":"A_ONLY"}'), 'class': cr.FORWARD_A}
                 with cp.Reader(meta) as reader:
-                    built_all = []
-                    for rtype, oid, sub_k, want in [
-                        (b"SPEL", 0x800, "EFID", [(pick.casefold(), 0x901)]),
-                        (b"ENCH", 0x801, "EFID", [(pick.casefold(), 0x901)]),
-                        (b"FLST", 0x802, "LNAM", [("basea.esm", 0x900), (pick.casefold(), 0x902)]),
-                    ]:
-                        rec_b = cp.build_record({
-                            "rk": ("basea.esm", oid, rtype),
-                            "winner": "winner.esp",
-                            "later_gen": [],
-                            "forwards": [{"sub": sub_k, "loser": "loser.esp", "base": "basea.esm", "class": cr.FORWARD_A, "tags": [], "reason": "A_ONLY"}],
-                        }, reader, meta, lambda pk, o: b"MGEF", pos)
-                        if (got := [parts[0].key for tag, parts in rec_b["subs"] if tag == sub_k]) != want:
-                            return False, f"{rtype} remap mismatch: got {got} != {want}"
-                        built_all.append(("rec", rec_b))
-                b1, _ = cp.build_plugin(built_all, (order_names := [p.name for p, _ in files]), meta)
-                b2, _ = cp.build_plugin(list(reversed(built_all)) if flip_order else built_all, order_names, meta)
-                if b1 != b2:
-                    return False, "build_plugin not permutation-deterministic"
-            return True, ""
-
-        _forall(self, "w28_w23_cp_remap_perm", 2823, 14, gen, prop)
+                    built = []
+                    for rt, oid, sk, want in ((b'SPEL', 2048, 'EFID', [(pick.casefold(), 2305)]), (b'ENCH', 2049, 'EFID', [(pick.casefold(), 2305)]),
+                                              (b'FLST', 2050, 'LNAM', [('basea.esm', 2304), (pick.casefold(), 2306)])):
+                        rb = cp.build_record({'rk': ('basea.esm', oid, rt), 'winner': 'winner.esp', 'later_gen': [], 'forwards': [{**fwd, 'sub': sk}]},
+                                             reader, meta, lambda _p, _o: b'MGEF', pos)
+                        ae(want, [ps[0].key for tag, ps in rb['subs'] if tag == sk])
+                        built.append(('rec', rb))
+                names = [p.name for p, _ in files]
+                ae(cp.build_plugin(built, names, meta)[0], cp.build_plugin(list(reversed(built)) if flip else built, names, meta)[0])
+        self._fa(2823, 14, lambda r: (['Skyrim.esm', *r.sample(bases, 3)], ['Skyrim.esm', *r.sample(bases, 3)], r.choice(bases), r.choice((0, 1))), prop)
 
     def test_w24_cjk_digit_preservation_session_saves_and_vmad_mtime_guard(self):
-        # 1. CJK hotkey label shortening preserves distinguishing digits ("3")
-        at(
-            (mtr.batch_problems("HotKey: CombAttack(3rd)", "連段攻擊（第3人稱）")) is None
-            and (mtr.batch_problems("HotKey: CombAttack(3rd)", "連段攻擊（第三人稱）")) is not None
-        )
-
-        # 2. SessionSaves removes temp QA saves and restores displaced owner autosave from backup
-        with tempfile.TemporaryDirectory() as td:
-            prof = (root := Path(td)) / "prof"
-            ini = root / "ini"
-            bak = root / "bak"
-            md(prof / "saves")
-            md(ini / "Saves")
-            put((owner_save := prof / "saves/Autosave1_Owner.ess"), b"OWNER_DATA_V1")
-            md((bak_copy := bak / "saves-20260101/profile/Autosave1_Owner.ess").parent)
-            put(bak_copy, b"OWNER_DATA_V1")
-            os.utime(bak_copy, ns=((st := owner_save.stat()).st_atime_ns, st.st_mtime_ns))
-            ctx = SimpleNamespace(profile_dir=prof, ini=ini, backup=bak)
+        at(mtr.batch_problems('HotKey: CombAttack(3rd)', '連段攻擊（第3人稱）') is None
+           and mtr.batch_problems('HotKey: CombAttack(3rd)', '連段攻擊（第三人稱）') is not None)
+        with _td() as root:
+            own = put((prof := root / 'prof') / 'saves/Autosave1_Owner.ess', b'OWNER_DATA_V1')
+            os.utime(put(root / 'bak/saves-20260101/profile/Autosave1_Owner.ess', b'OWNER_DATA_V1'),
+                     ns=((st := own.stat()).st_atime_ns, st.st_mtime_ns))
             note = {}
-            with po(mstab, "skyrim_pids", []):
-                with mwq.SessionSaves(ctx, note):
-                    owner_save.unlink()
-                    put(prof / "saves/ModOps_QA_Temp.ess", b"QA_TEMP")
-            at((owner_save.is_file()) and (b"OWNER_DATA_V1") == (rbytes(owner_save)) and not ((prof / "saves/ModOps_QA_Temp.ess").exists()))
-            ae(((['Autosave1_Owner.ess'], ['ModOps_QA_Temp.ess']), []),
-                ((note['session_saves']['restored'], note['session_saves']['removed']), note['session_saves']['lost']))
-
-        # 3. VMAD mtime settled-file guard: fresh file (<2s old) is not cached across same-size rewrite
-        with tempfile.TemporaryDirectory() as td:
-            put((p := Path(td) / "Fresh.esp"), _tes4(flags=1))
-            ae("PASS", vfs.vmad_scan_plugin(p)["status"])
-            # Immediately overwrite with malformed record while file is fresh (<2s old)
-            put(p, b"NOT_A_PLUGIN" + b"\0" * 20)
-            ae("MALFORMED", vfs.vmad_scan_plugin(p)["status"])
+            with po(mstab, 'skyrim_pids', []), mwq.SessionSaves(NS(profile_dir=prof, ini=md(root / 'ini/Saves').parent, backup=root / 'bak'), note):
+                own.unlink()
+                put(prof / 'saves/ModOps_QA_Temp.ess', b'QA_TEMP')
+            at(own.is_file() and b'OWNER_DATA_V1' == rbytes(own) and not (prof / 'saves/ModOps_QA_Temp.ess').exists())
+            ae(_jl('[["Autosave1_Owner.ess"],["ModOps_QA_Temp.ess"],[]]'), [note['session_saves'][k] for k in ('restored', 'removed', 'lost')])
+        with _td() as root:
+            s1 = vfs.vmad_scan_plugin((p := put(root / 'Fresh.esp', _p4(fl=1))))['status']
+            put(p, b'NOT_A_PLUGIN' + b'\x00' * 20)
+            ae(('PASS', 'MALFORMED'), (s1, vfs.vmad_scan_plugin(p)['status']))
 
     def test_w36_4_add_replace_cascade_case_insensitive_and_settle_rollback(self):
-        def gen(rng):
-            return rng.randint(1, 3), rng.randint(1, 2), rng.choice((str.lower, str.upper, str.title))
-
+        new_e, scale, pl0, cd0 = _jl((
+            '[{"name":"NewQuest 2.0","kind":"nexus","modid":91999,"fileid":2,"version":"2.0","file_name":"NewQuest 2.0",'
+            '"file_version":"2.0","category":"9 Quests, new lands, dungeons, followers","runtime_evidence":"verified",'
+            '"why":"replace test","sources":["https://www.nexusmods.com/skyrimspecialedition/mods/91999"],'
+            '"requires":[],"archive":"","cht":null,"enabled":true,"plugins":["NewQuest.esp"],"light":false,"tier":1000},'
+            '{"size_base":1000,"size_unit":500,"size_max":5000,"size":1000},'
+            '{"decision":"REPLACE","allow_replace":true,"replaces":["OldQuest 1.0"],"archive":"","lights":{}},'
+            '{"kind":"replaces","verdict":"ACCEPT","name":"NewQuest 2.0","replaces":["OldQuest 1.0"],"clicks":0,"new_game":false}]'
+        ))
         def prop(sample):
-            n_sole, n_hub, case_flip = sample
-            with tempfile.TemporaryDirectory() as td:
-                mo2 = (root := Path(td)) / "mo2"
-                md((prof := root / "mo2/profiles/P"))
-                cat_path = root / "cat.json"
-                old_name = "OldQuest 1.0"
-                entries = [
-                    {"name": old_name, "kind": "nexus", "modid": 91001, "fileid": 1, "enabled": True, "plugins": ["OldQuest.esp"], "tier": 1000},
-                    {"name": (other_name := "OtherBase"), "kind": "nexus", "modid": 91002, "fileid": 1, "enabled": True, "plugins": [], "tier": 1000},
-                ]
-                ml_lines = [f"+{case_flip(old_name)}", f"+{other_name}"]
-                for nm in (old_name, other_name):
-                    md(mo2 / "mods" / nm)
-                for i in range(n_sole):
-                    md(mo2 / "mods" / (sn := f"SoleDep{i}"))
-                    entries.append({
-                        "name": sn,
-                        "kind": "nexus",
-                        "modid": 91100 + i,
-                        "fileid": 1,
-                        "enabled": True,
-                        "requires": [case_flip(old_name)],
-                        "tier": 1000,
-                    })
-                    ml_lines.append(f"+{case_flip(sn)}")
-                for i in range(n_hub):
-                    md(mo2 / "mods" / (hn := f"MultiHub{i}"))
-                    entries.append({
-                        "name": hn,
-                        "kind": "nexus",
-                        "modid": 91200 + i,
-                        "fileid": 1,
-                        "enabled": True,
-                        "requires": [case_flip(old_name), other_name],
-                        "patch_for": [case_flip(old_name), other_name],
-                        "tier": 1000,
-                    })
-                    ml_lines.append(f"+{hn}")
-                modops.write_json(cat_path, (cat_doc := {"scale": _jl('{"size_base":1000,"size_unit":500,"size_max":5000,"size":1000}'), "entries": entries}))
-                put((ml := prof / "modlist.txt"), (orig_ml := "\n".join(ml_lines) + "\n"))
-                ctx = SimpleNamespace(
-                    mo2=mo2,
-                    profile_dir=prof,
-                    catalogue=cat_path,
-                    downloads=root / "dl",
-                    dry=False,
-                    game=None,
-                    rules={},
-                    size=1000,
-                    command="add",
-                    lang="zh",
-                )
-                new_entry = _jl(
-                    '{"name":"NewQuest 2.0","kind":"nexus","modid":91999,"fileid":2,"version":"2.0","file_name":"NewQuest'
-                    ' 2.0","file_version":"2.0","category":"9 Quests, new lands, dungeons, followers","runtime_evidence":'
-                    '"verified","why":"replace test","sources":["https://www.nexusmods.com/skyrimspecialedition/mods/9199'
-                    '9"],"requires":[],"archive":"","cht":null,"enabled":true,"plugins":["NewQuest.esp"],"light":false,"t'
-                    'ier":1000}'
-                )
-                plan = {
-                    "decision": "REPLACE",
-                    "allow_replace": True,
-                    "replaces": [old_name],
-                    "cascade_disable": [f"SoleDep{i}" for i in range(n_sole)],
-                    "rows": [{"url": "https://www.nexusmods.com/skyrimspecialedition/mods/91999", "file_id": 2, "verdict": "ACCEPT", "entry": new_entry}],
-                    "archive": "",
-                    "lights": {},
-                }
-                card = {"kind": "replaces", "verdict": "ACCEPT", "name": "NewQuest 2.0", "replaces": [old_name], "clicks": 0, "new_game": False}
-                tok = madd._token(plan, card, (sha := madd.hash_file(cat_path)))
-                card["token"] = tok
-                modops.write_json(prof / madd.STATE, {"token": tok, "catalogue_sha256": sha, "card": card, "plan": plan})
-
-                # 1a. R2-CE-1A: plan["allow_replace"]=False + allow_replace=None MUST refuse without mutating disk
-                tok_no = madd._token((plan_no := {**plan, "allow_replace": False}), (card_no := dict(card)), sha)
-                card_no["token"] = tok_no
-                modops.write_json(prof / madd.STATE, {"token": tok_no, "catalogue_sha256": sha, "card": card_no, "plan": plan_no})
-                try:
-                    madd.accept(ctx, tok_no)
-                    return False, "R2-CE-1A: plan.allow_replace=False + allow_replace=None did not raise"
-                except modops.ModopsError:
-                    pass
-                if not (mo2 / "mods" / old_name).is_dir() or rtxt(ml) != orig_ml:
-                    return False, "R2-CE-1A mutated state"
-
-                # 1b. Explicit allow_replace=False MUST refuse even when plan["allow_replace"]=True
-                modops.write_json(prof / madd.STATE, {"token": tok, "catalogue_sha256": sha, "card": card, "plan": plan})
-                try:
-                    madd.accept(ctx, tok, allow_replace=False)
-                    return False, "allow_replace=False did not raise"
-                except modops.ModopsError:
-                    pass
-                if not (mo2 / "mods" / old_name).is_dir() or rtxt(ml) != orig_ml:
-                    return False, "allow_replace=False mutated state"
-
-                # 2. R2-CE-1B: plan["allow_replace"]=True + allow_replace=None (or True) succeeds and prunes mixed-case refs
-                madd.accept(ctx, tok, allow_replace=(None if n_sole % 2 else True))
-                after_ml = rtxt(ml).splitlines()
-                if old_name.casefold() in {ln[1:].strip().casefold() for ln in after_ml if ln.startswith("+")}:
-                    return False, f"mixed-case {old_name} stayed active in modlist.txt: {after_ml}"
-                cur_entries = modops.load_json(cat_path)["entries"]
-                enabled_cf = {e["name"].casefold() for e in cur_entries if e.get("enabled", True) and not e.get("profile_disabled")}
-                for e in cur_entries:
-                    if e["name"].casefold() not in enabled_cf:
-                        continue
-                    for fld in ("requires", "patch_for"):
-                        for ref in e.get(fld) or ():
-                            if ref.casefold() not in enabled_cf:
-                                return False, f"dangling {fld} after accept: {e['name']} -> {ref}"
-
-                # 3. settle(ctx, 1, blame) rolls back catalogue, folders, and modlist.txt cleanly
-                madd.settle(ctx, 1, "NewQuest.esp crashed")
-                if not (mo2 / "mods" / old_name).is_dir():
-                    return False, "settle failed to restore replaced mod folder"
-                if rtxt(ml) != orig_ml:
-                    return False, f"settle did not restore modlist.txt: {rtxt(ml)!r}"
-                norm = lambda es: {e["name"]: {k: v for k, v in e.items() if k != "priority"} for e in es}
-                if norm(modops.load_json(cat_path)["entries"]) != norm(cat_doc["entries"]):
-                    return False, "settle did not restore catalogue entries"
-            return True, ""
-
-        _forall(self, "w36_4_add_replace_rollback", 36041, 20, gen, prop)
+            n_sole, n_hub, cf = sample
+            with _td() as root:
+                mo2 = root / 'mo2'
+                prof = md(root / 'mo2/profiles/P')
+                cat_p = root / 'cat.json'
+                old = 'OldQuest 1.0'
+                def ent(nm, mid, **kw):
+                    md(mo2 / 'mods' / nm)
+                    return {'name': nm, 'kind': 'nexus', 'modid': mid, 'fileid': 1, 'enabled': True, 'tier': 1000, **kw}
+                entries = [ent(old, 91001, plugins=['OldQuest.esp']), ent('OtherBase', 91002, plugins=[]),
+                           *(ent(f'SoleDep{i}', 91100 + i, requires=[cf(old)]) for i in range(n_sole)),
+                           *(ent(f'MultiHub{i}', 91200 + i, requires=[cf(old), 'OtherBase'], patch_for=[cf(old), 'OtherBase']) for i in range(n_hub))]
+                orig_ml = '\n'.join([f'+{cf(old)}', '+OtherBase', *(f'+{cf(f"SoleDep{i}")}' for i in range(n_sole)),
+                                     *(f'+MultiHub{i}' for i in range(n_hub))]) + '\n'
+                wjson(cat_p, {'scale': scale, 'entries': entries})
+                ml = put(prof / 'modlist.txt', orig_ml)
+                ctx = NS(mo2=mo2, profile_dir=prof, catalogue=cat_p, downloads=root / 'dl', dry=False, game=None, rules={}, size=1000, command='add', lang='zh')
+                plan = {**pl0, 'cascade_disable': [f'SoleDep{i}' for i in range(n_sole)],
+                        'rows': [{'url': 'https://www.nexusmods.com/skyrimspecialedition/mods/91999', 'file_id': 2, 'verdict': 'ACCEPT', 'entry': new_e}]}
+                sha = madd.hash_file(cat_p)
+                def stage(pl):
+                    tk = madd._token(pl, (cd := dict(cd0)), sha)
+                    wjson(prof / madd.STATE, {'token': tk, 'catalogue_sha256': sha, 'card': {**cd, 'token': tk}, 'plan': pl})
+                    return tk
+                for pl, kw in (({**plan, 'allow_replace': False}, {}), (plan, {'allow_replace': False})):
+                    _ar(ME, madd.accept, ctx, stage(pl), **kw)
+                    at((mo2 / 'mods' / old).is_dir() and rtxt(ml) == orig_ml)
+                madd.accept(ctx, stage(plan), allow_replace=None if n_sole % 2 else True)
+                cur = modops.load_json(cat_p)['entries']
+                on = {e['name'].casefold() for e in cur if e.get('enabled', True) and not e.get('profile_disabled')}
+                at(old.casefold() not in {ln[1:].strip().casefold() for ln in rtxt(ml).splitlines() if ln.startswith('+')}
+                   and all(ref.casefold() in on for e in cur if e['name'].casefold() in on for f in ('requires', 'patch_for') for ref in (e.get(f) or ())))
+                madd.settle(ctx, 1, 'NewQuest.esp crashed')
+                def norm(es):
+                    return {e['name']: {k: v for k, v in e.items() if k != 'priority'} for e in es}
+                at((mo2 / 'mods' / old).is_dir() and rtxt(ml) == orig_ml and norm(modops.load_json(cat_p)['entries']) == norm(entries))
+        self._fa(36041, 20, lambda r: (r.randint(1, 3), r.randint(1, 2), r.choice((str.lower, str.upper, str.title))), prop)
 
     def test_w36_5_translate_profile_concurrent_timeout_tolerance(self):
-        def _run_case(workers, total, fail_idx, gate=None):
-            with tempfile.TemporaryDirectory() as td:
-                (prof := Path(td) / "prof").mkdir()
-                scan = SimpleNamespace(
-                    gaps=[
-                        {
-                            "text": f"Synthetic lantern {i} glows softly.",
-                            "class": "EN",
-                            "mod": "M",
-                            "surface": "plugin_text",
-                            "record": "MISC",
-                            "subrecord": "FULL",
-                            "plugin": "M.esp",
-                            "parsed": 0,
-                        }
-                        for i in range(total)
-                    ],
-                    parsed=[{"record": {"localized": False}}],
-                    winners={},
-                    harvested={},
-                )
-                lst = _jl(
-                    '{"backends":[{"name":"agy","status":"AVAILABLE","models":["gemini-4-neon-medium"]}],"jobs":{"transla'
-                    'te":[{"backend":"agy","model":"gemini-4-neon-medium"}]}}'
-                )
-                fail_texts = {f"Synthetic lantern {i} glows softly." for i in fail_idx}
-                to_seen = [0]
+        lst, gap0 = _jl((
+            '[{"backends":[{"name":"agy","status":"AVAILABLE","models":["gemini-4-neon-medium"]}],'
+            '"jobs":{"translate":[{"backend":"agy","model":"gemini-4-neon-medium"}]}},'
+            '{"class":"EN","mod":"M","surface":"plugin_text","record":"MISC","subrecord":"FULL","plugin":"M.esp","parsed":0}]'
+        ))
+        def run_case(workers, total, fail_idx, gate=None):
+            with _td() as root:
+                scan = NS(gaps=[{**gap0, 'text': f'Synthetic lantern {i} glows softly.'} for i in range(total)],
+                          parsed=_jl('[{"record":{"localized":false}}]'), winners={}, harvested={})
+                fails = {f'Synthetic lantern {i} glows softly.' for i in fail_idx}
+                seen = [0]
                 lock = threading.Lock()
-
                 def runner(_j, payload, **_kw):
-                    if (txt := json.loads(payload)["items"][0]["text"]) in fail_texts:
-                        if gate is not None:
+                    if (txt := _jl(payload)['items'][0]['text']) in fails:
+                        if gate:
                             with lock:
-                                to_seen[0] += 1
-                                if to_seen[0] >= len(fail_texts):
+                                seen[0] += 1
+                                if seen[0] >= len(fails):
                                     gate.set()
-                        return {"ok": False, "status": "ERROR", "error": "TIMEOUT_TREE_TERMINATED"}
-                    if gate is not None:
+                        return _jl('{"ok":false,"status":"ERROR","error":"TIMEOUT_TREE_TERMINATED"}')
+                    if gate:
                         gate.wait(2.0)
-                    num = txt.split()[2]
-                    return {"ok": True, "status": "OK", "answer": {txt: f"合成燈籠 {num} 柔和發光。"}}
-
-                ctx_t = SimpleNamespace(profile_dir=prof, game=Path(td), catalogue=Path(td) / "cat.json")
-                with pn(mmt, "DEFAULT_BATCH_SIZE", 1), po(mtr, "load_dictionary", {}):
-                    return mmt.translate_profile(
-                        ctx_t,
-                        scan=scan,
-                        listing=lst,
-                        runner=runner,
-                        max_batches=total + 2,
-                        workers=workers,
-                        official_loader=lambda *a: {"entries": {}, "ambiguous": {}, "sources": []},
-                        report=lambda *_: None,
-                    )
-
-        def gen(rng):
-            return rng.choice((1, 2, 4)), rng.choice((1, 2)), rng.randint(1, 2)
-
-        def prop(sample):
-            workers, lead_to, n_ok = sample
-            if (res := _run_case(workers, lead_to + n_ok, range(lead_to))).get("breaker") == "TIMEOUT":
-                return False, f"workers={workers} aborted on {lead_to} leading timeouts: {res}"
-            if res.get("accepted_batches") != n_ok:
-                return False, f"workers={workers} expected {n_ok} accepted, got {res.get('accepted_batches')}"
-            return True, ""
-
-        _forall(self, "w36_5_translate_timeout_tol", 3605, 8, gen, prop)
-        # R2-CE-3A: default workers=None (runner -> 1) tolerates 2 timeouts, halts on 3 consecutive
-        at(((r_ok := _run_case(None, 3, (0, 1))).get("breaker")) is None and (1) == (r_ok.get("accepted_batches")))
-        ae("TIMEOUT", _run_case(None, 4, (0, 1, 2)).get("breaker"))
-        # R2-CE-3B: 10-worker single-wave burst (3 timeouts finish BEFORE 7 siblings + 4 wave-2 batches)
-        self.assertIsNone(
-                (r_wave := _run_case(10, 14, (0, 1, 2), gate=threading.Event())).get("breaker"), f"R2-CE-3B 10-worker wave tripped breaker: {r_wave}")
-        ae(11, r_wave.get("accepted_batches"))
+                    return {'ok': True, 'status': 'OK', 'answer': {txt: f'合成燈籠 {txt.split()[2]} 柔和發光。'}}
+                with pn(mmt, 'DEFAULT_BATCH_SIZE', 1), po(mtr, 'load_dictionary', {}):
+                    return mmt.translate_profile(NS(profile_dir=md(root / 'prof'), game=root, catalogue=root / 'cat.json'),
+                                                 scan=scan, listing=lst, runner=runner, max_batches=total + 2, workers=workers,
+                                                 official_loader=lambda *a: _jl('{"entries":{},"ambiguous":{},"sources":[]}'), report=lambda *_: None)
+        self._fa(3605, 8, lambda r: (r.choice((1, 2, 4)), r.choice((1, 2)), r.randint(1, 2)),
+                 lambda s: at((res := run_case(s[0], s[1] + s[2], range(s[1]))).get('breaker') != 'TIMEOUT' and res.get('accepted_batches') == s[2]))
+        r_ok = run_case(None, 3, (0, 1))
+        r_wave = run_case(10, 14, (0, 1, 2), gate=threading.Event())
+        ae(_jl('[[null,1],"TIMEOUT",[null,11]]'),
+           [[r_ok.get('breaker'), r_ok.get('accepted_batches')], run_case(None, 4, (0, 1, 2)).get('breaker'),
+            [r_wave.get('breaker'), r_wave.get('accepted_batches')]])
 
     def test_w36_6_lod_effective_load_order_and_xlodgen_permutations(self):
-        # 1. Composed INV-F2 o INV-F3: runtime effective_load_order never hoists non-master DynDOLOD/Occlusion silently
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
+        with _td() as root:
             cache = {}
-
-            def _plugin(name, flags, ms):
+            def plug(name, flags, ms):
                 if (key := (name, flags, tuple(ms))) not in cache:
-                    put((p := root / f"p{len(cache)}_{name}"), _tes4(flags=flags, masters=list(ms)))
-                    cache[key] = p
+                    cache[key] = put(root / f'p{len(cache)}_{name}', _p4(list(ms), flags))
                 return cache[key]
-
-            def gen_lod(rng):
-                content = [f"Mod{i}.esp" for i in range(rng.randint(2, 3))]
-                esls = [f"Patch{i}.esl" for i in range(rng.randint(1, 2))]
-                has_occ = rng.choice((False, True))
-                names = ["Skyrim.esm", *content, *esls, "DynDOLOD.esm", "DynDOLOD.esp"]
-                if has_occ:
-                    names.append("Occlusion.esp")
-                mf = {n: n.endswith((".esm", ".esl")) for n in names}
-                ms = _jl('{"Skyrim.esm":[],"DynDOLOD.esm":["Skyrim.esm"],"DynDOLOD.esp":["Skyrim.esm","DynDOLOD.esm"]}')
-                if has_occ:
-                    ms["Occlusion.esp"] = ["Skyrim.esm", "DynDOLOD.esm"]
-                for c in content:
-                    ms[c] = ["Skyrim.esm"]
+            def gen_lod(r):
+                content = [f'Mod{i}.esp' for i in range(r.randint(2, 3))]
+                esls = [f'Patch{i}.esl' for i in range(r.randint(1, 2))]
+                occ = r.choice((False, True))
+                names = ['Skyrim.esm', *content, *esls, 'DynDOLOD.esm', 'DynDOLOD.esp', *(['Occlusion.esp'] if occ else [])]
+                ms = {**_jl('{"Skyrim.esm":[],"DynDOLOD.esm":["Skyrim.esm"],"DynDOLOD.esp":["Skyrim.esm","DynDOLOD.esm"]}'),
+                      **({'Occlusion.esp': ['Skyrim.esm', 'DynDOLOD.esm']} if occ else {}), **{c: ['Skyrim.esm'] for c in content}}
                 for e in esls:
-                    pool = ["Skyrim.esm", "DynDOLOD.esm"]
-                    if rng.random() < 0.45:
-                        pool.append(rng.choice(["DynDOLOD.esp", *(["Occlusion.esp"] if has_occ else [])]))
-                    ms[e] = list(dict.fromkeys(["Skyrim.esm", rng.choice(pool)]))
-                rng.shuffle((rest := [*content, *esls, "DynDOLOD.esm", "DynDOLOD.esp", *(["Occlusion.esp"] if has_occ else [])]))
-                return ["Skyrim.esm", *rest], mf, ms
-
+                    pool = ['Skyrim.esm', 'DynDOLOD.esm'] + ([r.choice(['DynDOLOD.esp', *(['Occlusion.esp'] if occ else [])])] if r.random() < 0.45 else [])
+                    ms[e] = list(dict.fromkeys(['Skyrim.esm', r.choice(pool)]))
+                return (['Skyrim.esm', *r.sample(names[1:], len(names) - 1)], {n: n.endswith(('.esm', '.esl')) for n in names}, ms)
             def prop_lod(sample):
                 names, mf, ms = sample
-                probs = mlod.placement_problems(
-                        (placed := mlod.place_lod_plugins(names, lambda n: mf[n], masters_of=lambda n: ms[n])), lambda n: mf[n], masters_of=lambda n: ms[n])
-                eff = vfs.effective_load_order(placed, {n.casefold(): {"path": _plugin(n, 1 if mf[n] else 0, ms[n])} for n in placed}, implicit=())
-                idx = {n.casefold(): i for i, n in enumerate(eff)}
-                for n in placed:
-                    for m in ms[n]:
-                        if idx[m.casefold()] >= idx[n.casefold()]:
-                            return False, f"master {m} after {n} in effective_load_order: {eff}"
-                lod_nm = [n for n in ("DynDOLOD.esp", "Occlusion.esp") if n in mf and not mf[n]]
-                regular = [n for n in placed if not mf[n] and n not in ("DynDOLOD.esp", "Occlusion.esp")]
-                flagged = any(p.startswith("LOD_MASTER_HOIST:") for p in probs)
-                if (hoisted_any := any(idx[l.casefold()] < idx[c.casefold()] for l in lod_nm for c in regular)) and not flagged:
-                    return False, f"silent runtime LOD hoist: eff={eff}, probs={probs}"
-                if flagged and not hoisted_any:
-                    return False, f"spurious LOD_MASTER_HOIST: eff={eff}, probs={probs}"
-                return True, ""
-
-            _forall(self, "w36_6_lod_runtime_hoist", 36061, 24, gen_lod, prop_lod)
-
-        # 2. Randomized xlodgen XXXX (>64KB OFST) + zlib-compressed WRLD 0x3C stub permutations
-        with tempfile.TemporaryDirectory() as td:
-            mo2 = (root := Path(td)) / "mo2"
-            gd = root / "game/Data"
-            md((prof := root / "mo2/profiles/P"))
-            md(gd)
-            put(gd / "Skyrim.esm", _tes4(flags=1))
-
-            def _make_esl(wrld_body, wrld_flags, cell_fid, refr_fid, land_fid=None, land_b=b"\x01"):
-                wrld = _rec(b"WRLD", 0x3C, wrld_body, flags=wrld_flags)
-                cell = _rec(b"CELL", cell_fid, _sub(b"XCLC", struct.pack("<ii", 0, 0)))
-                child = _rec(b"REFR", refr_fid, _sub(b"NAME", U32(0x10)))
-                if land_fid is not None:
-                    child += _rec(b"LAND", land_fid, _sub(b"VHGT", land_b * 8))
-                return _tes4(flags=0x200, masters=["Skyrim.esm"], recs=_grup(b"WRLD", wrld + _grup(0x3C, 
-                        _grup(b"\0\0\0\0", _grup(b"\0\0\0\0", cell + _grup(cell_fid, _grup(cell_fid, child, 9), 6), 5), 4), 1)))
-
-            edid = _sub(b"EDID", b"Tamriel\0")
-            xxxx_body = edid + b"XXXX" + struct.pack("<HI", 4, len((big_ofst := b"\x55" * 70000))) + b"OFST" + struct.pack("<H", 0) + big_ofst
-            comp_body = U32(len((raw_c := edid + _sub(b"OFST", b"\x01\x02\x03\x04")))) + zlib.compress(raw_c)
-            for nm, plg, data in (esls := [
-                ("Plain", "Plain.esl", _make_esl(edid, 0, 0x01000800, 0x01000801)),
-                ("Mhdt", "Mhdt.esl", _make_esl(edid + _sub(b"MHDT", b"\x02" * 16), 0, 0x01000810, 0x01000811)),
-                ("Xxxx", "Xxxx.esl", _make_esl(xxxx_body, 0, 0x01000820, 0x01000821)),
-                ("Comp", "Comp.esl", _make_esl(comp_body, 0x40000, 0x01000830, 0x01000831)),
-            ]):
-                md(mo2 / "mods" / nm)
-                put(mo2 / "mods" / nm / plg, data)
-            for nm, plg, lb in [("Land1", "Land1.esp", b"\x01"), ("Land2", "Land2.esp", b"\x02")]:
-                md(mo2 / "mods" / nm)
-                put(mo2 / "mods" / nm / plg, _make_esl(edid, 0, 0x00000900, 0x01000901, land_fid=0x00000902, land_b=lb))
-            put(prof / "modlist.txt", "\n".join(f"+{m}" for m in ("Land2", "Land1", "Comp", "Xxxx", "Mhdt", "Plain")) + "\n")
-            ctx = SimpleNamespace(mo2=mo2, profile_dir=prof, game=root / "game", catalogue=None, dry=True)
-            base_names = [plg for _, plg, _ in esls]
-            put(prof / "plugins.txt", "\n".join(f"*{n}" for n in base_names) + "\n")
-            ref_digest = mrules.digest(mrules.inputs(ctx, "xlodgen"))
-            rng = random.Random(36062)
-            for _ in range(10):
-                perm = rng.sample(base_names, len(base_names))
-                put(prof / "plugins.txt", "\n".join(f"*{n}" for n in perm) + "\n")
-                ae(ref_digest, mrules.digest(mrules.inputs(ctx, "xlodgen")), f"xlodgen digest drifted on {perm}")
-            put(prof / "plugins.txt", "*Land1.esp\n*Land2.esp\n")
-            dl1 = mrules.digest(mrules.inputs(ctx, "xlodgen"))
-            put(prof / "plugins.txt", "*Land2.esp\n*Land1.esp\n")
-            self.assertNotEqual(dl1, mrules.digest(mrules.inputs(ctx, "xlodgen")))
+                placed = mlod.place_lod_plugins(names, mf.__getitem__, masters_of=ms.__getitem__)
+                probs = mlod.placement_problems(placed, mf.__getitem__, masters_of=ms.__getitem__)
+                idx = _pos(n.casefold() for n in vfs.effective_load_order(
+                    placed, {n.casefold(): {'path': plug(n, int(mf[n]), ms[n])} for n in placed}, implicit=()))
+                at(all(idx[m.casefold()] < idx[n.casefold()] for n in placed for m in ms[n])
+                   and any(p.startswith('LOD_MASTER_HOIST:') for p in probs) == any(
+                       idx[l.casefold()] < idx[c.casefold()] for l in ('DynDOLOD.esp', 'Occlusion.esp') if l in mf and not mf[l]
+                       for c in placed if not mf[c] and c not in ('DynDOLOD.esp', 'Occlusion.esp')))
+            self._fa(36061, 24, gen_lod, prop_lod)
+        with _td() as root:
+            put(root / 'game/Data/Skyrim.esm', _p4(fl=1))
+            def make_esl(wb, wf, cf, rf, lf=None, lb=b'\x01'):
+                ch = _rec(b'REFR', rf, _sub(b'NAME', U32(16))) + (_rec(b'LAND', lf, _sub(b'VHGT', lb * 8)) if lf is not None else b'')
+                return _p4(['Skyrim.esm'], 512, _grup(b'WRLD', _rec(b'WRLD', 60, wb, flags=wf) + _grup(60, _grup(b'\x00' * 4,
+                    _grup(b'\x00' * 4, _rec(b'CELL', cf, _sub(b'XCLC', pk('<ii', 0, 0))) + _grup(cf, _grup(cf, ch, 9), 6), 5), 4), 1)))
+            edid = _sub(b'EDID', b'Tamriel\x00')
+            esls = (
+                ('Plain', 'Plain.esl', make_esl(edid, 0, 16779264, 16779265)),
+                ('Mhdt', 'Mhdt.esl', make_esl(edid + _sub(b'MHDT', b'\x02' * 16), 0, 16779280, 16779281)),
+                ('Xxxx', 'Xxxx.esl', make_esl(edid + b'XXXX' + pk('<HI', 4, 70000) + b'OFST' + pk('<H', 0) + b'U' * 70000, 0, 16779296, 16779297)),
+                ('Comp', 'Comp.esl', make_esl(U32(len((raw_c := edid + _sub(b'OFST', b'\x01\x02\x03\x04'))))
+                                              + zlib.compress(raw_c), 262144, 16779312, 16779313)),
+            )
+            for nm, plg, data in (*esls, ('Land1', 'Land1.esp', make_esl(edid, 0, 2304, 16779521, 2306, b'\x01')),
+                                  ('Land2', 'Land2.esp', make_esl(edid, 0, 2304, 16779521, 2306, b'\x02'))):
+                put(root / 'mo2/mods' / nm / plg, data)
+            put((prof := root / 'mo2/profiles/P') / 'modlist.txt', '\n'.join('+' + m for m in 'Land2 Land1 Comp Xxxx Mhdt Plain'.split()) + '\n')
+            ctx = NS(mo2=root / 'mo2', profile_dir=prof, game=root / 'game', catalogue=None, dry=True)
+            def dig(ps):
+                put(prof / 'plugins.txt', '\n'.join('*' + n for n in ps) + '\n')
+                return mrules.digest(mrules.inputs(ctx, 'xlodgen'))
+            ref = dig((base_names := [p for _, p, _ in esls]))
+            r = random.Random(36062)
+            at(all(ref == dig(r.sample(base_names, len(base_names))) for _ in range(10)) and dig(['Land1.esp', 'Land2.esp']) != dig(['Land2.esp', 'Land1.esp']))

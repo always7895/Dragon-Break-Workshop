@@ -1416,6 +1416,7 @@ namespace
 
     // ---- World tour (modops_tour.py): console text, menus by name and a survey of what stands around the player ----
     std::string surveyFields;
+    std::string qaV1113Fields;
     std::string JsonText(const char* text) {
         std::string out;
         for (const char* c = text ? text : ""; *c && out.size() < 110; ++c)
@@ -1578,6 +1579,84 @@ namespace
             JsonText(first ? first->fileName : ""), JsonText(last ? last->fileName : ""), JsonText(race ? race->GetFormEditorID() : ""),
             actorBase && actorBase->IsFemale(), left && left->Is(RE::FormType::Light), left && right && left->IsWeapon() && right->IsWeapon(),
             settings, suspects, seen);
+    }
+
+    void CheckTPose(RE::PlayerCharacter* player) {
+        std::string rows;
+        int count = 0;
+        RE::TES::GetSingleton()->ForEachReferenceInRange(player, 2500.0f, [&](RE::TESObjectREFR* ref) {
+            constexpr auto next = RE::BSContainer::ForEachResult::kContinue;
+            auto* actor = ref && !ref->IsDisabled() && !ref->IsDeleted() ? ref->As<RE::Actor>() : nullptr;
+            auto* root = actor && !actor->IsDead() ? actor->Get3D() : nullptr;
+            if (!root) return next;
+            auto* lu = root->GetObjectByName("NPC L UpperArm");
+            auto* ru = root->GetObjectByName("NPC R UpperArm");
+            auto* lf = root->GetObjectByName("NPC L Forearm");
+            auto* rf = root->GetObjectByName("NPC R Forearm");
+            bool tpose = false;
+            if (lu && ru && lf && rf) {
+                const auto ld = lf->world.translate - lu->world.translate;
+                const auto rd = rf->world.translate - ru->world.translate;
+                const float ln = ld.Length(), rn = rd.Length();
+                if (ln > 1.0f && rn > 1.0f) {
+                    const float lhor = std::fabs(ld.z) / ln, rhor = std::fabs(rd.z) / rn;
+                    const float spread = (lf->world.translate - rf->world.translate).Length();
+                    if (lhor < 0.12f && rhor < 0.12f && spread > 40.0f) tpose = true;
+                }
+            }
+            bool animDriven = false;
+            actor->GetGraphVariableBool("bAnimationDriven", animDriven);
+            if (tpose || animDriven) {
+                if (count++ < 16)
+                    rows += fmt::format(R"({}{{"form_id":"{:08X}","name":"{}","tpose":{},"anim_driven":{}}})",
+                        rows.empty() ? "" : ",", actor->GetFormID(), JsonText(actor->GetName()), tpose, animDriven);
+            }
+            return next;
+        });
+        qaV1113Fields = fmt::format(R"(,"tpose_count":{},"tpose_actors":[{}])", count, rows);
+    }
+
+    bool RunDoorWalk(RE::PlayerCharacter* player) {
+        RE::TESObjectREFR* best = nullptr;
+        RE::FormID linkedId = 0;
+        float bestDist = 2500.0f;
+        RE::TES::GetSingleton()->ForEachReferenceInRange(player, 2500.0f, [&](RE::TESObjectREFR* ref) {
+            constexpr auto next = RE::BSContainer::ForEachResult::kContinue;
+            if (!ref || ref == player || ref->IsDisabled() || ref->IsDeleted() || !ref->Is3DLoaded() || ref->IsLocked() || ref->IsCrimeToActivate())
+                return next;
+            auto* base = ref->GetBaseObject();
+            if (!base || !base->As<RE::TESObjectDOOR>()) return next;
+            auto* xt = ref->extraList.GetByType<RE::ExtraTeleport>();
+            if (!xt || !xt->teleportData || !xt->teleportData->linkedDoor) return next;
+            const float d = ref->GetPosition().GetDistance(player->GetPosition());
+            if (d < bestDist) { bestDist = d; best = ref; linkedId = xt->teleportData->linkedDoor.native_handle(); }
+            return next;
+        });
+        const bool activated = best != nullptr && best->ActivateRef(player, 0, nullptr, 1, false);
+        qaV1113Fields = fmt::format(R"(,"door_walk":{{"found":{},"activated":{},"door_form_id":"{:08X}","linked_handle":{}}})",
+            best != nullptr, activated, best ? best->GetFormID() : 0u, linkedId);
+        return activated;
+    }
+
+    void CheckQuests() {
+        constexpr std::array kCoreQuests{ "MQ101", "C00", "MG01", "TG00", "DBEntranceQuest", "DLC1VQ01", "DLC2Init" };
+        std::string checks, failed, emptyAliases;
+        for (const char* edid : kCoreQuests) {
+            auto* q = RE::TESForm::LookupByEditorID<RE::TESQuest>(edid);
+            const bool found = q != nullptr;
+            const bool running = found && q->IsRunning();
+            const std::uint32_t total = found ? static_cast<std::uint32_t>(q->aliases.size()) : 0u;
+            std::uint32_t filled = 0;
+            if (found) {
+                RE::BSReadLockGuard lock(q->aliasAccessLock);
+                for (const auto& [k, handle] : q->refAliasMap) if (handle) ++filled;
+            }
+            checks += fmt::format(R"({}{{"edid":"{}","found":{},"running":{},"aliases":{},"filled_aliases":{}}})",
+                checks.empty() ? "" : ",", edid, found, running, total, filled);
+            if (!found || !running) failed += fmt::format(R"({}"{}")", failed.empty() ? "" : ",", edid);
+            if (found && running && total > 0 && filled == 0) emptyAliases += fmt::format(R"({}"{}")", emptyAliases.empty() ? "" : ",", edid);
+        }
+        qaV1113Fields = fmt::format(R"(,"quest_checks":[{}],"failed_quests":[{}],"empty_aliases":[{}])", checks, failed, emptyAliases);
     }
 
     ControlResult BuildControlReply(const std::string& id, const std::string& command, const std::string& argument,
@@ -2013,6 +2092,9 @@ namespace
         }
         else if (ready && command == "tour") { ok = protectionVerified && original.captured && TourCommand(player, argument); }
         else if (ready && command == "survey") { Survey(player); }
+        else if (ready && command == "tpose_check") { CheckTPose(player); }
+        else if (ready && protectionVerified && command == "door_walk") { ok = original.captured && !ui->GameIsPaused() && RunDoorWalk(player); }
+        else if (ready && command == "check_quests") { CheckQuests(); }
         else if (ready && (command == "camera_first" || command == "camera_third")) {
             auto* view = RE::PlayerCamera::GetSingleton();
             ok = view != nullptr;
@@ -2133,7 +2215,8 @@ namespace
                             hudFrozenByQa, hudMenusHiddenByQa, Finite(hudCamDelta));
             std::string open;
             for (const auto name : kTourMenus) if (ui && ui->IsMenuOpen(name)) open += fmt::format(R"({}"{}")", open.empty() ? "" : ",", name);
-            full += fmt::format(R"(,"open_menus":[{}])", open) + (command == "survey" && ok ? surveyFields : "") + "}";
+            full += fmt::format(R"(,"open_menus":[{}])", open) + (command == "survey" && ok ? surveyFields : "") +
+                ((command == "tpose_check" || command == "door_walk" || command == "check_quests") ? qaV1113Fields : "") + "}";
         }
         return { id, command, full, ok, seen, queued, run };
     }
@@ -2172,6 +2255,7 @@ namespace
             command != "perf_stop" && command != "perf_sample" && command != "perf_reset" &&
             command != "vista_lock" && command != "vista_release" &&
             command != "tour" && command != "survey" && command != "menus_close" &&
+            command != "tpose_check" && command != "door_walk" && command != "check_quests" &&
             command != "camera_first" && command != "camera_third" &&
             command != "l3_fly_on" && command != "l3_fly_off") return;
         static std::string seenId;

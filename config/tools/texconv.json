@@ -1,0 +1,18 @@
+{
+  "schema": "modops.tool-manifest.v1",
+  "tool_id": "texconv",
+  "display_name": "DirectXTex texconv",
+  "phase": "texture_opt",
+  "mode": "cli",
+  "pin": {
+    "label": "texconv",
+    "version": "2025-10",
+    "source": "https://github.com/microsoft/DirectXTex/releases",
+    "sha256": {},
+    "dotnet": null
+  },
+  "exe_candidates": [
+    "texconv.exe",
+    "Texconvx64.exe"
+  ]
+}
