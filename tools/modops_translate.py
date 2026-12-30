@@ -1199,7 +1199,9 @@ def _with_notifying_pex(found, mo2):
     return {rel: chain for rel, chain in found.items() if keep(rel, chain)}
 def _pex_parse(data):
     (_, strings, pos), names = _pex_string_table(data), set()
-    def text(idx): return dec_r(strings[idx])
+    def text(idx):
+        ban(not 0 <= idx < len(strings), "bad .pex string index")
+        return dec_r(strings[idx])
     def named(*ids): names.update(cf(text(i)) for i in ids)
     def u(fmt):
         nonlocal pos
@@ -1544,7 +1546,7 @@ def _init_scan(ctx, extra=(), extra_resources=(), prior=None):
 def _tab_stays(sc, plugin, key, tab):
     if (script := g2(plugin["record"], "tabs", key)) is None: return False
     try: return cfin(tab, _pex_parse(sub2(sc.providers[('scripts/%s.pex' % script)], -1, 1).read_bytes())[2])
-    except (KeyError, *_READ_ERRORS): return True
+    except (KeyError, IndexError, *_READ_ERRORS): return True
 def _skip_vmad_modname(sc, mod, txt):
     if (info := ga(sc, "_mcm_info")) is None:
         mods = set()

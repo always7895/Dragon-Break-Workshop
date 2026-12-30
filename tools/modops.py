@@ -5306,6 +5306,7 @@ def repair_cht_fill_private_acl(ctx, *, runner=None, detector=None, windows=None
         return False
 
     def default_det(fld):
+        from modops_win32 import apis as _apis, dll as wdll
         w = ctypes.wintypes
         sec = _cvp()
         get_info, get_ctrl = _apis(wdll("advapi32"), "GetNamedSecurityInfoW:D W D D V V V V PV,GetSecurityDescriptorControl:B V V P")

@@ -4557,7 +4557,9 @@
     "48033": "Digitigrade Beast Races with XP32 Physics support - raw XPMSSE skeleton.nif overwrite",
     "17403": "Lower 1st Person Weapons - raw XPMSSE skeleton.nif overwrite",
     "787": "More Useful Ingots - malformed HEDR 2.00",
-    "133758": "DX - Enhanced urn - clamped duplicate FormID"
+    "133758": "DX - Enhanced urn - clamped duplicate FormID",
+    "89414": "Unresolved FormID [FE193811] in mihailwatcheronly.esp (breaks DynDOLOD)",
+    "70591": "InitTESThread ucrtbase.dll null-deref crash on BGSKeyword ConjureMagicChest.esp"
   },
   "blocked_names": {
     "Map Marker Framework": "2.2.2 hook CTD",
