@@ -41,85 +41,120 @@ def compat_download_ok(item):
     return is_dict(item) and (gnf(item, "enabled") and gnis(item, "profile_disabled") and geq(item, "status",
             "PENDING_OWNER_CLICK") and geq(item, "file_check", "MATCH") and gne(item, "patch_check", "MISMATCH") and ng(item,
                     "needs_pin") and _exact_id(item.get("file_id")) and _exact_id(item.get("nexus_modid")))
-def owner_click_plan(*, required=(), optional_4k=(), compat_candidates=(), needs_fomod_pin=(), cache_roots=(), arrived=(), cache_groups=_QT3, mirrors=None, quarantined=()):
+def owner_click_plan(*, required=(), optional_4k=(), compat_candidates=(), needs_fomod_pin=(), cache_roots=(), arrived=(), cache_groups=_QT3, mirrors=None,
+    quarantined=()):
     cards = {}
     url_only = {}
     pins = {}
-    def wanted(rows): return [e for e in rows or () if is_dict(e) and gt1(e, "enabled") and gnis(e, "profile_disabled")]
+
+    def wanted(rows):
+        return [e for e in rows or () if is_dict(e) and gt1(e, 'enabled') and gnis(e, 'profile_disabled')]
     req_rows = wanted(required)
     mir_covered = set()
     if mirrors:
         import modops as _m, modops_sources as src
-        q_pairs, q_mids, q_shas = set(), set(), set()
-        _qid = lambda x: x if _exact_id(x) else (int(x) if is_text(x) and llt(x, 12) and x.isdecimal() and int(x) > 0 else 0)
+        q_pairs = set()
+        q_mids = set()
+        q_shas = set()
+
+        def _qid(x):
+            return x if _exact_id(x) else int(x) if is_text(x) and llt(x, 12) and x.isdecimal() and (int(x) > 0) else 0
+
+        def _sha_s(x):
+            return cf(s) if is_text(x) and src._SHA.fullmatch((s := x.strip())) else ''
+
         def _put_q(m, s):
-            if m: (q_pairs.add((m, s)) if s else q_mids.add(m))
-            elif s: q_shas.add(s)
+            if m:
+                q_pairs.add((m, s)) if s else q_mids.add(m)
+            elif s:
+                q_shas.add(s)
+
         def _add_q(q):
-            if (m := _qid(q)): q_mids.add(m)
+            if (m := _qid(q)):
+                q_mids.add(m)
             elif is_text(q):
-                if ":" in q:
-                    qms, _, qs = q.partition(":")
-                    if (m := _qid(qms)): _put_q(m, scf(qs))
-                elif src._SHA.fullmatch(s := q.strip()): q_shas.add(cf(s))
-            elif is_dict(q): _put_q(_qid(gor2(q, "modid", "nexus_modid")), scf(gs_o(q, "sha256")))
-            elif isinstance(q, (list, tuple)) and q and (m := _qid(q[0])): _put_q(m, scf(text_of(q[1])) if lgt(q, 1) else "")
+                if ':' in q:
+                    qms, _, qs = q.partition(':')
+                    if (m := _qid(qms)):
+                        _put_q(m, scf(qs))
+                elif (s := _sha_s(q)):
+                    q_shas.add(s)
+            elif is_dict(q):
+                _put_q(_qid(gor2(q, 'modid', 'nexus_modid')), scf(gs_o(q, 'sha256')))
+            elif isinstance(q, (list, tuple)) and q and (m := _qid(q[0])):
+                _put_q(m, scf(text_of(q[1])) if lgt(q, 1) else '')
         if is_dict(quarantined):
             for qk, qv in quarantined.items():
-                if qv is False or qv is None: continue
+                if qv is False or qv is None:
+                    continue
                 if (m := _qid(qk)):
-                    if is_text(qv): _put_q(m, cf(s) if src._SHA.fullmatch(s := qv.strip()) else "")
-                    elif is_dict(qv): _put_q(m, scf(gs_o(qv, "sha256")))
+                    if is_text(qv):
+                        _put_q(m, _sha_s(qv))
+                    elif is_dict(qv):
+                        _put_q(m, scf(gs_o(qv, 'sha256')))
                     elif isinstance(qv, (list, tuple, set)):
-                        for it in qv: _put_q(m, cf(s) if is_text(it) and src._SHA.fullmatch(s := it.strip()) else "")
-                    else: q_mids.add(m)
+                        for it in qv:
+                            _put_q(m, _sha_s(it))
+                    else:
+                        q_mids.add(m)
                 else:
                     _add_q(qk)
                     _add_q(qv)
         else:
-            for q in (quarantined or ()): _add_q(q)
-        mids = [gmid(r) for r in req_rows if r.get("kind", "nexus") == "nexus" and _exact_id(gmid(r))]
-        noop = lambda _r: {}
+            for q in quarantined or ():
+                _add_q(q)
+        mids = [gmid(r) for r in req_rows if r.get('kind', 'nexus') == 'nexus' and _exact_id(gmid(r))]
+
+        def noop(_r):
+            return {}
         for e in req_rows:
-            if e.get("kind", "nexus") != "nexus" or mids.count(mid := gmid(e)) != 1 or e.get("patch_for") or e.get("optional"): continue
+            if e.get('kind', 'nexus') != 'nexus' or mids.count((mid := gmid(e))) != 1 or e.get('patch_for') or e.get('optional'):
+                continue
             pref = src.resolve_preferred_source(e, mirrors=mirrors, github_fn=noop, gitlab_fn=noop, codeberg_fn=noop)
-            sha = cf(gs_o(pref, "sha256"))
-            tag = gs_o(pref, "tag")
-            e_ver = str(e.get("version") or (vm[1] if (vm := _m._QR136.search(text_of(gor2(e, "archive", "file_name")))) else ""))
-            if (geq(pref, "source_policy", src.PREFERRED) and sha and pref.get("url")
-                    and mid not in q_mids and sha not in q_shas and (mid, sha) not in q_pairs
-                    and (not e_ver or (bool(_m._QR9002.search(tag)) and not _m.version_newer(e_ver, tag)))):
+            sha = cf(gs_o(pref, 'sha256'))
+            tag = gs_o(pref, 'tag')
+            e_ver = str(e.get('version') or (vm[1] if (vm := _m._QR136.search(text_of(gor2(e, 'archive', 'file_name')))) else ''))
+            if geq(pref, 'source_policy', src.PREFERRED) and sha and pref.get('url') and (mid not in q_mids) and (sha not in q_shas) and ((mid, sha) not
+    in q_pairs) and (not e_ver or (bool(_m._QR9002.search(tag)) and (not _m.version_newer(e_ver, tag)))):
                 mir_covered.add(id(e))
     for pin in needs_fomod_pin:
-        pm, pf_id = gor2(pin, "modid", "nexus_modid"), gor2(pin, "fileid", "file_id")
-        chk(_exact_id(pm) and _exact_id(pf_id), "needs_fomod_pin row lacks exact modid/fileid")
-        pins[pm, pf_id] = {"modid": pm, "name": gs_o(pin, "name")}
+        pm = gor2(pin, 'modid', 'nexus_modid')
+        pf_id = gor2(pin, 'fileid', 'file_id')
+        chk(_exact_id(pm) and _exact_id(pf_id), 'needs_fomod_pin row lacks exact modid/fileid')
+        pins[pm, pf_id] = {'modid': pm, 'name': gs_o(pin, 'name')}
+
     def take(group, e, mid, fid, name, patch_for):
-        chk(_exact_id(mid), f"{group} download lacks modid: {name}")
-        if not _exact_id(fid): return url_only.update({(mid, name): {"name": name, "modid": mid}})
-        if group == "compat" and (mid, fid) in pins: return
+        chk(_exact_id(mid), f'{group} download lacks modid: {name}')
+        if not _exact_id(fid):
+            return url_only.update({(mid, name): {'name': name, 'modid': mid}})
+        if group == 'compat' and (mid, fid) in pins:
+            return
         meta = _meta(e)
-        file = text_of(gor2(e, "archive", "file_name"))
-        row = cards.setdefault((mid, fid),
-                mk('modid fileid mod_name file_name url group patch_for entry meta', mid, fid, name, file, _file_url(mid, fid), group, [], e, meta))
-        upd_k(row, 'file_name patch_for meta', row["file_name"] or file, uniq([*row["patch_for"],
-            *([patch_for] if is_text(patch_for) else patch_for or ())]), {**meta, **{k: v for k, v in vit(row, "meta") if v}})
+        file = text_of(gor2(e, 'archive', 'file_name'))
+        row = cards.setdefault((mid, fid), mk('modid fileid mod_name file_name url group patch_for entry meta', mid, fid, name, file, _file_url(mid, fid),
+    group, [], e, meta))
+        upd_k(row, 'file_name patch_for meta', row['file_name'] or file, uniq([*row['patch_for'], *([patch_for] if is_text(patch_for) else patch_for
+    or ())]), {**meta, **{k: v for k, v in vit(row, 'meta') if v}})
     for e in req_rows:
         _c0 = e.get
-        if _c0("kind", "nexus") == "nexus" and id(e) not in mir_covered: take("required", e, _c0("modid"), _c0("fileid"), text_of(_c0("name")), _c0("patch_for"))
+        if _c0('kind', 'nexus') == 'nexus' and id(e) not in mir_covered:
+            take('required', e, _c0('modid'), _c0('fileid'), text_of(_c0('name')), _c0('patch_for'))
     for e in wanted(compat_candidates):
-        if gin(e, "status", _QT2) and _exact_id(e.get("nexus_modid")):
-            lbl = (e.get("patch_plugins") or ([e["file_name"]] if e.get("file_name") else []) or lmap(pn_of, gseq(e, "patch_files")) or [gstr(e,
-                "trigger_plugin")])[0]
-            take("compat", e, e["nexus_modid"], e["file_id"] if compat_download_ok(e) else None, str(lbl), e.get("patch_for"))
-    for e in wanted(optional_4k): take("4k", e, gmid(e), gfid(e), gs_o(e, "name"), e.get("patch_for"))
+        if gin(e, 'status', _QT2) and _exact_id(e.get('nexus_modid')):
+            lbl = (e.get('patch_plugins') or ([e['file_name']] if e.get('file_name') else []) or lmap(pn_of, gseq(e, 'patch_files')) or [gstr(e,
+    'trigger_plugin')])[0]
+            take('compat', e, e['nexus_modid'], e['file_id'] if compat_download_ok(e) else None, str(lbl), e.get('patch_for'))
+    for e in wanted(optional_4k):
+        take('4k', e, gmid(e), gfid(e), gs_o(e, 'name'), e.get('patch_for'))
     index = _cache_index_map(cache_roots)
     done = {(int(a), int(b)) for a, b in arrived}
-    open_ = [r for k, r in cards.items() if k not in done and not (vin(r, "group", cache_groups) and _verified_in_cache(index, k))]
-    open_.sort(key=lambda r: (-(gnum(r["meta"], "gain")), gi0(r["entry"], "priority"), cfk(r, "mod_name"), r["fileid"]))
-    def by_name(rows): return sk(rows.values(), lambda r: (cfn(r), r["modid"]))
-    return mk('groups url_only needs_fomod_pin overall', {g: by_veq(open_, "group", g) for g in _QT996}, by_name(url_only),
-            by_name(pins), {"total": cnt_veq(cards.values(), "group", "required")})
+    open_ = [r for k, r in cards.items() if k not in done and (not (vin(r, 'group', cache_groups) and _verified_in_cache(index, k)))]
+    open_.sort(key=lambda r: (-gnum(r['meta'], 'gain'), gi0(r['entry'], 'priority'), cfk(r, 'mod_name'), r['fileid']))
+
+    def by_name(rows):
+        return sk(rows.values(), lambda r: (cfn(r), r['modid']))
+    return mk('groups url_only needs_fomod_pin overall', {g: by_veq(open_, 'group', g) for g in _QT996}, by_name(url_only), by_name(pins),
+    {'total': cnt_veq(cards.values(), 'group', 'required')})
 def _mb(size): return '{:,.1f} GB'.format(size / 2**30) if size >= 2**30 else '{:,.1f} MB'.format(size / 2**20)
 def _names(t, names): return t["comma"].join(vfmt(t, "name", _text(n)) for n in names[:3]) + (vfmt(t, "more", len(names)) if lgt(names, 3) else "")
 def _card(t, row):
@@ -208,67 +243,78 @@ def _installed_files(ctx):  # (modid, fileid) of enabled mods: MO2's meta.ini fi
         ids = {**(read_json_dict(Path(mods, name, ".modops-install.json"))), **{k.lower(): int(v) for k, v in _QR102.findall(ini)[::-1] if int(v)}}
         if is_int(mid := gmid(ids)) and mid > 0 and is_int(fid := gfid(ids)) and fid > 0: found.add((mid, fid))
     return found
-def _wanted(ctx, rows):  # the catalogue decides what is still wanted, how big it is and who needs it
-    cat = lflt(is_dict, gt(read_json_dict(ga(ctx, "catalogue") or ""), "entries"))
-    on = [e for e in cat if gt1(e, "enabled") and ng(e, "keep_disabled") and ng(e, "profile_disabled")]
+def _wanted(ctx, rows):
+    cat = lflt(is_dict, gt(read_json_dict(ga(ctx, 'catalogue') or ''), 'entries'))
+    on = [e for e in cat if gt1(e, 'enabled') and ng(e, 'keep_disabled') and ng(e, 'profile_disabled')]
     users = _dd(list)
     for e in on:
-        for name in gseq(e, "requires"): vapp(users, cf(name), e["name"])
+        for name in gseq(e, 'requires'):
+            vapp(users, cf(name), e['name'])
     known = {(gmid(e), gfid(e)): e for e in on}
     ids = smap(gmid, on)
-    for e in on: ids |= {(gmid(e), og(v, "fileid", v)) for v in (gfid(e), *(gmap(e,
-        "variants")).values())}  # a remembered card needs its exact file; this run's own list may be ahead of the catalogue
-    sizes = gd(read_json_dict(Path(ga(ctx, "mo2") or "", 'modops/renewal-scan-state.json')), "sizes")
-    return [{"size_bytes": sizes.get(f"{gmid(r)}:{gfid(r)}"), **gd(known, (gmid(r), gfid(r))), **{k: v for k,
-            v in r.items() if v}, "needed_by": users[cf(gnm(r))]} for r in rows if not cat or r.get("kind",
-                    "nexus") != "nexus" or ((gmid(r), r["fileid"]) if r.get("pending") and gfid(r) else gmid(r)) in ids]
+    for e in on:
+        ids |= {(gmid(e), og(v, 'fileid', v)) for v in (gfid(e), *gmap(e, 'variants').values())}
+    sizes = gd(read_json_dict(Path(ga(ctx, 'mo2') or '', 'modops/renewal-scan-state.json')), 'sizes')
+    return [{'size_bytes': sizes.get(f'{gmid(r)}:{gfid(r)}'), **gd(known, (gmid(r), gfid(r))), **{k: v for k, v in r.items() if v}, 'needed_by': cv(users,
+    gnm(r))} for r in rows if not cat or r.get('kind', 'nexus') != 'nexus' or ((gmid(r), r['fileid']) if r.get('pending') and gfid(r) else gmid(r)) in ids]
 def write_page_with_state(ctx, required, *, arrived=(), optional=None, compat=None, pins=None):
-    state = save_state(downloads := dl_p(ctx), optional_4k=None if optional is None else list(optional), compat_candidates=compat, needs_fomod_pin=pins)
-    roots = lflt(None, (ga(ctx, "download_cache"), downloads))
+    state = save_state((downloads := dl_p(ctx)), optional_4k=None if optional is None else list(optional), compat_candidates=compat, needs_fomod_pin=pins)
+    roots = lflt(None, (ga(ctx, 'download_cache'), downloads))
     extra = [e for k in OPTIONAL_LISTS for e in gseq(state, k) if is_dict(e)]
-    patches = list(gseq(state, "compat_candidates"))
-    cat_doc = read_json_dict(ga(ctx, "catalogue") or "")
-    if (cat_rows := lflt(is_dict, gt(cat_doc, "entries"))):
-        if nis((cur_size := ga(ctx, "size")), int):
-            try: cur_size = __import__("modops_size").selected_size(ctx, cat_doc)
-            except Exception: cur_size = None
+    patches = list(gseq(state, 'compat_candidates'))
+    cat_doc = read_json_dict(ga(ctx, 'catalogue') or '')
+    if (cat_rows := lflt(is_dict, gt(cat_doc, 'entries'))):
+        if nis((cur_size := ga(ctx, 'size')), int):
+            try:
+                cur_size = __import__('modops_size').selected_size(ctx, cat_doc)
+            except Exception:
+                cur_size = None
+
         def _active_at_size(e):
-            return False if not gt1(e, "enabled") or e.get("keep_disabled") or e.get("profile_disabled") else not (isinstance(cur_size,
-                int) and gt_i(e, "tier") and vgt(e, "tier", cur_size))
+            return False if not gt1(e, 'enabled') or e.get('keep_disabled') or e.get('profile_disabled') else not (isinstance(cur_size, int) and gt_i(e,
+    'tier') and vgt(e, 'tier', cur_size))
         on_rows = lflt(_active_at_size, cat_rows)
-        on_mids = {gmid(e) for e in on_rows if _exact_id(gmid(e))}
-        on_names = {gcf(e, "name") for e in on_rows}
         off_rows = [e for e in cat_rows if not _active_at_size(e)]
-        off_mids = {gmid(e) for e in off_rows if _exact_id(gmid(e))} - on_mids
-        off_pairs = {(gmid(e), gfid(e)) for e in off_rows if _exact_id(gmid(e)) and _exact_id(gfid(e))}
-        off_names = {gcf(e, "name") for e in off_rows} - on_names
+
+        def _mids_of(rs):
+            return {m for e in rs if _exact_id((m := gmid(e)))}
+        on_mids = _mids_of(on_rows)
+        on_names = {gcf(e, 'name') for e in on_rows}
+        off_mids = _mids_of(off_rows) - on_mids
+        off_pairs = {(m, f) for e in off_rows if _exact_id((m := gmid(e))) and _exact_id((f := gfid(e)))}
+        off_names = {gcf(e, 'name') for e in off_rows} - on_names
         import modops_sources as _src
         blocked = _src.blocked_fn()
+
         def _keep_extra(e):
-            if _src._NON_MOD.search(gs_o(e, "name")) or blocked(e): return False
+            if _src._NON_MOD.search(gs_o(e, 'name')) or blocked(e):
+                return False
             mid, fid = gg(e, 'modid fileid')
-            return False if mid in off_mids or (mid, fid) in off_pairs else False if e.get("old_fileid") and (mid,
-                e.get("old_fileid")) in off_pairs else (False if geq(e, "kind", "renewal") and gcf(e, "replaces") in off_names else True)
+            return not (mid in off_mids or (mid, fid) in off_pairs or (e.get('old_fileid') and (mid, e['old_fileid']) in off_pairs) or (geq(e, 'kind',
+    'renewal') and gcf(e, 'replaces') in off_names))
         extra = lflt(_keep_extra, extra)
+
         def _keep_patch(c):
-            mid = c.get("nexus_modid")
-            return (False) if (mid in off_mids or blocked({"modid": mid, "name": gs_o(c, "file_name")})) else (False if geq(c, "status", "MASTERLIST_URL_ONLY") and mid in on_mids and ng(c, "patch_plugins") and ng(c, "patch_files") else True)
+            mid = c.get('nexus_modid')
+            return not (mid in off_mids or blocked({'modid': mid, 'name': gs_o(c, 'file_name')}) or (geq(c, 'status', 'MASTERLIST_URL_ONLY') and mid
+    in on_mids and ng(c, 'patch_plugins') and ng(c, 'patch_files')))
         patches = lflt(_keep_patch, patches)
-    inst_have = _installed_files(ctx) if (extra or patches) and ga(ctx, "mo2") and ga(ctx, "profile_dir") else set()
-    cached = read_json_dict(downloads / ".modops-nexus-cache.json")  # files already on disk are used, never asked for again
-    disk_have = {(vi(m, "modId"), vi(m, "fileId")) for k, r in cached.items() if og(r, "matches") and isf(k.rsplit("|",
-        2)[0]) for m in r["matches"]}
+    inst_have = _installed_files(ctx) if (extra or patches) and ga(ctx, 'mo2') and ga(ctx, 'profile_dir') else set()
+    cached = read_json_dict(downloads / '.modops-nexus-cache.json')
+    disk_have = {(vi(m, 'modId'), vi(m, 'fileId')) for k, r in cached.items() if og(r, 'matches') and isf(k.rsplit('|', 2)[0]) for m in r['matches']}
     have = inst_have | disk_have
-    extra = [e for e in extra if ((gmid(e), gfid(e)) not in disk_have if geq(e, "kind", "reinstall") else (gmid(e),
-            gfid(e)) not in have)]
+    extra = [e for e in extra if ((gmid(e), gfid(e)) not in disk_have if geq(e, 'kind', 'reinstall') else (gmid(e), gfid(e)) not in have)]
     patches = [c for c in patches if gg(c, 'nexus_modid file_id') not in have]
-    try: write_owner_page(page := downloads / OWNER_CLICK_PAGE, required=_wanted(ctx, required), optional_4k=extra, compat_candidates=patches,
-        needs_fomod_pin=gseq(state, "needs_fomod_pin"), cache_roots=roots, arrived=set(arrived), cache_groups=_QT998, lang=getattr(ctx, "lang",
-        "zh"))
-    except ValueError as exc: raise _mod_ModopsError(str(exc)) from exc
-    for old in (p for d in (downloads, Path(ga(ctx, "mo2") or downloads, "modops")) for ext in _QT999 for p in d.glob(f"modops-nexus-*.{ext}") if p != page):
-        try: old.unlink()  # one current page: older lists only mislead
-        except OSError: continue
+    try:
+        write_owner_page((page := (downloads / OWNER_CLICK_PAGE)), required=_wanted(ctx, required), optional_4k=extra, compat_candidates=patches,
+    needs_fomod_pin=gseq(state, 'needs_fomod_pin'), cache_roots=roots, arrived=set(arrived), cache_groups=_QT998, lang=getattr(ctx, 'lang', 'zh'))
+    except ValueError as exc:
+        raise _mod_ModopsError(str(exc)) from exc
+    for old in (p for d in (downloads, Path(ga(ctx, 'mo2') or downloads, 'modops')) for ext in _QT999 for p in d.glob(f'modops-nexus-*.{ext}') if p != page):
+        try:
+            old.unlink()
+        except OSError:
+            continue
     return page
 def _nx_want_hit(f, want, in_dl):
     return True if not f.suffix else (True) if ((m := modops._arc_modid(f, strict=True)) and int(m) in want) else (bool(in_dl and want & smap(int, re.findall(r"(?:^|[\s-])([1-9]\d{0,6})[\s-](?=v?\d)", f.stem, re.I))))

@@ -6,2932 +6,3077 @@ from unittest import mock
 import test_smoke_translate as ts
 from _helpers import U32, bsa_file, edid as _ed, full as _fu, group, plugin_bytes, raw_strings, record, sub, weaps, wstr, z
 import modops, modops_finalscan as fs, modops_model_translate as mt, modops_translate as tr, modops_vfs_engine as vfs
-def vmad(mod_name="My Mod", pages=("$General", "$KEY"), version=5, tail=b"\x02\x00FRAGMENT-TAIL\x00\x01"):
-    props = [wstr("ModName") + b"\x02\x01" + wstr(mod_name), wstr("SomeInt") + b"\x03\x01" + struct.pack("<i", 7),
-             wstr("Pages") + b"\x0c\x01" + struct.pack("<I", len(pages)) + b"".join(wstr(p) for p in pages),
-             wstr("Refs") + b"\x0b\x01" + struct.pack("<I", 1) + b"\0" * 8, wstr("Flag") + b"\x05\x01\x01"]
-    return struct.pack("<hhH", version, 2, 1) + wstr("MyMCM") + b"\x00" + struct.pack("<H", len(props)) + b"".join(props) + tail
+from modops_shared import gv, mk, plk, plks, sub2
+
+def _puts(b, m):
+    for k, v in m.items():
+        put(b / k, v)
+_f0 = modops.sha256
+_f1 = tr.CONFLICT_PATCH_MOD
+_f2 = fs.verify_final_winners
+_f3 = modops.CHT_FILL_RECEIPT
+_f4 = tr.SOURCE_RECEIPT_NAME
+_f5 = shutil.rmtree
+_f6 = tr.repair_mojibake_text
+_f7 = tr.parse_strings
+_f8 = tr._is_corrupted_string
+_f9 = tr.fill_skse_ui
+_f10 = tr.repair_corrupted_strings
+_f11 = tr.is_mojibake_text
+_f12 = tr._repair_string
+_f13 = tr._read_source_receipts
+_f14 = shutil.copy2
+_f15 = tr.is_translation_key
+_f16 = tr._is_truncated_utf8
+_f17 = tr.keep_source_reason
+_f18 = tr._is_cyr
+_f19 = tr._clean_repaired_text
+_f20 = tr._vmad_rewrite
+_f21 = mt.LEARNED_FILE
+_f22 = shutil.copytree
+_f23 = tr.cht_pipeline_inputs
+_f24 = tr._gmst_text
+_f25 = tr._raw_q_only
+_f26 = tr._verified_owner_pair
+_f27 = tr._raw_untrusted
+_f28 = tr.SOURCE_RECEIPT_SCHEMA
+_f29 = tr._scan_with_prior_fill
+_f30 = tr.fill_mcm_config
+_f31 = tr._decode_stats
+_f32 = tr.batch_problems
+_jd = json.dumps
+_pk = struct.pack
+_jl = json.loads
+
+def _bx(s):
+
+    def f(x):
+        if isinstance(x, str):
+            return x[2:].encode('latin-1') if x.startswith('\x01B') else x
+        if isinstance(x, list):
+            return tuple(map(f, x[1:])) if x and x[0] == '\x01T' else [*map(f, x)]
+        return {k: f(v) for k, v in x.items()} if isinstance(x, dict) else x
+    return f(_jl(s))
+
+def _plg(s):
+    d = _bx(s)
+
+    def _g(x):
+        if isinstance(x, bytes):
+            return x
+        if x[0] == 'G':
+            return group(x[1], [*map(_g, x[2])], *x[3:])
+        return record(x[0], x[1], [_ed(u[1]) if u[0] == 'E' else _fu(u[1]) if u[0] == 'F' else sub(u[1], z(u[2])) if u[0] == 'Z' else sub(u[0],
+            u[1]) for u in x[2]], *x[3:])
+    return plugin_bytes([*map(_g, d[0])], **d[1])
+
+def _jt(s):
+    return tuple(_jl(s))
+
+def _eq(*a):
+    ae(a[:(n := (len(a) // 2))], a[n:])
+FM = tr.FILL_MOD
+FN = tr.FILL_NAME
+_dec = tr.decode_text
+_rpt = tr.read_plugin_text
+_sf = ts.strings_file
+_ru = _f27
+
+def _fn0(r):
+    return Path(sub2(r, 'files', 0)['path']).name
+_pt = time.process_time
+_bcf = tr.build_cht_fill
+
+def _sz(k, s):
+    return sub(k, z(s))
+
+def _ref(k, fid, e, f):
+    return record(k, fid, [_ed(e), _fu(f)])
+
+def _ef(k, e, f, m=None, loc=False, **kw):
+    if m:
+        kw['masters'] = [m] if isinstance(m, str) else m
+    if loc:
+        kw['localized'] = True
+    return plugin_bytes([group(k, record(k, 2048, [_ed(e), _fu(f)]))], **kw)
+
+def _p1(k, fid, subs, m=None, loc=False, **kw):
+    if m:
+        kw['masters'] = [m] if isinstance(m, str) else m
+    if loc:
+        kw['localized'] = True
+    return plugin_bytes([group(k, record(k, fid, subs))], **kw)
+
+def _pg(k, c, m=None, loc=False, **kw):
+    if m:
+        kw['masters'] = [m] if isinstance(m, str) else m
+    if loc:
+        kw['localized'] = True
+    return plugin_bytes([group(k, c)], **kw)
+
+def _pw(*r, **kw):
+    return plugin_bytes([weaps(*r)], **kw)
+
+def vmad(mod_name='My Mod', pages=('$General', '$KEY'), version=5, tail=b'\x02\x00FRAGMENT-TAIL\x00\x01'):
+    props = [wstr('ModName') + b'\x02\x01' + wstr(mod_name), wstr('SomeInt') + b'\x03\x01' + _pk('<i', 7),
+        wstr('Pages') + b'\x0c\x01' + _pk('<I', len(pages)) + b''.join((wstr(p) for p in pages)), wstr('Refs') + b'\x0b\x01' + _pk('<I', 1) + b'\x00' * 8,
+        wstr('Flag') + b'\x05\x01\x01']
+    return _pk('<hhH', version, 2, 1) + wstr('MyMCM') + b'\x00' + _pk('<H', len(props)) + b''.join(props) + tail
+
 def mk_pex(strs):
     from _helpers import pex_bytes
-    return pex_bytes(strs, tail=b"\x00\x00", meta=(b"", b"", b""), ver=(3, 9, 0, 0))
-def texts(path): return {(t[2], t[1], t[3], t[4]): tr.decode_text(t[5]) for t in tr.read_plugin_text(path)["texts"] if not isinstance(t[5], int)}
+    return pex_bytes(strs, tail=b'\x00\x00', meta=(b'', b'', b''), ver=_jt('[3,9,0,0]'))
+
+def texts(path):
+    return {(t[2], t[1], t[3], t[4]): tr.decode_text(t[5]) for t in tr.read_plugin_text(path)['texts'] if not isinstance(t[5], int)}
+
+def _pfp(f):
+    return Path(f['path'])
+
+def _pfn(f):
+    return Path(f['path']).name
+
+def _ftx(f):
+    return texts(Path(f['path']))
+
 class PureEngine(unittest.TestCase):
+
     def test_decode_repair_and_classify(self):
-        for raw, exp in ((b"Boethiah\x92s Pillow Book", "Boethiah's Pillow Book"), (b"You\x92ll", "You'll"), (b"Hmm\x85if Bal", "Hmm...if Bal"),
-                         (b"He said \x93Wait\x85\x94", 'He said "Wait..."'), (b"\xc9p\xe9e", "Épée"), ("前廳".encode("cp950"), "前廳"), ("前臂".encode("cp950"), "前臂"),
-                         ("Quest: 前".encode("cp950"), "Quest: 前"), ("Skyrim就".encode("cp950"), "Skyrim就"), ("Skyrim與".encode("cp950"), "Skyrim與"),
-                         (b"experiment\xb4s outcome", "experiment's outcome"), (b"fianc\xe9", "fiancé"), (b"\xcc\xee\xf0\xee\xe7\xed\xfb\xe9 \xef\xe0\xf3\xea", "Морозный паук"),
-                         (b"fianc\xe9\x92s", "fiancé's"), (b"He said \x93caf\xe9\x94", 'He said "café"'), (b"prot\xe9g\xe9\x92s ring", "protégé's ring"), (b"He said \x93\xc9p\xe9e\x94", 'He said "Épée"'),
-                         ("鐵劍".encode("cp950"), "鐵劍"), ("鐵劍".encode("utf-8") + b"\0junk", "鐵劍"), ("\ufeff鐵劍".encode("utf-8"), "鐵劍")):
-            ae(exp, tr.decode_text(raw), raw)
-        for bad, fixed in (("Boethiah抯 Pillow Book", "Boethiah's Pillow Book"), ("Hmm卛f", "Hmm...if"), ("flamb嶮!", "flambéd!"), ("experiment愀 outcome", "experiment's outcome"),
-                           ("I抎 do it", "I'd do it"), ("don抰", "don't"), ("O払rien", "O'Brien"), ("Wait匢", "Wait...I")):
-            ae((fixed, True), (tr.repair_mojibake_text(bad), tr.is_mojibake_text(bad)), bad)
-        for txt, moj in (("????????????", True), ("？？？", True), ("a\ufffdb", True), ("Ìîðîçíûé ïàóê", True), ("What??", False), ("fiancé", False),
-                         ("risqué", False), ("flambée", False), ("café", False), ("鐵劍", False), ("NPC鐵劍", False), ("Lv鐵", False), ("NPC鐵", False),
-                         ("DLC區", False), ("Mod就", False), ("SkyUI帽", False), ("TrueHUD尋", False), ("Skyrim與", False), ("RaceMenu儲", False), ("", False)):
-            ae(moj, tr.is_mojibake_text(txt), txt)
-        for benign in ("NPC鐵劍", "DLC區", "Mod就", "SkyUI帽", "TrueHUD尋", "Skyrim與", "RaceMenu儲"): ae(benign, tr.repair_mojibake_text(benign), benign)
-        for txt, cls, src in (("fiancé", "EN", "EN"), ("risqué", "EN", "EN"), ("flambée", "EN", "EN"), ("Épée", "OTHER", "OTHER"), ("Морозный паук", "OTHER", "EN"),
-                              ("123 - 4", "OTHER", "OTHER"), ("鐵劍", "CHT", "CHT"), ("Iron Sword", "EN", "EN")):
+        for raw, exp in _bx('["\\u0001T",["\\u0001T","\\u0001BBoethiah\x92s Pillow Book","Boethiah\'s Pillow Book"],["\\u0001T","\\u0001BYou\x92ll","You\'ll"],["\\u0'
+            '001T","\\u0001BHmm\x85if Bal","Hmm...if Bal"],["\\u0001T","\\u0001BHe said \x93Wait\x85\x94","He said \\"Wait...\\""],["\\u0001T","\\u00'
+            '01BÉpée","Épée"],["\\u0001T","\\u0001B«eÆU","前廳"],["\\u0001T","\\u0001B«eÁu","前臂"],["\\u0001T","\\u0001BQuest: «e","Quest: 前"],["\\u0001'
+            'T","\\u0001BSkyrim´N","Skyrim就"],["\\u0001T","\\u0001BSkyrim»P","Skyrim與"],["\\u0001T","\\u0001Bexperiment´s outcome","experiment\'s out'
+            'come"],["\\u0001T","\\u0001Bfiancé","fiancé"],["\\u0001T","\\u0001BÌîðîçíûé ïàóê","Морозный паук"],["\\u0001T","\\u0001Bfiancé\x92s","fi'
+            'ancé\'s"],["\\u0001T","\\u0001BHe said \x93café\x94","He said \\"café\\""],["\\u0001T","\\u0001Bprotégé\x92s ring","protégé\'s ring"],["'
+            '\\u0001T","\\u0001BHe said \x93Épée\x94","He said \\"Épée\\""],["\\u0001T","\\u0001BÅK¼C","鐵劍"],["\\u0001T","\\u0001Bé\x90µå\x8a\x8d\\u0'
+            '000junk","鐵劍"],["\\u0001T","\\u0001Bï»¿é\x90µå\x8a\x8d","鐵劍"]]'):
+            ae(exp, _dec(raw), raw)
+        for bad, fixed in _jl('[["Boethiah抯 Pillow Book","Boethiah\'s Pillow Book"],["Hmm卛f","Hmm...if"],["flamb嶮!","flambéd!"],["experiment愀 outcome","experiment\'s o'
+            'utcome"],["I抎 do it","I\'d do it"],["don抰","don\'t"],["O払rien","O\'Brien"],["Wait匢","Wait...I"]]'):
+            ae((fixed, True), (_f6(bad), _f11(bad)), bad)
+        for txt, moj in _jl('[["????????????",true],["？？？",true],["a�b",true],["Ìîðîçíûé ïàóê",true],["What??",false],["fiancé",false],["risqué",false],["flambée",fa'
+            'lse],["café",false],["鐵劍",false],["NPC鐵劍",false],["Lv鐵",false],["NPC鐵",false],["DLC區",false],["Mod就",false],["SkyUI帽",false],["TrueHUD尋"'
+            ',false],["Skyrim與",false],["RaceMenu儲",false],["",false]]'):
+            ae(moj, _f11(txt), txt)
+        for benign in _jl('["NPC鐵劍","DLC區","Mod就","SkyUI帽","TrueHUD尋","Skyrim與","RaceMenu儲"]'):
+            ae(benign, _f6(benign), benign)
+        for txt, cls, src in _jl('[["fiancé","EN","EN"],["risqué","EN","EN"],["flambée","EN","EN"],["Épée","OTHER","OTHER"],["Морозный паук","OTHER","EN"],["123 - 4","OTH'
+            'ER","OTHER"],["鐵劍","CHT","CHT"],["Iron Sword","EN","EN"]]'):
             ae((cls, src), (tr.classify(txt), tr.classify_source(txt)), txt)
+
     def test_taiwan_unify_protect_scope_placeholders_and_idempotence(self):
-        u = tr.taiwan_unify
-        ae(('魔神的法力值與精力在天際，高級結界術，進階設定，演算法 算法 <Alias=魔族>·…—', ('魔神與聖靈', '魔族與創世神'), ('這只是設置常規', '這只是設定一般', '介面地圖標記與非常規律'),
-            ('高級配置', '進階設定', '進階設定', '進階設定'), ('Plain ・ text', None, '[pagebreak]魔神<b 魔族> %s', '這只在裡面')),
-            (u('魔族的魔力值與耐力在天霜，高級結界術，高級設定，演算法 算法 <Alias=魔族>・⋯─\ufeff'), (u('魔族與創世神'), u('魔族與創世神', include_owner=False)),
-            (u('這只是設置常規'), u('這只是設置常規', surface='vmad'), u('界麵地圖示記與非常規律')),
-            (u('高級配置'), u('高級配置', surface='mcm_config'), u('高級配置', surface='vmad'), u('高級配置', surface='skse_ui')),
-            (u('Plain ・ text'), u(None), u('[pagebreak]魔族<b 魔族> %s'), u('這只在裏面'))))
-        rules = rjson(tr.TAIWAN_UNIFY_PATH)
-        ae("modops.cht-taiwan-unify.v1", rules["schema"])
-        for val in (*rules["owner_pairs"].values(), *rules["common_pairs"].values(), *rules["ui_only_pairs"].values(), *rules["protect"]):
-            for surf in ("plugin", "mcm_config"): ae(u(val, surface=surf), u(u(val, surface=surf), surface=surf), val)
-        ae(({'Daedra': '魔神'}, ('魔族', '魔神'), '凱恩之和平', ('虎人', '於地圖標示', '發現羅納維德\r\n卷II', '厚顏無恥！', '亞歷山大·西蒙')),
-            (tr.usable_dictionary({'Daedra': '魔族'})[0],
-            (tr._translation_for('Daedra', {'Daedra': '魔族'}), tr._translation_for('Daedra', {'Daedra': '魔族'}, 'plugin')),
-            tr._translation_for('Kyne抯 Peace', {"Kyne's Peace": '凱恩之和平'}, 'plugin'),
-            (u('凱季特人'), u('於地圖標示'), u('發現羅納維德\r\n卷Ⅱ'), u('厚顏無恥\u200b！'), u('亞歷山大•西蒙'))))
-        for protected in ("富有忍耐力", "諾德人的外來神祇", "適配護甲"): ae(protected, u(protected))
-        ae(("版面配置", "非均質過濾", "魔神"), (u("版面配置", surface="vmad"), u("非均質過濾", surface="vmad"), u("魔族外來神")))
-        ae((None, None, None, "這是簡體測試", "魔神"), (tr._translation_for("我不想干涉別人的家事。", {}, "localized_strings"), tr._translation_for("皮製高級煉金護腕", {},
-            "localized_strings"),
-                          tr._translation_for("開啟所選項目", {}, "skse_ui"), tr._translation_for("這是简体測試", {}, "plugin"), tr._translation_for("魔族", {}, "plugin")))
-        for prose in ("仰頭發出無言的勝利呼喊", "明白發生什麼事", "羅盤設定會另存為獨立的預設。", "以奇異、肅穆的隊列被帶往"): ae(prose, u(prose))
-        ae(
-            ("就緒佇列", ("全螢幕", "全螢幕模式", "聖地鎮", "聖地鎮", "冬堡"), ("星圖標誌", "藍圖標示", "地圖標籤", "任務圖示"), ("地圖標記", None), (None, None),),
-            (u("就緒隊列", surface="skse_ui"), (u("全屏幕"), u("全屏幕模式"), u("海爾根鎮"), u("赫爾根鎮"), u("冬駐堡")), (u("星圖標誌"), u("藍圖標示"), u("地圖標籤"), u("任務圖標")),
-             (tr.glossary_term_value("Map Marker", "地圖標記", mainland_terms=("圖標",)), tr.glossary_term_value("Map Icon", "地圖圖標", mainland_terms=("圖標",))),
-             (tr._translation_for("铁\ufffd剑", {"Iron": "鐵"}, "plugin"), tr._translation_for("雪漫\ufffd城", {"Iron": "鐵"}, "plugin")),),
-        )
-        ae(({}, {}, {}), (tr.fill_strings(ts.strings_file([(1, "铁\ufffd剑"), (2, "雪漫\ufffd城")]), "strings", {"Iron": "鐵"})[1],
-            tr.fill_translation_txt(b"\xff\xfe" + "$A\t铁\ufffd剑\r\n$B\t雪漫\ufffd城\r\n".encode("utf-16-le"), {"Iron": "鐵"})[1],
-            tr.fill_mcm_config('{"pages":[{"content":[{"text":"铁\ufffd剑"},{"text":"雪漫\ufffd城"}]}]}'.encode("utf-8"), {"Iron": "鐵"})[1]))
-        ae(("模糊算法", "模糊演算法", "按你們的算法", "計算法術傷害", "計算法力消耗"),
-                         (u("模糊算法"), u("模糊算法", surface="skse_ui"), u("按你們的算法"), u("計算法術傷害", surface="skse_ui"), u("計算魔力消耗", surface="skse_ui")))
-        ae(("酸奶油", "鮭魚乾", "晨風盔", "目前面", "梭默認為他也許", "大敵當前", "立方體端口", "操作連接埠"),
-                         (u("酸黃油"), u("三文魚幹"), u("塵風盔"), u("當前麵"), u("梭默認為他也許"), u("大敵當前"), u("立方體端口"), u("操作端口", surface="skse_ui")))
-        for surf in ("plugin", "skse_ui"):
-            for txt in ("計算魔力消耗", "計算法術傷害", "酸黃油", "三文魚幹", "塵風盔", "當前麵", "梭默認為他也許", "大敵當前", "操作端口"):
-                once = u(txt, surface=surf)
-                ae(once, u(once, surface=surf), (surf, txt))
+        _eq('魔神的法力值與精力在天際，高級結界術，進階設定，演算法 算法 <Alias=魔族>·…—', '魔神與聖靈', '魔族與創世神', _jt('["這只是設置常規","這只是設定一般","介面地圖標記與非常規律"]'),
+            _jt('["高級配置","進階設定","進階設定","進階設定"]'), _jt('["Plain ・ text",null,"[pagebreak]魔神<b 魔族> %s","這只在裡面"]'),
+            (u := tr.taiwan_unify)('魔族的魔力值與耐力在天霜，高級結界術，高級設定，演算法 算法 <Alias=魔族>・⋯─\ufeff'), u('魔族與創世神'), u('魔族與創世神', include_owner=False),
+            (u('這只是設置常規'), u('這只是設置常規', surface='vmad'), u('界麵地圖示記與非常規律')), (u('高級配置'), u('高級配置', surface='mcm_config'), u('高級配置', surface='vmad'),
+            u('高級配置', surface='skse_ui')), (u('Plain ・ text'), u(None), u('[pagebreak]魔族<b 魔族> %s'), u('這只在裏面')))
+        ae('modops.cht-taiwan-unify.v1', (rules := rjson(tr.TAIWAN_UNIFY_PATH))['schema'])
+        for val in (*rules['owner_pairs'].values(), *rules['common_pairs'].values(), *rules['ui_only_pairs'].values(), *rules['protect']):
+            for surf in ('plugin', 'mcm_config'):
+                ae(u(val, surface=surf), u(u(val, surface=surf), surface=surf), val)
+        _eq({'Daedra': '魔神'}, '魔族', '魔神', '凱恩之和平', _jt('["虎人","於地圖標示","發現羅納維德\\r\\n卷II","厚顏無恥！","亞歷山大·西蒙"]'), tr.usable_dictionary({'Daedra': '魔族'})[0],
+            (_0 := tr._translation_for)('Daedra', {'Daedra': '魔族'}), _0('Daedra', {'Daedra': '魔族'}, 'plugin'),
+            _0('Kyne抯 Peace', {"Kyne's Peace": '凱恩之和平'}, 'plugin'), (u('凱季特人'), u('於地圖標示'), u('發現羅納維德\r\n卷Ⅱ'), u('厚顏無恥\u200b！'), u('亞歷山大•西蒙')))
+        for protected in _jl('["富有忍耐力","諾德人的外來神祇","適配護甲"]'):
+            ae(protected, u(protected))
+        ae(_jt('["版面配置","非均質過濾","魔神",null,null,null,"這是簡體測試","魔神"]'), (u('版面配置', surface='vmad'), u('非均質過濾', surface='vmad'), u('魔族外來神'),
+            _0('我不想干涉別人的家事。', {}, 'localized_strings'), _0('皮製高級煉金護腕', {}, 'localized_strings'), _0('開啟所選項目', {}, 'skse_ui'), _0('這是简体測試', {}, 'plugin'),
+            _0('魔族', {}, 'plugin')))
+        for prose in _jl('["仰頭發出無言的勝利呼喊","明白發生什麼事","羅盤設定會另存為獨立的預設。","以奇異、肅穆的隊列被帶往"]'):
+            ae(prose, u(prose))
+        _eq('就緒佇列', _jt('["全螢幕","全螢幕模式","聖地鎮","聖地鎮","冬堡"]'), _jt('["星圖標誌","藍圖標示","地圖標籤","任務圖示"]'), '地圖標記', None, None, None, {}, {}, {}, '模糊算法', '模糊演算法',
+            '按你們的算法', '計算法術傷害', '計算法力消耗', '酸奶油', '鮭魚乾', '晨風盔', '目前面', '梭默認為他也許', '大敵當前', '立方體端口', '操作連接埠', u('就緒隊列', surface='skse_ui'),
+            (u('全屏幕'), u('全屏幕模式'), u('海爾根鎮'), u('赫爾根鎮'), u('冬駐堡')), (u('星圖標誌'), u('藍圖標示'), u('地圖標籤'), u('任務圖標')),
+            tr.glossary_term_value('Map Marker', '地圖標記', mainland_terms=('圖標',)), tr.glossary_term_value('Map Icon', '地圖圖標', mainland_terms=('圖標',)),
+            _0('铁�剑', {'Iron': '鐵'}, 'plugin'), _0('雪漫�城', {'Iron': '鐵'}, 'plugin'),
+            tr.fill_strings(_sf(_bx('[["\\u0001T",1,"铁�剑"],["\\u0001T",2,"雪漫�城"]]')), 'strings', {'Iron': '鐵'})[1],
+            tr.fill_translation_txt(b'\xff\xfe$\x00A\x00\t\x00\xc1\x94\xfd\xffQR\r\x00\n\x00$\x00B\x00\t\x00\xea\x96+o\xfd\xff\xceW\r\x00\n\x00',
+            {'Iron': '鐵'})[1], _f30('{"pages":[{"content":[{"text":"铁�剑"},{"text":"雪漫�城"}]}]}'.encode(), {'Iron': '鐵'})[1], u('模糊算法'),
+            u('模糊算法', surface='skse_ui'), u('按你們的算法'), u('計算法術傷害', surface='skse_ui'), u('計算魔力消耗', surface='skse_ui'), u('酸黃油'), u('三文魚幹'), u('塵風盔'),
+            u('當前麵'), u('梭默認為他也許'), u('大敵當前'), u('立方體端口'), u('操作端口', surface='skse_ui'))
+        for surf in ('plugin', 'skse_ui'):
+            for txt in _jl('["計算魔力消耗","計算法術傷害","酸黃油","三文魚幹","塵風盔","當前麵","梭默認為他也許","大敵當前","操作端口"]'):
+                ae((once := u(txt, surface=surf)), u(once, surface=surf), (surf, txt))
+
     def test_vmad_round_trip_and_safe_skips(self):
-        tail = b"\x02\x00FRAGMENT-TAIL\x00\x01"
+        tail = b'\x02\x00FRAGMENT-TAIL\x00\x01'
         payload = vmad(tail=tail)
-        ae([b"My Mod"], [s[2] for s in tr._vmad_spans(payload)])
-        new, count = tr._vmad_rewrite(payload, {0: "我的模組"})
-        ae(((1, [b'\xe6\x88\x91\xe7\x9a\x84\xe6\xa8\xa1\xe7\xb5\x84'], True), (payload, (payload, 0)), (payload, 0)),
-            ((count, [s[2] for s in tr._vmad_spans(new)], new.endswith(tail)),
-            (tr._vmad_rewrite(new, {0: 'My Mod'})[0], tr._vmad_rewrite(payload, {0: '$Bad'})), tr._vmad_rewrite(payload, {0: 'x' * 65536})))
-        props = [wstr("EmptyProp") + b"\x00\x01", wstr("ModName") + b"\x02\x01" + wstr("My Mod")]
-        with_none = struct.pack("<hhH", 5, 2, 1) + wstr("MyMCM") + b"\x00" + struct.pack("<H", len(props)) + b"".join(props) + tail
-        ae([b"My Mod"], [s[2] for s in tr._vmad_texts(with_none)])
-        rew, rcnt = tr._vmad_rewrite(with_none, {0: "我的模組"})
-        ae((1, ["我的模組".encode()]), (rcnt, [s[2] for s in tr._vmad_texts(rew)]))
+        ae([b'My Mod'], [s[2] for s in tr._vmad_spans(payload)])
+        new, count = _f20(payload, {0: '我的模組'})
+        _eq(1, [b'\xe6\x88\x91\xe7\x9a\x84\xe6\xa8\xa1\xe7\xb5\x84'], True, payload, (payload, 0), (payload, 0), count, [s[2] for s in tr._vmad_spans(new)],
+            new.endswith(tail), _f20(new, {0: 'My Mod'})[0], _f20(payload, {0: '$Bad'}), _f20(payload, {0: 'x' * 65536}))
+        with_none = b'\x05\x00\x02\x00\x01\x00' + wstr('MyMCM') + b'\x00' + _pk('<H',
+            len((props := [wstr('EmptyProp') + b'\x00\x01', wstr('ModName') + b'\x02\x01' + wstr('My Mod')]))) + b''.join(props) + tail
+        ae([b'My Mod'], [s[2] for s in tr._vmad_texts(with_none)])
+        rew, rcnt = _f20(with_none, {0: '我的模組'})
+        _eq(1, [b'\xe6\x88\x91\xe7\x9a\x84\xe6\xa8\xa1\xe7\xb5\x84'], rcnt, [s[2] for s in tr._vmad_texts(rew)])
         v4 = vmad(version=4, tail=tail)
-        ae([b"My Mod"], [s[2] for s in tr._vmad_spans(v4)])
-        v4_rew, v4_cnt = tr._vmad_rewrite(v4, {0: "我的模組"})
-        ae((1, True), (v4_cnt, v4_rew.endswith(tail)))
-        for broken in (vmad(version=3), payload[:20], payload.replace(b"\x05\x01\x01", b"\x07\x01\x01")):
-            ae(([], (broken, 0)), (tr._vmad_texts(broken), tr._vmad_rewrite(broken, {0: "x"})))
+        ae([b'My Mod'], [s[2] for s in tr._vmad_spans(v4)])
+        v4_rew, v4_cnt = _f20(v4, {0: '我的模組'})
+        _eq(1, True, v4_cnt, v4_rew.endswith(tail))
+        for broken in (vmad(version=3), payload[:20], payload.replace(b'\x05\x01\x01', b'\x07\x01\x01')):
+            _eq([], (broken, 0), tr._vmad_texts(broken), _f20(broken, {0: 'x'}))
+
     def test_skse_ui_json_ini_bsa_pex_fonts_and_config(self):
         en_json = '{\n    "_meta": {\n        "language": "English"\n    },\n    "common.active": "Active",\n    "common.esc": "Say \\"hi\\"",\n    "cs.keep": "Unlisted"\n}\n'
-        data, changed = tr.fill_skse_ui(en_json.encode("utf-8"), "skse/plugins/communityshaders/translations/en.json", {"Active": "啟用", "English": "英文", 'Say "hi"': "說「嗨」"})
-        out = data.decode("utf-8")
-        ae((({'Active': '啟用', 'Say "hi"': '說「嗨」'}, 'English', '啟用'),
-            [ln for ln in en_json.splitlines() if 'Active' not in ln and 'hi' not in ln]),
-            ((changed, json.loads(out)['_meta']['language'], json.loads(out)['common.active']),
-            [ln for ln in out.splitlines() if '啟用' not in ln and '嗨' not in ln]))
-        ini = "\ufeffsNoTravelPackMessage=You cannot fast travel without a travel pack. \r\nbEnableOnlyOnSurvivalEnabled=false\r\n; sNote=Travel pack removed.\r\n"
-        data, changed = tr.fill_skse_ui(ini.encode("utf-8"), "skse/plugins/journeyman.ini", {"You cannot fast travel without a travel pack.": "沒有旅行包無法快速旅行。", "false": "否"})
-        ae(
-            (("\ufeffsNoTravelPackMessage=沒有旅行包無法快速旅行。 \r\nbEnableOnlyOnSurvivalEnabled=false\r\n; sNote=Travel pack removed.\r\n", 1),
-             "Name = [npc]的[ashpile]\n",),
-            ((data.decode("utf-8"), len(changed)),
-             tr.fill_skse_ui(b"Name = [npc]'s [ashpile]\n", "skse/plugins/po3_namethoseashpiles.ini", {})[0].decode(),),
-        )
-        tweaks_in = b"[Tweaks]\nSit To Wait = True\nScreenshot Directory = Default\nSilent Sneak Power Attacks = False\nsSitToWaitMessage = You cannot wait while standing.\n"
-        tweaks_out, tweaks_chg = tr.fill_skse_ui(tweaks_in, "skse/plugins/po3_tweaks.ini", {"True": "是", "Default": "預設", "False": "否", "You cannot wait while standing.": "站立時無法等待。"})
-        ae((b"[Tweaks]\nSit To Wait = True\nScreenshot Directory = Default\nSilent Sneak Power Attacks = False\nsSitToWaitMessage = " + "站立時無法等待。\n".encode(),
-            {"You cannot wait while standing.": "站立時無法等待。"}), (tweaks_out, tweaks_chg))
-        cs_rel = "skse/plugins/communityshaders/translations/en.json"
-        for payload in (json.dumps({"_meta": {"version": 1}, ":": "Active", "common.ok": "OK"}, indent=2).encode("utf-8"),
-                        json.dumps({"version": 1, ":": "Active", "common.ok": "OK"}).encode("utf-8")):
-            jdata, jchg = tr.fill_skse_ui(payload, cs_rel, {"Active": "啟用", "OK": "確定"})
-            ae(("啟用", "確定", {"Active": "啟用", "OK": "確定"}), (json.loads(jdata.decode("utf-8"))[":"], json.loads(jdata.decode("utf-8"))["common.ok"], jchg))
-        arr_in = json.dumps({"arr": ["a", ":", "Active"], "common.ok": "OK"}, indent=2).encode("utf-8")
-        arr_out, arr_chg = tr.fill_skse_ui(arr_in, cs_rel, {"Active": "啟用", "OK": "確定"})
-        ae(((['a', ':', 'Active'], '確定', {'OK': '確定'}), (b'x=Active\n', {})),
-            ((json.loads(arr_out.decode('utf-8'))['arr'], json.loads(arr_out.decode('utf-8'))['common.ok'], arr_chg),
-            tr.fill_skse_ui(b'x=Active\n', 'skse/plugins/unlisted.ini', {'Active': '啟用'})))
+        data, changed = _f9(en_json.encode(), 'skse/plugins/communityshaders/translations/en.json',
+            _jl('{"Active":"啟用","English":"英文","Say \\"hi\\"":"說「嗨」"}'))
+        _eq(_jl('{"Active":"啟用","Say \\"hi\\"":"說「嗨」"}'), 'English', '啟用', [ln for ln in en_json.splitlines() if 'Active' not in ln and 'hi' not in ln],
+            changed, sub2(_jl((out := data.decode())), '_meta', 'language'), _jl(out)['common.active'],
+            [ln for ln in out.splitlines() if '啟用' not in ln and '嗨' not in ln])
+        data, changed = _f9('\ufeffsNoTravelPackMessage=You cannot fast travel without a travel pack. \r\nbEnableOnlyOnSurvivalEnabled=false\r\n; sNote=Travel pack r'
+            'emoved.\r\n'.encode(), 'skse/plugins/journeyman.ini', _jl('{"You cannot fast travel without a travel pack.":"沒有旅行包無法快速旅行。","false":"否"}'))
+        _eq('\ufeffsNoTravelPackMessage=沒有旅行包無法快速旅行。 \r\nbEnableOnlyOnSurvivalEnabled=false\r\n; sNote=Travel pack removed.\r\n', 1,
+            'Name = [npc]的[ashpile]\n', data.decode(), len(changed), _f9(b"Name = [npc]'s [ashpile]\n", 'skse/plugins/po3_namethoseashpiles.ini',
+            {})[0].decode())
+        tweaks_out, tweaks_chg = _f9(b'[Tweaks]\nSit To Wait = True\nScreenshot Directory = Default\nSilent Sneak Power Attacks = False\nsSitToWaitMessage = You cannot wait wh'
+            b'ile standing.\n', 'skse/plugins/po3_tweaks.ini', _jl('{"True":"是","Default":"預設","False":"否","You cannot wait while standing.":"站立時無法等待。"}'))
+        _eq(b'[Tweaks]\nSit To Wait = True\nScreenshot Directory = Default\nSilent Sneak Power Attacks = False\nsSitToWaitMessage = ' + b'\xe7\xab\x99\xe7\xab\x8b\xe6\x99\x82\xe7\x84\xa1\xe6\xb3\x95\xe7\xad\x89\xe5\xbe\x85\xe3\x80\x82\n',
+            {'You cannot wait while standing.': '站立時無法等待。'}, tweaks_out, tweaks_chg)
+        cs_rel = 'skse/plugins/communityshaders/translations/en.json'
+        for payload in (_jd(_jl('{"_meta":{"version":1},":":"Active","common.ok":"OK"}'), indent=2).encode(),
+            b'{"version": 1, ":": "Active", "common.ok": "OK"}'):
+            jdata, jchg = _f9(payload, cs_rel, _jl('{"Active":"啟用","OK":"確定"}'))
+            _eq('啟用', '確定', _jl('{"Active":"啟用","OK":"確定"}'), _jl(jdata.decode())[':'], _jl(jdata.decode())['common.ok'], jchg)
+        arr_out, arr_chg = _f9(_jd(_jl('{"arr":["a",":","Active"],"common.ok":"OK"}'), indent=2).encode(), cs_rel, _jl('{"Active":"啟用","OK":"確定"}'))
+        _eq(_jl('["a",":","Active"]'), '確定', {'OK': '確定'}, (b'x=Active\n', {}), _jl(arr_out.decode())['arr'], _jl(arr_out.decode())['common.ok'], arr_chg,
+            _f9(b'x=Active\n', 'skse/plugins/unlisted.ini', {'Active': '啟用'}))
         with tempfile.TemporaryDirectory() as tmp:
-            arc = Path(tmp) / "Scripts.bsa"
-            put(arc, bsa_file({"scripts/fec_mcm.pex": b"pex", "scripts/other.pex": b"x", "strings/a_english.strings": ts.strings_file([(1, "A")])}))
-            found = tr._bsa_resources(arc)
-            ae((["scripts/fec_mcm.pex", "strings/a_english.strings"], "fec_mcm", b"pex"), (sorted(found), found["scripts/fec_mcm.pex"].stem,
-                found["scripts/fec_mcm.pex"].read_bytes()))
-        at(("Photo Mode ", "Interface/PhotoMode/fonts.ini", frozenset({"fonts"})) in tr._CHT_FONT_TARGETS)
-        ae({"fonts": tr._CHT_SKSE_FONT}, tr._patch_cht_font_ini(b"[Fonts]\nsFont = Arial.ttf\n", frozenset({"fonts"}))[1])
-        at(isinstance(tr.PEX_NOTIFICATIONS["fec_mcm"],
-            tuple) and len(tr.PEX_NOTIFICATIONS) == 52 and "sfo_mcm" in tr.PEX_NOTIFICATIONS and tr.CE_TRANSLATIONS["heavyarmor"] == "重甲")
-        mcm = json.dumps({"pages": [{"content": [{"text": "TrueHUD"}, {"text": "FEC"}, {"text": "Unknown_Id"}]}]}).encode()
-        ae({"TrueHUD": "真實HUD", "FEC": "冰凍"}, tr.fill_mcm_config(mcm, {"TrueHUD": "真實HUD", "FEC": "冰凍", "Unknown_Id": "x"})[1])
+            put((arc := Path(tmp, 'Scripts.bsa')), bsa_file({'scripts/fec_mcm.pex': b'pex', 'scripts/other.pex': b'x',
+                'strings/a_english.strings': _sf([(1, 'A')])}))
+            _eq(['scripts/fec_mcm.pex', 'strings/a_english.strings'], 'fec_mcm', b'pex', sorted((found := tr._bsa_resources(arc))),
+                found['scripts/fec_mcm.pex'].stem, found['scripts/fec_mcm.pex'].read_bytes())
+        ain(('Photo Mode ', 'Interface/PhotoMode/fonts.ini', frozenset({'fonts'})), tr._CHT_FONT_TARGETS)
+        ae({'fonts': tr._CHT_SKSE_FONT}, tr._patch_cht_font_ini(b'[Fonts]\nsFont = Arial.ttf\n', frozenset({'fonts'}))[1])
+        at(isinstance(tr.PEX_NOTIFICATIONS['fec_mcm'], tuple) and len(tr.PEX_NOTIFICATIONS) == 52 and ('sfo_mcm' in tr.PEX_NOTIFICATIONS)
+            and (tr.CE_TRANSLATIONS['heavyarmor'] == '重甲'))
+        ae(_jl('{"TrueHUD":"真實HUD","FEC":"冰凍"}'), _f30(b'{"pages": [{"content": [{"text": "TrueHUD"}, {"text": "FEC"}, {"text": "Unknown_Id"}]}]}',
+            _jl('{"TrueHUD":"真實HUD","FEC":"冰凍","Unknown_Id":"x"}'))[1])
+
     def test_localize_overwrite_ui_files(self):
         with tempfile.TemporaryDirectory() as tmp:
-            mo2 = Path(tmp)
-            bak = Path(tmp) / "bak"
-            target = mo2 / "overwrite" / tr.MCM_UNLOCKED_JSON
-            md(target.parent)
-            raw = json.dumps({"X::A Matter of Time": {"Disabled": False, "Name": "A Matter of Time", "Position": 5}, "Y::$KEY": {"Name": "$KEY"}}, indent=4).encode()
-            put(target, raw)
-            put(target.parent / "CompareEquipmentNG_translation.ini", "HeavyArmor = Heavy\n")
-            ae(2, tr.localize_overwrite_ui_files(mo2, bak, dictionary={"A Matter of Time": "時間問題"}))
-            doc = rjson(target)
-            ae(("時間問題", "$KEY", raw, 0), (doc["X::A Matter of Time"]["Name"], doc["Y::$KEY"]["Name"], (bak / (target.name + ".orig")).read_bytes(),
-                                                             tr.localize_overwrite_ui_files(mo2, bak, dictionary={"A Matter of Time": "時間問題"})))
-            ae(0, tr.localize_overwrite_ui_files(mo2 / "absent"))
+            md((target := ((mo2 := Path(tmp)) / 'overwrite' / tr.MCM_UNLOCKED_JSON)).parent)
+            put(target, (raw := _jd(_jl('{"X::A Matter of Time":{"Disabled":false,"Name":"A Matter of Time","Position":5},"Y::$KEY":{"Name":"$KEY"}}'),
+                indent=4).encode()))
+            put(target.parent / 'CompareEquipmentNG_translation.ini', 'HeavyArmor = Heavy\n')
+            ae(2, tr.localize_overwrite_ui_files(mo2, (bak := Path(tmp, 'bak')), dictionary={'A Matter of Time': '時間問題'}))
+            _eq('時間問題', '$KEY', raw, 0, 0, sub2((doc := rjson(target)), 'X::A Matter of Time', 'Name'), sub2(doc, 'Y::$KEY', 'Name'),
+                (bak / (target.name + '.orig')).read_bytes(), tr.localize_overwrite_ui_files(mo2, bak, dictionary={'A Matter of Time': '時間問題'}),
+                tr.localize_overwrite_ui_files(mo2 / 'absent'))
+
 class ProfileEngine(ts._ProfileBase, unittest.TestCase):
+
+    def srp(self):
+        return self.fp(_f4)
+
+    def lp(self):
+        return self.pf(_f21)
+
+    def rufo(self, scan=None, **kw):
+        return self.assert_refused(self.vfw(scan), 'UNVERIFIED_FILL_OVERRIDE', **kw)
+
+    def vfw(self, scan=None, **kw):
+        return _f2(self.ctx, scan=scan, allowlist_path=self.base / 'none.json', glyphs=None, **kw)
+
+    def fm1(self, k, v):
+        return self.mod(FM, {k: v})
+
+    def fm(self, d):
+        return self.mod(FM, d)
+
+    def fp(self, *p):
+        return self.mp(FM, *p)
+
+    def rst(self):
+        return self.reset(overwrite=False)
+
+    def ref(self, *p, **kw):
+        return self.assert_refused(self.final(), *p, **kw)
+
     def setUp(self):
         super().setUp()
         import modops_owner_terms as _ot
-        p = self.base / "synth-owner-terms.json"
-        wjson(p, {"schema": _ot.SCHEMA, "rules": [
-            {"id": "aedra", "trigger": r"(?<![>A-Za-z])Aedra\b", "flags": "i", "replace": [["創世神", "聖靈"]], "accept": ["伊德拉"], "scope": "s", "reason": "r"},
-            {"id": "aedric", "trigger": r"(?<![>A-Za-z])Aedric\b", "flags": "i", "replace": [["創世神", "聖靈"]], "accept": ["伊德拉"], "scope": "s", "reason": "r"},
-            {"id": "daedra", "trigger": r"\bDaedra\b", "flags": "i", "replace": [["魔族", "魔神"], ["外來神", "魔神"]], "accept": ["魔侯", "迪德拉"], "scope": "s",
-                "reason": "r"},
-            {"id": "daedric", "trigger": r"\bDaedric\b", "flags": "i", "replace": [["魔族", "魔神"]], "accept": ["魔侯", "迪德拉"], "scope": "s", "reason": "r"},
-        ]}, ensure_ascii=False)
-        patcher = pn(_ot, "DEFAULT_PATH", p)
+        p = self.base / 'synth-owner-terms.json'
+        wjson(p,
+            {'schema': _ot.SCHEMA,
+            'rules': _jl('[{"id":"aedra","trigger":"(?<![>A-Za-z])Aedra\\\\b","flags":"i","replace":[["創世神","聖靈"]],"accept":["伊德拉"],"scope":"s","reason":"r"},{"id'
+            '":"aedric","trigger":"(?<![>A-Za-z])Aedric\\\\b","flags":"i","replace":[["創世神","聖靈"]],"accept":["伊德拉"],"scope":"s","reason":"r"},{"id":"'
+            'daedra","trigger":"\\\\bDaedra\\\\b","flags":"i","replace":[["魔族","魔神"],["外來神","魔神"]],"accept":["魔侯","迪德拉"],"scope":"s","reason":"r"},{"'
+            'id":"daedric","trigger":"\\\\bDaedric\\\\b","flags":"i","replace":[["魔族","魔神"]],"accept":["魔侯","迪德拉"],"scope":"s","reason":"r"}]')}, ensure_ascii=False)
+        patcher = pn(_ot, 'DEFAULT_PATH', p)
         patcher.start()
         self.addCleanup(patcher.stop)
+
     def install(self, res, mods, plugins):
-        for item in res["files"]: self.mod(tr.FILL_MOD, {Path(item["path"]).name: Path(item["path"]).read_bytes()})
-        for item in res["resource_files"]: self.mod(tr.FILL_MOD, {item["relative"]: Path(item["path"]).read_bytes()})
-        self.profile([tr.FILL_MOD, *mods], [*plugins, *(Path(i["path"]).name for i in res["files"])])
-    def fill(self, dictionary, name="out", mods=None, plugins=(), learn=False):
-        if learn: self.learn(dictionary)
-        res = tr.build_cht_fill(self.ctx, dictionary, self.base / name / tr.FILL_NAME)
-        if mods is not None: self.install(res, mods, plugins)
+        for item in res['files']:
+            self.fm1(Path(item['path']).name, rbytes(item['path']))
+        for item in res['resource_files']:
+            self.fm1(item['relative'], rbytes(item['path']))
+        self.profile([FM, *mods], [*plugins, *(Path(i['path']).name for i in res['files'])])
+
+    def fill(self, dictionary, name='out', mods=None, plugins=(), learn=False):
+        if learn:
+            self.learn(dictionary)
+        res = tr.build_cht_fill(self.ctx, dictionary, self.base / name / FN)
+        if mods is not None:
+            self.install(res, mods, plugins)
         return res
-    def _scan(self): return tr.scan_profile(self.ctx)
-    def _gen(self): return modops.generate_cht_fill(self.ctx)
-    def _drop_fill(self): shutil.rmtree(self.mo2 / "mods" / tr.FILL_MOD, ignore_errors=True)
-    def _ok_dec(self, w, enc): ae((w, False), (tr.decode_text((b := w.encode(enc))), tr._raw_untrusted(b, w)), w)
-    def _ok_raw(self, exp, raw): ae(exp, tr.decode_text(raw), raw)
-    def _ok_enc(self, s, enc): ae(s, tr.decode_text(s.encode(enc)), s)
-    def _drop_ow(self): shutil.rmtree(self.mo2 / "overwrite", ignore_errors=True)
-    def _ok_fin(self, ok=True): (self.assertTrue if ok else self.assertFalse)(self.final()["ok"])
-    def _val_tgts(self): return tr._validated_installed_fill_targets(self._scan(), {})
-    def _src_recs(self): return tr._read_source_receipts(self._scan(), by_fill=False)
+
+    def _scan(self):
+        return tr.scan_profile(self.ctx)
+
+    def _gen(self):
+        return modops.generate_cht_fill(self.ctx)
+
+    def _drop_fill(self):
+        _f5(self.fp(), ignore_errors=True)
+
+    def _ok_dec(self, w, enc):
+        ae((w, False), (_dec((b := w.encode(enc))), _f27(b, w)), w)
+
+    def _ok_raw(self, exp, raw):
+        ae(exp, _dec(raw), raw)
+
+    def _ok_enc(self, s, enc):
+        ae(s, _dec(s.encode(enc)), s)
+
+    def _drop_ow(self):
+        _f5(self.mo2 / 'overwrite', ignore_errors=True)
+
+    def _ok_fin(self, ok=True):
+        (self.assertTrue if ok else self.assertFalse)(self.final()['ok'])
+
+    def _val_tgts(self):
+        return tr._validated_installed_fill_targets(self._scan(), {})
+
+    def _src_recs(self):
+        return _f13(self._scan(), by_fill=False)
+
     def solo(self, name, files, plugins):
         self.mod(name, files)
         self.profile([name], plugins)
-    def learn(self, entries): wjson(self.ctx.profile_dir / mt.LEARNED_FILE, {"entries": entries}, ensure_ascii=False)
+
+    def learn(self, entries):
+        wjson(self.pf(_f21), {'entries': entries}, ensure_ascii=False)
+
     def receipt(self, fills):
-        doc = {"schema": tr.SOURCE_RECEIPT_SCHEMA, "fills": fills}
-        wjson(self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME, doc, ensure_ascii=False)
+        doc = {'schema': _f28, 'fills': fills}
+        wjson(self.fp(_f4), doc, ensure_ascii=False)
+
     def final(self, mods=None, plugins=()):
-        if mods is not None: self.profile(mods, plugins)
-        return fs.verify_final_winners(self.ctx, scan=None, allowlist_path=self.base / "none.json", glyphs=None)
+        if mods is not None:
+            self.profile(mods, plugins)
+        return _f2(self.ctx, scan=None, allowlist_path=self.base / 'none.json', glyphs=None)
+
     def assert_blocked(self, mods=None, plugins=(), **minimums):
         fin = self.final(mods, plugins)
-        at(not fin["ok"] and all(fin["counts"][k] >= v for k, v in minimums.items()), (minimums, fin["counts"]))
+        at(not fin['ok'] and all((sub2(fin, 'counts', k) >= v for k, v in minimums.items())), (minimums, fin['counts']))
         self.reset()
+
     def cache_sandbox(self, n, esp=True):
-        files = {f"TinyEsp{n}.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed(f"E{n}"), _fu("Iron Sword")]))])} if esp else {"SKSE/Plugins/CommunityShaders/Themes/Dark.json": '{"DisplayName": "Dark Theme"}\n'}
-        self.mod(f"Tiny{n}", files)
+        files = {f'TinyEsp{n}.esp': _ef('WEAP', f'E{n}',
+            'Iron Sword')} if esp else {'SKSE/Plugins/CommunityShaders/Themes/Dark.json': '{"DisplayName": "Dark Theme"}\n'}
+        self.mod(f'Tiny{n}', files)
         self.tiny_profile(n, esp)
-        self.learn({"Iron Sword": "鐵劍"} if esp else {"Dark Theme": "深色主題"})
-        (cat := self.base / f"cat{n}.json").write_text('{"entries": []}', "utf-8")
-        self.ctx.catalogue, self.ctx.backup = cat, self.base / f"bak{n}"
-        out = self.mo2 / "mods" / tr.FILL_MOD
+        self.learn({'Iron Sword': '鐵劍'} if esp else {'Dark Theme': '深色主題'})
+        (cat := (self.base / f'cat{n}.json')).write_text('{"entries": []}', 'utf-8')
+        self.ctx.catalogue, self.ctx.backup = (cat, self.base / f'bak{n}')
+        out = self.fp()
         park = self.ctx.backup / modops.CHT_FILL_PARK
-        for folder in (out, park): shutil.rmtree(folder, ignore_errors=True)
-        return out, park
+        for folder in (out, park):
+            _f5(folder, ignore_errors=True)
+        return (out, park)
+
     def tiny_profile(self, n, esp=True):
-        self.profile([f"Tiny{n}"], [f"TinyEsp{n}.esp"] if esp else [])
-        put(self.ctx.profile_dir / "loadorder.txt", f"TinyEsp{n}.esp\n" if esp else "")
+        self.profile([f'Tiny{n}'], [f'TinyEsp{n}.esp'] if esp else [])
+        put(self.pf('loadorder.txt'), f'TinyEsp{n}.esp\n' if esp else '')
+
     def park_fill(self, out, park):
-        shutil.copytree(out, park / "output")
-        (park / "reports").mkdir()
-        for name in modops.CHT_FILL_REPORTS: shutil.copy2(self.ctx.profile_dir / "modops-translate" / name, park / "reports" / name)
+        _f22(out, park / 'output')
+        (park / 'reports').mkdir()
+        for name in modops.CHT_FILL_REPORTS:
+            _f14(self.pf('modops-translate', name), park / 'reports' / name)
+
     def assert_poison_rebuilt(self, n, spy, out, park, poison, label, relist=True):
-        shutil.rmtree(park, ignore_errors=True)
-        poison(out, self.ctx.profile_dir / "modops-translate")
-        if relist: self.tiny_profile(n)
+        _f5(park, ignore_errors=True)
+        poison(out, self.pf('modops-translate'))
+        if relist:
+            self.tiny_profile(n)
         runs = spy.call_count
-        af(self._gen()["cached"], ("live", label))
-        ae(runs + 1, spy.call_count, ("live_rebuild", label))
+        af(self._gen()['cached'], ('live', label))
+        ae(runs + 1, spy.call_count, ('live_rebuild', label))
         self.park_fill(out, park)
-        poison(park / "output", park / "reports")
-        shutil.rmtree(out)
+        poison(park / 'output', park / 'reports')
+        _f5(out)
         self.tiny_profile(n)
-        af(self._gen()["cached"], ("park", label))
-        ae(runs + 2, spy.call_count, ("park_rebuild", label))
+        af(self._gen()['cached'], ('park', label))
+        ae(runs + 2, spy.call_count, ('park_rebuild', label))
+
     def assert_refused(self, fin, *problems, msg=None, **minimums):
-        af(fin["ok"], msg)
-        for key, least in minimums.items(): self.assertGreaterEqual(fin["counts"][key], least, (msg, key))
-        for problem in problems: at(any(problem in p for p in fin["gate_problems"]), (msg, problem, fin["gate_problems"]))
+        af(fin['ok'], msg)
+        for key, least in minimums.items():
+            at(sub2(fin, 'counts', key) >= least, (msg, key))
+        for problem in problems:
+            at(any((problem in p for p in fin['gate_problems'])), (msg, problem, fin['gate_problems']))
+
     def assert_clean(self):
         fin = self.final()
-        ae((True, []), (fin["ok"], fin["gate_problems"]))
+        ae((True, []), gv(fin, 'ok gate_problems'))
         self.reset()
+
     def raw_weapons(self, name, raws):
-        recs = b"".join(record("WEAP", 0x800 + i, [_ed(f"R{i}"), sub("FULL", s + b"\0")]) for i, s in enumerate(raws))
-        self.solo(name, {f"{name}.esp": plugin_bytes([group("WEAP", recs)])}, [f"{name}.esp"])
+        recs = b''.join((record('WEAP', 2048 + i, [_ed(f'R{i}'), sub('FULL', s + b'\x00')]) for i, s in enumerate(raws)))
+        self.solo(name, {f'{name}.esp': _pg('WEAP', recs)}, [f'{name}.esp'])
+
     def assert_raw_blocked(self, name, raws):
-        for b in raws: at(tr._raw_untrusted(b), b)
+        for b in raws:
+            at(_f27(b), b)
         self.raw_weapons(name, raws)
-        res = self.fill({}, name, mods=[name], plugins=[f"{name}.esp"])
+        res = self.fill({}, name, mods=[name], plugins=[f'{name}.esp'])
         fin = self.final()
-        at(res["files"] == [] and not fin["ok"] and fin["counts"]["mojibake_left"] >= len(raws), fin["counts"])
+        at(res['files'] == [] and (not fin['ok']) and (sub2(fin, 'counts', 'mojibake_left') >= len(raws)), fin['counts'])
         self.reset()
+
     def reset(self, overwrite=True):
         self._drop_fill()
-        if overwrite: self._drop_ow()
-        (self.ctx.profile_dir / mt.LEARNED_FILE).unlink(missing_ok=True)
+        if overwrite:
+            self._drop_ow()
+        self.pf(_f21).unlink(missing_ok=True)
+
     def test_a_menu_tab_changes_in_the_plugin_and_in_its_script_together(self):
         from test_t32_pex_notifications import make_pex
-        def menu(tab, *more):  # OnPageReset(page): If page == tab, AddHeaderOption("Hello there")
-            names = [b"MyMCM", b"OnPageReset", b"page", b"::temp0", tab, b"AddHeaderOption", b"self", b"Hello there", b"SKI_ConfigBase", *more]
-            return make_pex(names, functions=[(1, [(15, [(1, 3), (1, 2), (2, 4)]), (23, [(1, 5), (1, 6), (1, 3), (3, 1), (2, 7)])])])
-        quest = lambda tab: plugin_bytes([group("QUST", record("QUST", 0x800, [_ed("Q"), sub("VMAD", vmad("我的選單", (tab,)))]))])
-        words = {"Main Menu": "主選單", "General": "一般", "Hello there": "哈囉"}
+
+        def menu(tab, *more):
+            names = [b'MyMCM', b'OnPageReset', b'page', b'::temp0', tab, b'AddHeaderOption', b'self', b'Hello there', b'SKI_ConfigBase', *more]
+            return make_pex(names,
+                functions=_bx('[["\\u0001T",1,[["\\u0001T",15,[["\\u0001T",1,3],["\\u0001T",1,2],["\\u0001T",2,4]]],["\\u0001T",23,[["\\u0001T",1,5],["\\u0001T",1,'
+                '6],["\\u0001T",1,3],["\\u0001T",3,1],["\\u0001T",2,7]]]]]]'))
+        quest = lambda tab: _p1('QUST', 2048, [_ed('Q'), sub('VMAD', vmad('我的選單', (tab,)))])
+
         def shown():
-            rec = tr.read_plugin_text(self.mo2 / "mods" / tr.FILL_MOD / tr.FILL_NAME)["texts"] if (self.mo2 / "mods" / tr.FILL_MOD / tr.FILL_NAME).is_file() else []
-            pex = tr._pex_string_table(rbytes(self.mo2 / "mods" / tr.FILL_MOD / "Scripts/MyMCM.pex"))[1]
-            return [tr.decode_text(x[5]) for x in rec if x[3:5] == ("VMAD", 1)], pex[4].decode()
-        self.solo("Tab", {"Tab.esp": quest("Main Menu"), "Scripts/MyMCM.pex": menu(b"Main Menu")}, ["Tab.esp"])
-        ain("Main Menu", [g["text"] for g in self._scan().gaps])
+            rec = _rpt(self.fp(FN))['texts'] if self.fp(FN).is_file() else []
+            pex = tr._pex_string_table(rbytes(self.fp('Scripts/MyMCM.pex')))[1]
+            return ([_dec(x[5]) for x in rec if x[3:5] == ('VMAD', 1)], pex[4].decode())
+        self.solo('Tab', {'Tab.esp': quest('Main Menu'), 'Scripts/MyMCM.pex': menu(b'Main Menu')}, ['Tab.esp'])
+        ain('Main Menu', plk(self._scan().gaps, 'text'))
         self._ok_fin(False)
-        self.fill(words, "tab", ["Tab"], ["Tab.esp"], learn=True)
-        ae((["主選單"], "主選單"), shown())
+        self.fill((words := _jl('{"Main Menu":"主選單","General":"一般","Hello there":"哈囉"}')), 'tab', ['Tab'], ['Tab.esp'], learn=True)
+        ae(_jt('[["主選單"],"主選單"]'), shown())
         self.assert_clean()
-        self.solo("Tab", {"Tab.esp": quest("General"), "Scripts/MyMCM.pex": menu(b"General", b"General")}, ["Tab.esp"])
-        self.fill(words, "tab2", ["Tab"], ["Tab.esp"], learn=True)
-        ae((["一般"], "一般"), shown())
+        self.solo('Tab', {'Tab.esp': quest('General'), 'Scripts/MyMCM.pex': menu(b'General', b'General')}, ['Tab.esp'])
+        self.fill(words, 'tab2', ['Tab'], ['Tab.esp'], learn=True)
+        ae(_jt('[["一般"],"一般"]'), shown())
         self.reset()
-        blocked = make_pex([b"MyMCM", b"OnPageReset", b"page", b"::temp0", b"General", b"AddHeaderOption", b"self", b"Hello there"],
-                           functions=[(1, [(15, [(1, 3), (1, 2), (2, 4)]), (23, [(1, 5), (1, 6), (1, 3), (3, 1), (2, 7)])]), (4, [])])  # a function of that name
-        self.solo("Tab", {"Tab.esp": quest("General"), "Scripts/MyMCM.pex": blocked}, ["Tab.esp"])
-        self.fill(words, "tab3", ["Tab"], ["Tab.esp"], learn=True)
-        at((([], "General")) == (shown()) and ("General") not in ([g["text"] for g in self._scan().gaps]))
+        blocked = make_pex(_bx('["\\u0001BMyMCM","\\u0001BOnPageReset","\\u0001Bpage","\\u0001B::temp0","\\u0001BGeneral","\\u0001BAddHeaderOption","\\u0001Bself","\\u0001BHello there"]'), functions=_bx('[["\\u0001T",1,[["\\u0001T",15,[["\\u0001T",1,3],["\\u0001T",1,2],["\\u0001T",2,4]]],["\\u0001T",23,[["\\u0001T",1,5],["\\u0001T",1,6],['
+            '"\\u0001T",1,3],["\\u0001T",3,1],["\\u0001T",2,7]]]]],["\\u0001T",4,[]]]'))
+        self.solo('Tab', {'Tab.esp': quest('General'), 'Scripts/MyMCM.pex': blocked}, ['Tab.esp'])
+        self.fill(words, 'tab3', ['Tab'], ['Tab.esp'], learn=True)
+        at(([], 'General') == shown() and 'General' not in plk(self._scan().gaps, 'text'))
         self.assert_clean()
+
     def test_other_plugins_find_the_game_font_by_its_exact_name(self):
         from test_finalscan_v140 import define_font, swf
         config = 'fontlib "Interface\\Ui.swf"\nmap "$EverywhereFont" = "WQY-MicroHei" Normal\nmap "$SkyrimSymbolsFont" = "Other" Normal\n'
-        self.solo("Fonts", {"Interface/fontconfig.txt": config, "Interface/UI.swf": swf(b"CWS", define_font("龍", name="wqy-microhei\0"))}, [])
-        self.fill({}, "font", ["Fonts"])
-        ae((config.replace('WQY-MicroHei', 'wqy-microhei'), [('wqy-microhei', {'龍'})]),
-            (rtxt(self.mo2 / 'mods' / tr.FILL_MOD / 'Interface/fontconfig.txt'),
-            fs._swf_fonts(rbytes(self.mo2 / 'mods/Fonts/Interface/UI.swf'))))
+        self.solo('Fonts', {'Interface/fontconfig.txt': config, 'Interface/UI.swf': swf(b'CWS', define_font('龍', name='wqy-microhei\x00'))}, [])
+        self.fill({}, 'font', ['Fonts'])
+        _eq(config.replace('WQY-MicroHei', 'wqy-microhei'), [('wqy-microhei', {'龍'})], rtxt(self.fp('Interface/fontconfig.txt')),
+            fs._swf_fonts(rbytes(self.mo2 / 'mods/Fonts/Interface/UI.swf')))
         self.assert_clean()
-        self.solo("Fonts", {"Interface/fontconfig.txt": config.replace("WQY-MicroHei", "wqy-microhei")}, [])
-        ae([], tr._cht_skse_font_fills(self._scan()))  # nothing to change
+        self.solo('Fonts', {'Interface/fontconfig.txt': config.replace('WQY-MicroHei', 'wqy-microhei')}, [])
+        ae([], tr._cht_skse_font_fills(self._scan()))
+
     def test_words_of_new_options_survive_an_older_translation(self):
-        u16 = lambda s: b"\xff\xfe" + s.encode("utf-16-le")
-        rel = "Interface/Translations/Opt_english.txt"
-        self.mod("Opt", {rel: u16("$Old\tOld option\r\n$New\tNew option\r\n$Id\tHUD\r\n"), "MCM/Config/Opt/config.json": '{"pages":[{"content":[{"text":"$Old"},{"text":"$New"},{"text":"$Id"}]}]}'})
-        self.mod("OptCht", {rel: u16("$Old\t舊選項\r\n")})
-        self.profile(["OptCht", "Opt"], [])
-        at((2) == (self.final()["counts"]["raw_keys"]) and ("New option") in ([g["text"] for g in self._scan().gaps]))
-        self.fill({"New option": "新選項"}, "opt", ["OptCht", "Opt"], learn=True)
-        ae({"$old": "舊選項", "$new": "新選項", "$id": "HUD"}, tr.parse_translation_txt(self.mo2 / "mods" / tr.FILL_MOD / rel))
+        u16 = lambda s: b'\xff\xfe' + s.encode('utf-16-le')
+        rel = 'Interface/Translations/Opt_english.txt'
+        self.mod('Opt', {rel: u16('$Old\tOld option\r\n$New\tNew option\r\n$Id\tHUD\r\n'),
+            'MCM/Config/Opt/config.json': '{"pages":[{"content":[{"text":"$Old"},{"text":"$New"},{"text":"$Id"}]}]}'})
+        self.m1('OptCht', rel, u16('$Old\t舊選項\r\n'))
+        self.profile(['OptCht', 'Opt'], [])
+        at(2 == sub2(self.final(), 'counts', 'raw_keys') and 'New option' in plk(self._scan().gaps, 'text'))
+        self.fill({'New option': '新選項'}, 'opt', ['OptCht', 'Opt'], learn=True)
+        ae(_jl('{"$old":"舊選項","$new":"新選項","$id":"HUD"}'), tr.parse_translation_txt(self.fp(rel)))
         self.assert_clean()
-        res = self.fill({}, "opt2", ["OptCht", "Opt"])  # nothing to translate yet: the words are there all the same
-        ae(('New option', 0), (tr.parse_translation_txt(self.mo2 / 'mods' / tr.FILL_MOD / rel)['$new'], self.final()['counts']['raw_keys']))
+        res = self.fill({}, 'opt2', ['OptCht', 'Opt'])
+        _eq('New option', 0, tr.parse_translation_txt(self.fp(rel))['$new'], sub2(self.final(), 'counts', 'raw_keys'))
         self.reset()
+
     def test_new_record_types_and_gmst_filter_fill(self):
-        gm = lambda fid, edid, data: record("GMST", fid, [_ed(edid), sub("DATA", data)])
-        groups = [group("RACE", record("RACE", 0x800, [_ed("KwamaRace"), _fu("Kwama"), sub("DESC", z("A burrowing race.")), sub("DATA", b"\1" * 8)])),
-                  group("FACT", record("FACT", 0x801, [_ed("Guild"), _fu("Guild"), sub("RNAM", U32(0)), sub("MNAM", z("Member")), sub("FNAM", z("Member"))])),
-                  group("PERK", record("PERK", 0x802, [_ed("P"), _fu("Perk"), sub("EPF2", z("Harvest"))])),
-                  group("LSCR", record("LSCR", 0x803, [_ed("L"), sub("DESC", z("Loading tip."))])),
-                  group("GMST", gm(0x804, "sHello", z("Hello World")) + gm(0x805, "fSpeed", struct.pack("<f", 1.5)) + gm(0x806, "sIcon", z("textures\\icon.dds"))
-                        + gm(0x807, "sNumber", z("123")) + gm(0x808, "iCount", U32(1)) + gm(0x809, "sMesh", z("meshes/a.nif")) + gm(0x80A, "sVDSGManual", z("VDSG MANUAL")))]
-        self.solo("Kwama", {"Kwama.esp": plugin_bytes(groups), "LocGMST.esp": plugin_bytes([group("GMST", gm(0x900, "sLocalizedIcon", U32(1)) + gm(0x901, "sLocalizedText", U32(2)))], localized=True),
-                            "Strings/LocGMST_english.strings": ts.strings_file([(1, "foo.dds"), (2, "Loc Tip")])}, ["Kwama.esp", "LocGMST.esp"])
-        got = texts(self.mo2 / "mods/Kwama/Kwama.esp")
-        ae({("RACE", 0x800, "FULL", 0): "Kwama", ("RACE", 0x800, "DESC", 0): "A burrowing race.", ("FACT", 0x801, "FULL", 0): "Guild", ("FACT", 0x801, "MNAM",
-            0): "Member",
-                          ("FACT", 0x801, "FNAM", 0): "Member", ("PERK", 0x802, "FULL", 0): "Perk", ("PERK", 0x802, "EPF2", 0): "Harvest", ("LSCR", 0x803, "DESC", 0): "Loading tip.",
-                          ("GMST", 0x804, "DATA", 0): "Hello World"}, got)
-        at(tr.RECORD_SUBRECORDS["AVIF"] == ("FULL", "DESC") and b"RACE" in tr._LOCALIZED_TEXT_LAYOUTS and b"PERK" not in tr._LOCALIZED_TEXT_LAYOUTS)
-        res = self.fill({"Hello World": "哈囉世界", "Kwama": "誇瑪", "Member": "成員", "Harvest": "採集", "Loading tip.": "載入提示。", "Loc Tip": "在地提示"})
-        filled = texts(Path(res["files"][0]["path"]))
-        ae({("GMST", 0x804, "DATA", 0): "哈囉世界", ("RACE", 0x800, "FULL", 0): "誇瑪", ("FACT", 0x801, "MNAM", 0): "成員", ("FACT", 0x801, "FNAM", 0): "成員", ("PERK",
-            0x802, "EPF2", 0): "採集",
-                          ("LSCR", 0x803, "DESC", 0): "載入提示。"}, {k: v for k, v in filled.items() if v != got.get(k)})
-        at(
-            not (any(k[1] in (0x805, 0x806, 0x807, 0x808, 0x809, 0x80A) for k in filled))
-            and ([]) == ([g for g in self._scan().gaps if g["text"] == "foo.dds"])
-        )
-        str_out = next(r["path"] for r in res["resource_files"] if r["surface"] == "localized_strings")
-        ae({1: "foo.dds", 2: "在地提示"}, {k: tr.decode_text(v) for k, v in tr.parse_strings(rbytes(Path(str_out)), "strings").items()})
+        gm = lambda fid, edid, data: record('GMST', fid, [_ed(edid), sub('DATA', data)])
+        self.solo('Kwama', {'Kwama.esp': plugin_bytes([group('RACE', record('RACE', 2048,
+            [_ed('KwamaRace'), _fu('Kwama'), _sz('DESC', 'A burrowing race.'), sub('DATA', b'\x01' * 8)])),
+            group('FACT', record('FACT', 2049, [_ed('Guild'), _fu('Guild'), sub('RNAM', b'\x00\x00\x00\x00'), _sz('MNAM', 'Member'),
+            _sz('FNAM', 'Member')])), group('PERK', record('PERK', 2050, [_ed('P'), _fu('Perk'), _sz('EPF2', 'Harvest')])),
+            group('LSCR', record('LSCR', 2051, [_ed('L'), _sz('DESC', 'Loading tip.')])),
+            group('GMST', gm(2052, 'sHello', b'Hello World\x00') + gm(2053, 'fSpeed', b'\x00\x00\xc0?') + gm(2054, 'sIcon',
+            b'textures\\icon.dds\x00') + gm(2055, 'sNumber', b'123\x00') + gm(2056, 'iCount', b'\x01\x00\x00\x00') + gm(2057, 'sMesh',
+            b'meshes/a.nif\x00') + gm(2058, 'sVDSGManual', b'VDSG MANUAL\x00'))]), 'LocGMST.esp': _pg('GMST',
+            gm(2304, 'sLocalizedIcon', b'\x01\x00\x00\x00') + gm(2305, 'sLocalizedText', b'\x02\x00\x00\x00'), 0, 1),
+            'Strings/LocGMST_english.strings': _sf(_bx('[["\\u0001T",1,"foo.dds"],["\\u0001T",2,"Loc Tip"]]'))}, ['Kwama.esp', 'LocGMST.esp'])
+        got = texts(self.mo2 / 'mods/Kwama/Kwama.esp')
+        ae({_jt('["RACE",2048,"FULL",0]'): 'Kwama', _jt('["RACE",2048,"DESC",0]'): 'A burrowing race.', _jt('["FACT",2049,"FULL",0]'): 'Guild',
+            _jt('["FACT",2049,"MNAM",0]'): 'Member', _jt('["FACT",2049,"FNAM",0]'): 'Member', _jt('["PERK",2050,"FULL",0]'): 'Perk',
+            _jt('["PERK",2050,"EPF2",0]'): 'Harvest', _jt('["LSCR",2051,"DESC",0]'): 'Loading tip.', _jt('["GMST",2052,"DATA",0]'): 'Hello World'}, got)
+        at(tr.RECORD_SUBRECORDS['AVIF'] == ('FULL', 'DESC') and b'RACE' in tr._LOCALIZED_TEXT_LAYOUTS and (b'PERK' not in tr._LOCALIZED_TEXT_LAYOUTS))
+        filled = _ftx(sub2((res := self.fill(_jl('{"Hello World":"哈囉世界","Kwama":"誇瑪","Member":"成員","Harvest":"採集","Loading tip.":"載入提示。","Loc Tip":"在地提示"}'))),
+            'files', 0))
+        ae({_jt('["GMST",2052,"DATA",0]'): '哈囉世界', _jt('["RACE",2048,"FULL",0]'): '誇瑪', _jt('["FACT",2049,"MNAM",0]'): '成員',
+            _jt('["FACT",2049,"FNAM",0]'): '成員', _jt('["PERK",2050,"EPF2",0]'): '採集', _jt('["LSCR",2051,"DESC",0]'): '載入提示。'},
+            {k: v for k, v in filled.items() if v != got.get(k)})
+        at(not any((k[1] in {2053, 2054, 2055, 2056, 2057, 2058} for k in filled)) and [] == [g for g in self._scan().gaps if g['text'] == 'foo.dds'])
+        str_out = next((r['path'] for r in res['resource_files'] if r['surface'] == 'localized_strings'))
+        ae({1: 'foo.dds', 2: '在地提示'}, {k: _dec(v) for k, v in _f7(rbytes(Path(str_out)), 'strings').items()})
+
     def test_corrupted_records_heal_and_cht_unify_survive_refill(self):
-        npc = lambda fid, full, edid=None: record("NPC_", fid, [_ed(edid or f"N{fid:X}"), sub("FULL", full if isinstance(full, bytes) else z(full))])
-        weap = lambda fid, edid, full: record("WEAP", fid, [_ed(edid), _fu(full)])
-        self.mod("Base", {"Master.esm": plugin_bytes([group("NPC_", npc(0x800, "鐵劍") + npc(0x801, "Boethiah's Pillow Book") + npc(0x803, "魔族護甲") + npc(0x804, "雪精靈", "SkinNakedSnowElf")), group("WEAP", weap(0x806, "W6", "鐵劍"))])})
-        self.mod("EasyNPC", {"Easy.esp": plugin_bytes([group("NPC_", npc(0x800, "????????????") + npc(0x801, "Boethiah抯 Pillow Book") + npc(0x802, b"Kyne\x92s Peace\0") + npc(0x01000805, "??????", "SkinNakedSnowElfPatched")),
-                                                       group("WEAP", weap(0x806, "W6", "铁\ufffd剑") + weap(0x01000807, "W7", "铁\ufffd盾"))], masters=["Master.esm"])})
-        self.profile(["EasyNPC", "Base"], ["Master.esm", "Easy.esp"])
-        dictionary = {"Boethiah's Pillow Book": "波伊西亞的枕邊書", "Kyne's Peace": "凱恩之和平"}
-        res = self.fill(dictionary)
-        want = {0x800: "鐵劍", 0x801: "波伊西亞的枕邊書", 0x802: "凱恩之和平", 0x803: "魔神護甲", 0x805: "雪精靈", 0x806: "鐵劍"}
-        got = {fid: t for p in res["files"] for (_r, fid, s, _n), t in texts(Path(p["path"])).items() if s == "FULL"}
-        at((want) == (got) and not (0x807 in got or any("\ufffd" in v for v in got.values())))
-        self.install(res, ["EasyNPC", "Base"], ["Master.esm", "Easy.esp"])
-        sc, *_ = tr._scan_with_prior_fill(self.ctx, self.base / "absent.json")
-        again = tr.build_cht_fill(self.ctx, dictionary, self.base / "again" / tr.FILL_NAME, scan=sc)
-        ae(want, {fid: t for p in again["files"] for (_r, fid, s, _n), t in texts(Path(p["path"])).items() if s == "FULL"})
+        _t0 = self.ctx
+        npc = lambda fid, full, edid=None: record('NPC_', fid, [_ed(edid or f'N{fid:X}'), sub('FULL', full if isinstance(full, bytes) else z(full))])
+        weap = lambda fid, edid, full: _ref('WEAP', fid, edid, full)
+        self.m1('Base', 'Master.esm', plugin_bytes([group('NPC_', npc(2048, '鐵劍') + npc(2049, "Boethiah's Pillow Book") + npc(2051, '魔族護甲') + npc(2052,
+            '雪精靈', 'SkinNakedSnowElf')), group('WEAP', weap(2054, 'W6', '鐵劍'))]))
+        self.m1('EasyNPC', 'Easy.esp', plugin_bytes([group('NPC_', npc(2048, '????????????') + npc(2049, 'Boethiah抯 Pillow Book') + npc(2050,
+            b'Kyne\x92s Peace\x00') + npc(16779269, '??????', 'SkinNakedSnowElfPatched')),
+            group('WEAP', weap(2054, 'W6', '铁�剑') + weap(16779271, 'W7', '铁�盾'))], masters=['Master.esm']))
+        self.profile(['EasyNPC', 'Base'], ['Master.esm', 'Easy.esp'])
+        res = self.fill((dictionary := _jl('{"Boethiah\'s Pillow Book":"波伊西亞的枕邊書","Kyne\'s Peace":"凱恩之和平"}')))
+        at((want := {2048: '鐵劍', 2049: '波伊西亞的枕邊書', 2050: '凱恩之和平', 2051: '魔神護甲', 2053: '雪精靈',
+            2054: '鐵劍'}) == (got := {fid: t for p in res['files'] for (_r, fid, s, _n), t in _ftx(p).items() if s == 'FULL'})
+            and (not (2055 in got or any(('�' in v for v in got.values())))))
+        self.install(res, ['EasyNPC', 'Base'], ['Master.esm', 'Easy.esp'])
+        sc, *_ = _f29(_t0, self.base / 'absent.json')
+        again = _bcf(_t0, dictionary, self.base / 'again' / FN, scan=sc)
+        ae(want, {fid: t for p in again['files'] for (_r, fid, s, _n), t in _ftx(p).items() if s == 'FULL'})
         src = self._scan()
         targets = tr._validated_installed_fill_targets(src, dictionary)
-        with po(tr, "read_plugin_text", se=AssertionError("unchanged plugin parsed twice")):
-            reused = tr.scan_profile(self.ctx, validated_targets=targets, prior=src)
-        fresh = tr.scan_profile(self.ctx, validated_targets=targets)
-        state = lambda s: [s.gaps, s.refill_gaps, s.heal_gaps, s.japanese_gaps, s.fill_source_positions, s.record_winners, s.patch_skip, s.ja_plugins, sorted(s.occurrences.items()), {k: v for k, v in s.report.items() if k != "seconds"}]
-        at(any(targets.values()) and state(reused) == state(fresh) and [p["record"] for p in reused.parsed] == [p["record"] for p in src.parsed])
-        os.utime(easy := self.mo2 / "mods/EasyNPC/Easy.esp", ns=(easy.stat().st_atime_ns, easy.stat().st_mtime_ns + 10**9))  # a plugin rewritten between the passes is parsed again
-        moved = tr.scan_profile(self.ctx, validated_targets=targets, prior=src)
-        ae([False, True], [moved.parsed[i]["record"] is src.parsed[i]["record"] for i in (next(i for i,
-            p in enumerate(src.parsed) if p["name"] == "Easy.esp"), 0)])
+        with po(tr, 'read_plugin_text', se=AssertionError('unchanged plugin parsed twice')):
+            reused = tr.scan_profile(_t0, validated_targets=targets, prior=src)
+        fresh = tr.scan_profile(_t0, validated_targets=targets)
+        state = lambda s: [s.gaps, s.refill_gaps, s.heal_gaps, s.japanese_gaps, s.fill_source_positions, s.record_winners, s.patch_skip, s.ja_plugins,
+            sorted(s.occurrences.items()), {k: v for k, v in s.report.items() if k != 'seconds'}]
+        at(any(targets.values()) and state(reused) == state(fresh) and (plk(reused.parsed, 'record') == plk(src.parsed, 'record')))
+        os.utime((easy := (self.mo2 / 'mods/EasyNPC/Easy.esp')), ns=(easy.stat().st_atime_ns, easy.stat().st_mtime_ns + 10 ** 9))
+        moved = tr.scan_profile(_t0, validated_targets=targets, prior=src)
+        ae([False, True], [sub2(moved.parsed, i, 'record') is sub2(src.parsed, i,
+            'record') for i in (next((i for i, p in enumerate(src.parsed) if p['name'] == 'Easy.esp')), 0)])
+
     def test_vmad_mcm_strings_fill_skse_resources_and_pipeline(self):
-        qust = record("QUST", 0x800, [_ed("MyMCMQuest"), sub("VMAD", vmad()), _fu("My Quest")])
-        self.solo("MCM Mod", {"MCM.esp": plugin_bytes([group("QUST", qust)]), "SKSE/Plugins/journeyman.ini": b"sTravelPackRemoveMessage=Travel pack removed.\n",
-                             "SKSE/Plugins/CommunityShaders/Themes/Dark.json": b'{"DisplayName": "Dark Theme", "Version": "1.0"}'}, ["MCM.esp"])
+        self.solo('MCM Mod', {'MCM.esp': _pg('QUST', record('QUST', 2048, [_ed('MyMCMQuest'), sub('VMAD', vmad()), _fu('My Quest')])),
+            'SKSE/Plugins/journeyman.ini': b'sTravelPackRemoveMessage=Travel pack removed.\n',
+            'SKSE/Plugins/CommunityShaders/Themes/Dark.json': b'{"DisplayName": "Dark Theme", "Version": "1.0"}'}, ['MCM.esp'])
         sc = self._scan()
-        ae({("vmad", "My Mod"), ("plugin_text", "My Quest"), ("skse_ui", "Dark Theme"), ("skse_ui", "Travel pack removed.")}, {(g["surface"],
-            g["text"]) for g in sc.gaps})
-        dictionary = {"My Mod": "我的高級模組", "My Quest": "我的任務", "Travel pack removed.": "旅行包已移除。", "Dark Theme": "深色主題"}
-        res = tr.build_cht_fill(self.ctx, dictionary, self.base / "out" / tr.FILL_NAME, scan=sc)
-        fill = tr.read_plugin_text(Path(res["files"][0]["path"]))
-        ae(["我的進階模組"], [tr.decode_text(t[5]) for t in fill["texts"] if t[3] == "VMAD"])
-        body = tr._open_plugin(Path(res["files"][0]["path"]), lambda mm, size: [p for t, p in tr.iter_subrecords(tr._record_body(mm, *next((r[0], r[4], r[2]) for r, _ in tr._record_paths(mm, size, tr.read_tes4(mm, size)["start"])))) if t == b"VMAD"])
-        at(body[0].endswith(b"\x02\x00FRAGMENT-TAIL\x00\x01"))
-        skse = {r["relative"]: Path(r["path"]).read_text("utf-8") for r in res["resource_files"] if r["surface"] == "skse_ui"}
-        ae({"SKSE/Plugins/journeyman.ini": "sTravelPackRemoveMessage=旅行包已移除。\n",
-            "SKSE/Plugins/CommunityShaders/Themes/Dark.json": '{"DisplayName": "深色主題", "Version": "1.0"}'}, skse)
-        hand = self.base / "dict.json"
-        wjson(hand, {"entries": dictionary}, ensure_ascii=False)
-        summary = tr.cht_pipeline(self.ctx, self.base / "pipe", hand)
-        at({str(tr.TAIWAN_UNIFY_PATH), str(tr.PEX_NOTIFICATIONS_PATH), str(tr.SKSE_UI_CONFIG_PATH)} <= set(summary["inputs"]["files"])
-                        and "skse/plugins/journeyman.ini" in summary["inputs"]["resources"] and summary["fill"]["surface_strings"].get("skse_ui") == 2)
-        ae([0], [it["rank"] for b in tr.todo_batches(sc) for it in b if it["en"] in ("My Mod",)])
-        self.mod("MCM Mod", {"Interface/Translations/mcm_english.txt": b"\xff\xfe" + "$T1\tHello\r\n".encode("utf-16-le")})
-        surfaces = {g["surface"]: g["formid"] for g in self._scan().gaps if g["surface"] in ("vmad", "translation_txt")}
-        ae({"vmad", "translation_txt"}, set(surfaces))
-        partial = tr.build_cht_fill(self.ctx, {"My Quest": "我的任務"}, self.base / "vmad_bridge" / tr.FILL_NAME, scan=sc)
-        self.install(partial, ["MCM Mod"], ["MCM.esp"])
-        sc_bridge = self._scan()
-        verified, amb = mt._verified_fill_identity_rows(sc_bridge, {("My Mod", "MCM Mod", "EN"): ("EN", "MCM Mod")})
-        ae(({("My Mod", "EN", "QUST.VMAD ModOps - CHT Fill.esp"): ("My Mod", "MCM Mod", "EN")}, set()), (verified, amb))
+        ae({('vmad', 'My Mod'), ('plugin_text', 'My Quest'), ('skse_ui', 'Dark Theme'), ('skse_ui', 'Travel pack removed.')},
+            {gv(g, 'surface text') for g in sc.gaps})
+        res = _bcf(self.ctx, (dictionary := _jl('{"My Mod":"我的高級模組","My Quest":"我的任務","Travel pack removed.":"旅行包已移除。","Dark Theme":"深色主題"}')),
+            self.base / 'out' / FN, scan=sc)
+        fill = _rpt(_pfp(sub2(res, 'files', 0)))
+        ae(['我的進階模組'], [_dec(t[5]) for t in fill['texts'] if t[3] == 'VMAD'])
+        at(tr._open_plugin(_pfp(sub2(res, 'files', 0)), lambda mm, size: [p for t,
+            p in tr.iter_subrecords(tr._record_body(mm, *next(((r[0], r[4], r[2]) for r,
+            _ in tr._record_paths(mm, size, tr.read_tes4(mm, size)['start']))))) if t == b'VMAD'])[0].endswith(b'\x02\x00FRAGMENT-TAIL\x00\x01'))
+        ae(_jl('{"SKSE/Plugins/journeyman.ini":"sTravelPackRemoveMessage=旅行包已移除。\\n","SKSE/Plugins/CommunityShaders/Themes/Dark.json":"{\\"DisplayName\\'
+            '": \\"深色主題\\", \\"Version\\": \\"1.0\\"}"}'), {r['relative']: _pfp(r).read_text('utf-8') for r in res['resource_files'] if r['surface'] == 'skse_ui'})
+        wjson((hand := (self.base / 'dict.json')), {'entries': dictionary}, ensure_ascii=False)
+        summary = tr.cht_pipeline(self.ctx, self.base / 'pipe', hand)
+        at({str(tr.TAIWAN_UNIFY_PATH), str(tr.PEX_NOTIFICATIONS_PATH), str(tr.SKSE_UI_CONFIG_PATH)} <= set(sub2(summary, 'inputs', 'files'))
+            and 'skse/plugins/journeyman.ini' in sub2(summary, 'inputs', 'resources') and (sub2(summary, 'fill', 'surface_strings').get('skse_ui') == 2))
+        ae([0], [it['rank'] for b in tr.todo_batches(sc) for it in b if it['en'] in ('My Mod',)])
+        self.m1('MCM Mod', 'Interface/Translations/mcm_english.txt', b'\xff\xfe$\x00T\x001\x00\t\x00H\x00e\x00l\x00l\x00o\x00\r\x00\n\x00')
+        ae({'vmad', 'translation_txt'}, set({g['surface']: g['formid'] for g in self._scan().gaps if g['surface'] in {'vmad', 'translation_txt'}}))
+        self.install(_bcf(self.ctx, {'My Quest': '我的任務'}, self.base / 'vmad_bridge' / FN, scan=sc), ['MCM Mod'], ['MCM.esp'])
+        verified, amb = mt._verified_fill_identity_rows(self._scan(), {_jt('["My Mod","MCM Mod","EN"]'): ('EN', 'MCM Mod')})
+        _eq({_jt('["My Mod","EN","QUST.VMAD ModOps - CHT Fill.esp"]'): _jt('["My Mod","MCM Mod","EN"]')}, set(), verified, amb)
+
     def test_localized_bptd_implicit_ccc_and_positional_unify(self):
-        bptd = record("BPTD", 0x801, [_ed("DragonBPTD"), sub("BPTN", z("Torso"))])
-        self.mod("LocMod", {"LocBPTD.esp": plugin_bytes([group("BPTD", bptd)], localized=True)})
-        put(self.game / 'Data/ccA.esm', plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("C1"), _fu("Iron Sword")]))]))
-        put(self.game / 'Data/ccDisabled.esm', plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("C2"), _fu("Iron Sword")]))]))
-        put(self.game / "Skyrim.ccc", "ccA.esm\nccDisabled.esm\n")
-        self.mod("EngBase", {"B.esp": plugin_bytes([group("WEAP", record("WEAP", 0x802, [_ed("B2"), _fu("Iron Blade")]) + record("WEAP", 0x803, [_ed("B3"), _fu("Atlas Map Markers")]))])})
-        self.mod("OldCht", {"B.esp": plugin_bytes([group("WEAP", record("WEAP", 0x802, [_ed("B2"), _fu("耐力之劍")]) + record("WEAP", 0x803, [_ed("B3"), _fu("阿特拉斯 地圖示記")]))])})
-        self.mod("EngWin", {"B.esp": plugin_bytes([group("WEAP", record("WEAP", 0x802, [_ed("B2"), _fu("Iron Blade")]) + record("WEAP", 0x803, [_ed("B3"), _fu("Atlas Map Markers")]))])})
-        self.profile(["EngWin", "OldCht", "EngBase", "LocMod"], ["LocBPTD.esp", "B.esp"])
-        with (self.ctx.profile_dir / "plugins.txt").open("a", encoding="utf-8") as fh: fh.write("ccDisabled.esm\n")
-        sc = self._scan()
-        names = {p["name"] for p in sc.parsed}
-        at("ccA.esm" in names and "ccDisabled.esm" not in names and b"BPTD" in tr._LOCALIZED_TEXT_LAYOUTS)
-        inp0 = tr.cht_pipeline_inputs(self.ctx)
-        ae((sc.load_order, inp0), (inp0["load_order"], tr.cht_pipeline_inputs(self.ctx)))
-        put(self.game / "Skyrim.ccc", "ccDisabled.esm\n")
-        inp1 = tr.cht_pipeline_inputs(self.ctx)
-        at("ccA.esm" not in inp1["load_order"] and inp1 != inp0)
-        put(self.game / "Skyrim.ccc", "ccA.esm\nccDisabled.esm\n")
-        ptxt = self.ctx.profile_dir / "plugins.txt"
-        orig_ptxt = rtxt(ptxt)
-        put(ptxt, orig_ptxt + "ccA.esm\n")
-        self.assertNotEqual(inp0, tr.cht_pipeline_inputs(self.ctx))
+        _t0 = self.ctx
+        self.m1('LocMod', 'LocBPTD.esp', _plg('[[["G","BPTD",[["BPTD",2049,[["E","DragonBPTD"],["Z","BPTN","Torso"]]]]]],{"localized":true}]'))
+        _puts(self.game, {'Data/ccA.esm': _plg('[[["G","WEAP",[["WEAP",2048,[["E","C1"],["F","Iron Sword"]]]]]],{}]'),
+            'Data/ccDisabled.esm': _plg('[[["G","WEAP",[["WEAP",2048,[["E","C2"],["F","Iron Sword"]]]]]],{}]'), 'Skyrim.ccc': 'ccA.esm\nccDisabled.esm\n'})
+        self.m1('EngBase', 'B.esp',
+            _plg('[[["G","WEAP",[["WEAP",2050,[["E","B2"],["F","Iron Blade"]]],["WEAP",2051,[["E","B3"],["F","Atlas Map Markers"]]]]]],{}]'))
+        self.m1('OldCht', 'B.esp', _plg('[[["G","WEAP",[["WEAP",2050,[["E","B2"],["F","耐力之劍"]]],["WEAP",2051,[["E","B3"],["F","阿特拉斯 地圖示記"]]]]]],{}]'))
+        self.m1('EngWin', 'B.esp',
+            _plg('[[["G","WEAP",[["WEAP",2050,[["E","B2"],["F","Iron Blade"]]],["WEAP",2051,[["E","B3"],["F","Atlas Map Markers"]]]]]],{}]'))
+        self.profile(_jl('["EngWin","OldCht","EngBase","LocMod"]'), ['LocBPTD.esp', 'B.esp'])
+        with self.pf('plugins.txt').open('a', encoding='utf-8') as fh:
+            fh.write('ccDisabled.esm\n')
+        at('ccA.esm' in (names := plks((sc := self._scan()).parsed, 'name')) and 'ccDisabled.esm' not in names and (b'BPTD' in tr._LOCALIZED_TEXT_LAYOUTS))
+        _eq(sc.load_order, (inp0 := _f23(_t0)), inp0['load_order'], _f23(_t0))
+        put(self.game / 'Skyrim.ccc', 'ccDisabled.esm\n')
+        at('ccA.esm' not in (inp1 := _f23(_t0))['load_order'] and inp1 != inp0)
+        put(self.game / 'Skyrim.ccc', 'ccA.esm\nccDisabled.esm\n')
+        orig_ptxt = rtxt((ptxt := self.pf('plugins.txt')))
+        put(ptxt, orig_ptxt + 'ccA.esm\n')
+        at(inp0 != _f23(_t0))
         put(ptxt, orig_ptxt)
-        res = tr.build_cht_fill(self.ctx, {"Torso": "軀幹", "Iron Sword": "鐵劍"}, self.base / "bptd" / tr.FILL_NAME, scan=sc)
-        got = {Path(f["path"]).name: texts(Path(f["path"])) for f in res["files"]}
-        ae(('軀幹', '精力之劍', '阿特拉斯 地圖標記', '鐵劍'),
-            (got['ModOps - CHT Fill - LocBPTD.esp']['BPTD', 2049, 'BPTN', 0], got['ModOps - CHT Fill - B.esp']['WEAP', 2050, 'FULL', 0],
-            got['ModOps - CHT Fill - B.esp']['WEAP', 2051, 'FULL', 0], got['ModOps - CHT Fill - ccA.esp']['WEAP', 2048, 'FULL', 0]))
+        res = _bcf(_t0, _jl('{"Torso":"軀幹","Iron Sword":"鐵劍"}'), self.base / 'bptd' / FN, scan=sc)
+        ae(_jt('["軀幹","精力之劍","阿特拉斯 地圖標記","鐵劍"]'), (sub2((got := {_pfn(f): _ftx(f) for f in res['files']}), 'ModOps - CHT Fill - LocBPTD.esp',
+            _jt('["BPTD",2049,"BPTN",0]')), sub2(got, 'ModOps - CHT Fill - B.esp', _jt('["WEAP",2050,"FULL",0]')),
+            sub2(got, 'ModOps - CHT Fill - B.esp', _jt('["WEAP",2051,"FULL",0]')), sub2(got, 'ModOps - CHT Fill - ccA.esp', _jt('["WEAP",2048,"FULL",0]'))))
+
     def test_stem_collision_and_remapped_parent_full_translation(self):
-        self.solo("Stem", {"Foo.esm": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("F1"), _fu("Iron Sword")]))]),
-            "Foo.esp": plugin_bytes([group("WEAP", record("WEAP", 0x801, [_ed("F2"), _fu("Steel Sword")]))]),
-            "Bar.esp": plugin_bytes([group("WEAP", record("WEAP", 0x802, [_ed("B1"), _fu("Iron Sword")]))]), "WorldSrc.esp": plugin_bytes([
-                group("WRLD", record("WRLD", 0x800, [_ed("W1"), _fu("Modren Island")]) + group(U32(0x800), record("CELL", 0x801, [_fu("Child cell"), sub("DATA", b"\x01\0")]), 1)),
-                group("WRLD", record("WRLD", 0x802, [_ed("W2"), _fu("雪漫城")]) + group(U32(0x802), record("CELL", 0x803, [_fu("Child cell"), sub("DATA", b"\x01\0")]), 1)),
-            ]), "Patch.esp": plugin_bytes([group("WRLD", record("WRLD", 0x00000800, [_ed("W1"), _fu("Modren Island")])),
-                group("WRLD", record("WRLD", 0x00000802, [_ed("W2"), _fu("雪漫城")]))], masters=["WorldSrc.esp"]),
-        }, ["Foo.esm", "Foo.esp", "Bar.esp", "WorldSrc.esp", "Patch.esp"])
+        self.solo('Stem', mk('Foo.esm Foo.esp Bar.esp WorldSrc.esp Patch.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","F1"],["F","Iron Sword"]]]]]],{}]'),
+            _plg('[[["G","WEAP",[["WEAP",2049,[["E","F2"],["F","Steel Sword"]]]]]],{}]'),
+            _plg('[[["G","WEAP",[["WEAP",2050,[["E","B1"],["F","Iron Sword"]]]]]],{}]'),
+            _plg('[[["G","WRLD",[["WRLD",2048,[["E","W1"],["F","Modren Island"]]],["G","\\u0001B\\u0000\\b\\u0000\\u0000",[["CELL",2049,[["F","Child cell"'
+            '],["DATA","\\u0001B\\u0001\\u0000"]]]],1]]],["G","WRLD",[["WRLD",2050,[["E","W2"],["F","雪漫城"]]],["G","\\u0001B\\u0002\\b\\u0000\\u0000",'
+            '[["CELL",2051,[["F","Child cell"],["DATA","\\u0001B\\u0001\\u0000"]]]],1]]]],{}]'), _plg('[[["G","WRLD",[["WRLD",2048,[["E","W1"],["F","Modren Island"]]]]],["G","WRLD",[["WRLD",2050,[["E","W2"],["F","雪漫城"]]]]]],{"masters":["WorldSrc.esp"]}]')), _jl('["Foo.esm","Foo.esp","Bar.esp","WorldSrc.esp","Patch.esp"]'))
         sc = self._scan()
-        d = {"Iron Sword": "鐵劍", "Steel Sword": "鋼劍", "Modren Island": "莫德倫島", "Child cell": "子區域"}
-        res = tr.build_cht_fill(self.ctx, d, self.base / "coll" / tr.FILL_NAME, scan=sc)
-        names = [Path(f["path"]).name for f in res["files"]]
-        at(
-            (len(names)) == (len(set(names)))
-            and ({"ModOps - CHT Fill - Foo.esm.esp", "ModOps - CHT Fill - Foo.esp.esp", "ModOps - CHT Fill - Bar.esp"} <= set(names))
-        )
-        got = {Path(f["path"]).name: texts(Path(f["path"])) for f in res["files"]}
-        ae(
-            (("鐵劍", "鋼劍"), ("莫德倫島", "白漫城"), ("莫德倫島", "白漫城"),),
-            ((got["ModOps - CHT Fill - Foo.esm.esp"][("WEAP", 0x800, "FULL", 0)], got["ModOps - CHT Fill - Foo.esp.esp"][("WEAP", 0x801, "FULL", 0)]),
-             (got["ModOps - CHT Fill - Patch.esp"][("WRLD", 0x800, "FULL", 0)], got["ModOps - CHT Fill - Patch.esp"][("WRLD", 0x802, "FULL", 0)]),
-             (got["ModOps - CHT Fill - WorldSrc.esp"][("WRLD", 0x800, "FULL", 0)], got["ModOps - CHT Fill - WorldSrc.esp"][("WRLD", 0x802, "FULL", 0)]),),
-        )
-        parsed_by = {p["name"]: p for p in sc.parsed}
-        for src_name, fill_name in (("Foo.esm", "ModOps - CHT Fill - Foo.esm.esp"), ("Foo.esp", "ModOps - CHT Fill - Foo.esp.esp")):
-            fill_rec = tr.read_plugin_text(self.base / "coll" / fill_name)
-            at(tr._fill_source_prefix_matches({"name": fill_name, "mod": tr.FILL_MOD, "record": fill_rec}, parsed_by[src_name]))
+        res = _bcf(self.ctx, _jl('{"Iron Sword":"鐵劍","Steel Sword":"鋼劍","Modren Island":"莫德倫島","Child cell":"子區域"}'), self.base / 'coll' / FN, scan=sc)
+        at(len((names := [_pfn(f) for f in res['files']])) == len(set(names))
+            and {'ModOps - CHT Fill - Foo.esm.esp', 'ModOps - CHT Fill - Foo.esp.esp', 'ModOps - CHT Fill - Bar.esp'} <= set(names))
+        _eq('鐵劍', '鋼劍', '莫德倫島', '白漫城', '莫德倫島', '白漫城', sub2((got := {_pfn(f): _ftx(f) for f in res['files']}), 'ModOps - CHT Fill - Foo.esm.esp',
+            _jt('["WEAP",2048,"FULL",0]')), sub2(got, 'ModOps - CHT Fill - Foo.esp.esp', _jt('["WEAP",2049,"FULL",0]')),
+            sub2(got, 'ModOps - CHT Fill - Patch.esp', _jt('["WRLD",2048,"FULL",0]')),
+            sub2(got, 'ModOps - CHT Fill - Patch.esp', _jt('["WRLD",2050,"FULL",0]')),
+            sub2(got, 'ModOps - CHT Fill - WorldSrc.esp', _jt('["WRLD",2048,"FULL",0]')),
+            sub2(got, 'ModOps - CHT Fill - WorldSrc.esp', _jt('["WRLD",2050,"FULL",0]')))
+        parsed_by = {p['name']: p for p in sc.parsed}
+        for src_name, fill_name in _jl('[["Foo.esm","ModOps - CHT Fill - Foo.esm.esp"],["Foo.esp","ModOps - CHT Fill - Foo.esp.esp"]]'):
+            at(tr._fill_source_prefix_matches({'name': fill_name, 'mod': FM, 'record': _rpt(self.base / 'coll' / fill_name)}, parsed_by[src_name]))
+
     def test_lscr_appa_gmst_slashes_corrupted_strings_peer_id_exact_and_heal_idx(self):
-        ae(("strings", frozenset({"BPTN"})), (vfs.table_kind("LSCR", "DESC"), vfs.lstring_subrecords("BPTD")))
-        gm = lambda fid, edid, data: record("GMST", fid, [_ed(edid), sub("DATA", data)])
-        self.mod("HealBase", {"HealBase.esm": plugin_bytes([group("WEAP", record("WEAP", 0x806, [_ed("W2"), _fu("Dragonborn Sword")]))])})
-        self.mod("Loc", {"Loc.esp": plugin_bytes([group("LSCR", record("LSCR", 0x800, [_ed("L1"), sub("DESC", U32(1))])),
-                group("APPA", record("APPA", 0x801, [_ed("A1"), _fu("Alembic"), sub("DESC", U32(3))])),
-                group("CLAS", record("CLAS", 0x802, [_ed("C1"), _fu("Mage"), sub("DESC", U32(5))]))], localized=True),
-            "Strings/Loc_english.strings": ts.strings_file([(1, "Loading...")]),
-            "Strings/Loc_english.dlstrings": ts.strings_file([(3, "Alchemical tool"), (5, "提高耐力")], "dlstrings"),
-            "Gmst.esp": plugin_bytes([group("GMST", gm(0x803, "sSteal", z("<font color='#FF0000'>Steal</font>"))
-                                           + gm(0x804, "sErr", z("The save/load operation failed.")) + gm(0x805, "sAsset", z("Data/Meshes/a"))),
-                group("MESG", b"".join(record("MESG", fid, [_ed(f"M{fid}"), sub("DESC", text)]) for fid, text in ((0x807, b"You\x81'd think so, friend.\0"), (0x808, b"One lost\x81word here, friend.\0"))))]),
-            "MCM.esp": plugin_bytes([group("WEAP", record("WEAP", 0x806, [_ed("W2"), _fu("Dragonborn\ufffd Sword")]))], masters=["HealBase.esm"]),
-            "MCM/Config/Demo/config.json": json.dumps({"pages": [{"content": [{"text": "ID_KANA"}, {"text": "ID_PH_{0}"}, {"text": "ID_OK_{0}"}]}]}).encode("utf-8")})
-        self.profile(["Loc", "HealBase"], ["HealBase.esm", "Loc.esp", "Gmst.esp", "MCM.esp"])
+        _eq('strings', frozenset({'BPTN'}), vfs.table_kind('LSCR', 'DESC'), vfs.lstring_subrecords('BPTD'))
+        gm = lambda fid, edid, data: record('GMST', fid, [_ed(edid), sub('DATA', data)])
+        self.m1('HealBase', 'HealBase.esm', _plg('[[["G","WEAP",[["WEAP",2054,[["E","W2"],["F","Dragonborn Sword"]]]]]],{}]'))
+        self.mod('Loc', mk('Loc.esp Strings/Loc_english.strings Strings/Loc_english.dlstrings Gmst.esp MCM.esp MCM/Config/Demo/config.json',
+            _plg('[[["G","LSCR",[["LSCR",2048,[["E","L1"],["DESC","\\u0001B\\u0001\\u0000\\u0000\\u0000"]]]]],["G","APPA",[["APPA",2049,[["E","A1"],["F","'
+            'Alembic"],["DESC","\\u0001B\\u0003\\u0000\\u0000\\u0000"]]]]],["G","CLAS",[["CLAS",2050,[["E","C1"],["F","Mage"],["DESC","\\u0001B\\u000'
+            '5\\u0000\\u0000\\u0000"]]]]]],{"localized":true}]'), _sf([(1, 'Loading...')]), _sf(_bx('[["\\u0001T",3,"Alchemical tool"],["\\u0001T",5,"提高耐力"]]'), 'dlstrings'), plugin_bytes([group('GMST', gm(2051, 'sSteal', b"<font color='#FF0000'>Steal</font>\x00") + gm(2052, 'sErr', b'The save/load operation failed.\x00') + gm(2053, 'sAsset', b'Data/Meshes/a\x00')), group('MESG', b''.join((record('MESG', fid, [_ed(f'M{fid}'), sub('DESC', text)]) for fid, text in _bx('["\\u0001T",["\\u0001T",2055,"\\u0001BYou\x81\'d think so, friend.\\u0000"],["\\u0001T",2056,"\\u0001BOne lost\x81word here, friend.\\u0000"]]'))))]), _plg('[[["G","WEAP",[["WEAP",2054,[["E","W2"],["F","Dragonborn� Sword"]]]]]],{"masters":["HealBase.esm"]}]'), b'{"pages": [{"content": [{"text": "ID_KANA"}, {"text": "ID_PH_{0}"}, {"text": "ID_OK_{0}"}]}]}'))
+        self.profile(['Loc', 'HealBase'], _jl('["HealBase.esm","Loc.esp","Gmst.esp","MCM.esp"]'))
         sc = self._scan()
-        at(
-            ({"Loading...", "Alchemical tool", "<font color='#FF0000'>Steal</font>", "The save/load operation failed."} <= {g["text"] for g in sc.gaps})
-            and ("Data/Meshes/a") not in ({g["text"] for g in sc.gaps})
-        )
-        d = {"Loading...": "載入中…", "Alembic": "蒸餾器", "Alchemical tool": "鍊金工具", "Mage": "法師",
-             "<font color='#FF0000'>Steal</font>": "<font color='#FF0000'>偷竊</font>", "The save/load operation failed.": "儲存/載入失敗。",
-             "You'd think so, friend.": "你會這麼想，朋友。", "One lostword here, friend.": "這裡少了一個字，朋友。", "Dragonborn Sword": "龍裔之劍", "ID_KANA": "甲ぬ", "ID_PH_{0}": "乙", "ID_OK_{0}": "丙{0}"}
-        res = tr.build_cht_fill(self.ctx, d, self.base / "r2" / tr.FILL_NAME, scan=sc)
-        got = {Path(f["path"]).name: texts(Path(f["path"])) for f in res["files"]}
-        loc_str = next(r["path"] for r in res["resource_files"] if r["relative"] == "Strings/Loc_english.strings")
-        ae(("載入中…", "蒸餾器", "鍊金工具", "提高精力"), (tr.decode_text(tr.parse_strings(rbytes(Path(loc_str)), "strings")[1]),
-                          got["ModOps - CHT Fill - Loc.esp"][("APPA", 0x801, "FULL", 0)],
-                          got["ModOps - CHT Fill - Loc.esp"][("APPA", 0x801, "DESC", 0)], got["ModOps - CHT Fill - Loc.esp"][("CLAS", 0x802, "DESC", 0)]))
-        at(
-            (("GMST", 0x803, "DATA", 0)) in (got["ModOps - CHT Fill - Gmst.esp"])
-            and ({("MESG", 0x807, "DESC", 0): "你會這麼想，朋友。"}) == ({k: v for k, v in got["ModOps - CHT Fill - Gmst.esp"].items() if k[0] == "MESG"})
-        )  # a byte lost inside a word stays a doubt
-        ain("Dragonborn\ufffd Sword", [sc.gaps[i]["text"] for i in res["filled"]])
-        mcm_out = json.loads(Path(next(r["path"] for r in res["resource_files"] if r["surface"] == "mcm_config")).read_text("utf-8"))
-        ae(["ID_KANA", "ID_PH_{0}", "丙{0}"], [x["text"] for x in mcm_out["pages"][0]["content"]])
-        repaired, _ = tr.repair_corrupted_strings(ts.strings_file([(1, "???")]), "strings", {}, {1: "雪漫城".encode("utf-8")}, {1: b"Whiterun"})
-        ae("白漫城", tr.decode_text(tr.parse_strings(repaired, "strings")[1]))
-        bad_u, bad_rej = tr.usable_dictionary({"Iron Sword": "鐵劍\ufffd", "Boethiah's Pillow Book": "Boethiah抯 Pillow Book", "Steel Sword": "鋼劍"})
-        ae({"Steel Sword": "鋼劍"}, bad_u)
-        ae({"Iron Sword": "value contains mojibake or corrupted characters", "Boethiah's Pillow Book": "value contains mojibake or corrupted characters"},
-                         {r["en"]: r["reason"] for r in bad_rej})
-        self.mod("CorruptCopy", {"Copy.esp": plugin_bytes([weaps((0x810, "W1", "鐵劍\ufffd"), (0x811, "W2", "Boethiah抯 Pillow Book"))])})
-        self.mod("CleanWin", {"Copy.esp": plugin_bytes([weaps((0x810, "W1", "Iron Sword"), (0x811, "W2", "Boethiah's Pillow Book"))])})
-        self.mod("WaitRes", {"Interface/Translations/Demo_english.txt": b"\xff\xfe" + "$WAIT\tWait\u686aone\r\n".encode("utf-16-le"),
-                             "MCM/Config/Demo/config.json": json.dumps({"pages": [{"content": [{"text": "Wait\u686aone"}]}]}).encode("utf-8")})
-        self.profile(["CleanWin", "CorruptCopy", "WaitRes"], ["Copy.esp"])
-        sc2 = self._scan()
-        harv2 = tr.harvest_dictionary(sc2)
-        at("Iron Sword" not in harv2["entries"] and "Boethiah's Pillow Book" not in harv2["entries"]
-                        and tr.harvest_positional(sc2) == {} and harv2["sources"].get("broken_cht_skipped", 0) >= 2)
-        res2 = tr.build_cht_fill(self.ctx, {"Iron Sword": "鐵劍", "Boethiah's Pillow Book": "波耶西亞的枕邊書", "Wait\u2014Done": "等待\u2014完成"}, self.base / "r8" / tr.FILL_NAME, scan=sc2)
-        res_texts = {r["surface"]: Path(r["path"]).read_text(encoding="utf-16-le" if r["surface"] == "translation_txt" else "utf-8") for r in res2["resource_files"]}
-        at(
-            (('等待—完成' in res_texts['translation_txt']) and ('等待—完成' in res_texts['mcm_config']))
-            and ((set(range(len(sc2.gaps))), [])) == ((res2['filled'], res2['skipped']['gaps']))
-        )
+        at({'Loading...', 'Alchemical tool', "<font color='#FF0000'>Steal</font>", 'The save/load operation failed.'} <= plks(sc.gaps, 'text')
+            and 'Data/Meshes/a' not in plks(sc.gaps, 'text'))
+        res = _bcf(self.ctx,
+            _jl('{"Loading...":"載入中…","Alembic":"蒸餾器","Alchemical tool":"鍊金工具","Mage":"法師","<font color=\'#FF0000\'>Steal</font>":"<font color=\'#FF0000'
+            '\'>偷竊</font>","The save/load operation failed.":"儲存/載入失敗。","You\'d think so, friend.":"你會這麼想，朋友。","One lostword here, friend.":"這裡少了一個字，'
+            '朋友。","Dragonborn Sword":"龍裔之劍","ID_KANA":"甲ぬ","ID_PH_{0}":"乙","ID_OK_{0}":"丙{0}"}'), self.base / 'r2' / FN, scan=sc)
+        got = {_pfn(f): _ftx(f) for f in res['files']}
+        ae(_jt('["載入中…","蒸餾器","鍊金工具","提高精力"]'),
+            (_dec(_f7(rbytes(Path(next((r['path'] for r in res['resource_files'] if r['relative'] == 'Strings/Loc_english.strings')))), 'strings')[1]),
+            sub2(got, 'ModOps - CHT Fill - Loc.esp', _jt('["APPA",2049,"FULL",0]')),
+            sub2(got, 'ModOps - CHT Fill - Loc.esp', _jt('["APPA",2049,"DESC",0]')),
+            sub2(got, 'ModOps - CHT Fill - Loc.esp', _jt('["CLAS",2050,"DESC",0]'))))
+        at(_jt('["GMST",2051,"DATA",0]') in got['ModOps - CHT Fill - Gmst.esp']
+            and {_jt('["MESG",2055,"DESC",0]'): '你會這麼想，朋友。'} == {k: v for k, v in got['ModOps - CHT Fill - Gmst.esp'].items() if k[0] == 'MESG'})
+        ain('Dragonborn� Sword', [sub2(sc.gaps, i, 'text') for i in res['filled']])
+        ae(_jl('["ID_KANA","ID_PH_{0}","丙{0}"]'),
+            plk(sub2(_jl(Path(next((r['path'] for r in res['resource_files'] if r['surface'] == 'mcm_config'))).read_text('utf-8')), 'pages', 0)['content'],
+            'text'))
+        repaired, _ = _f10(_sf([(1, '???')]), 'strings', {}, {1: b'\xe9\x9b\xaa\xe6\xbc\xab\xe5\x9f\x8e'}, {1: b'Whiterun'})
+        ae('白漫城', _dec(_f7(repaired, 'strings')[1]))
+        bad_u, bad_rej = tr.usable_dictionary(_jl('{"Iron Sword":"鐵劍�","Boethiah\'s Pillow Book":"Boethiah抯 Pillow Book","Steel Sword":"鋼劍"}'))
+        _eq({'Steel Sword': '鋼劍'},
+            _jl('{"Iron Sword":"value contains mojibake or corrupted characters","Boethiah\'s Pillow Book":"value contains mojibake or corrupted characte'
+            'rs"}'), bad_u, {r['en']: r['reason'] for r in bad_rej})
+        self.m1('CorruptCopy', 'Copy.esp',
+            _plg('[[["G","WEAP",[["WEAP",2064,[["E","W1"],["Z","FULL","鐵劍�"]]],["WEAP",2065,[["E","W2"],["Z","FULL","Boethiah抯 Pillow Book"]]]]]],{}]'))
+        self.m1('CleanWin', 'Copy.esp',
+            _plg('[[["G","WEAP",[["WEAP",2064,[["E","W1"],["Z","FULL","Iron Sword"]]],["WEAP",2065,[["E","W2"],["Z","FULL","Boethiah\'s Pillow Book"]]]]]]'
+            ',{}]'))
+        self.mod('WaitRes',
+            {'Interface/Translations/Demo_english.txt': b'\xff\xfe$\x00W\x00A\x00I\x00T\x00\t\x00W\x00a\x00i\x00t\x00jho\x00n\x00e\x00\r\x00\n\x00',
+            'MCM/Config/Demo/config.json': b'{"pages": [{"content": [{"text": "Wait\\u686aone"}]}]}'})
+        self.profile(_jl('["CleanWin","CorruptCopy","WaitRes"]'), ['Copy.esp'])
+        harv2 = tr.harvest_dictionary((sc2 := self._scan()))
+        at('Iron Sword' not in harv2['entries'] and "Boethiah's Pillow Book" not in harv2['entries'] and (tr.harvest_positional(sc2) == {})
+            and (harv2['sources'].get('broken_cht_skipped', 0) >= 2))
+        res2 = _bcf(self.ctx, _jl('{"Iron Sword":"鐵劍","Boethiah\'s Pillow Book":"波耶西亞的枕邊書","Wait—Done":"等待—完成"}'), self.base / 'r8' / FN, scan=sc2)
+        at(('等待—完成' in (res_texts := {r['surface']: _pfp(r).read_text(encoding='utf-16-le' if r['surface'] == 'translation_txt' else 'utf-8') for r in res2['resource_files']})['translation_txt']
+            and '等待—完成' in res_texts['mcm_config']) and (set(range(len(sc2.gaps))), []) == (res2['filled'], sub2(res2, 'skipped', 'gaps')))
+
     def test_cp1252_prose_linear_time_and_resource_mojibake_without_dict(self):
-        t0 = time.process_time()
-        at(
-            ("The naive cafés serve crème. " * 20 + "© 2024") == (tr.decode_text(b"The naive caf\xe9s serve cr\xe8me. " * 20 + b"\xa9 2024"))
-            and ("\ufffd") in (tr.decode_text(b"The naive caf\xe9s serve cr\xe8me. " * 20 + b"\x81 2024"))
-            and ("\u201c" * 40 + "\u00a9") == (tr.decode_text(b"\x93" * 40 + b"\xa9"))
-            and (('�' in tr.decode_text(b'\x93' * 40 + b'\x81')) and (time.process_time() - t0 < 0.5))
-        )
-        self.solo("MojiRes", {"Loc.esp": plugin_bytes([group("WEAP", record("WEAP", 0x820, [_ed("W1"), _fu(1)]))], localized=True),
-            "Strings/Loc_english.strings": ts.strings_file([(1, "Boethiah抯 Pillow Book")]),
-            "Interface/Translations/Demo_english.txt": b"\xff\xfe" + "$BOOK\tBoethiah抯 Pillow Book\r\n".encode("utf-16-le"),
-            "MCM/Config/Demo/config.json": json.dumps({"pages": [{"content": [{"text": "Boethiah抯 Pillow Book"}]}]}).encode("utf-8")}, ["Loc.esp"])
-        sc = self._scan()
-        ae((0, 0.0, 3), (sc.report["overall"]["CHT"], sc.report["overall"]["percent_cht"], len(sc.gaps)))
-        pipe = tr.cht_pipeline(self.ctx, self.base / "moji_pipe", self.base / "absent.json")
-        ae((0, {"Boethiah's Pillow Book"}),
-            (fs.verify_final_winners(self.ctx, scan=pipe['scan_after'], glyphs=None)['counts']['mojibake_left'],
-            {g['text'] for g in pipe['scan_after'].gaps}))
-        self.mod("CorruptStr", {"Skyrim.esm": plugin_bytes([group("WEAP", record("WEAP", 0x821, [_ed("S1"), _fu(1)]))], localized=True),
-                                "Strings/Skyrim_english.strings": ts.strings_file([(1, "铁\ufffd剑")])})
-        put(self.game / "Data/Skyrim - Interface.bsa", bsa_file({"strings/skyrim_chinese.strings": ts.strings_file([(1, "鐵劍")]),
-            "strings/skyrim_english.strings": ts.strings_file([(1, "Iron Sword")])}))
-        self.profile(["CorruptStr"], ["Skyrim.esm"])
-        sc_rep = self._scan()
-        rep_fill = tr.build_cht_fill(self.ctx, {}, self.base / "rep_fill" / tr.FILL_NAME, scan=sc_rep)
-        str_out = next(r["path"] for r in rep_fill["resource_files"] if r["relative"] == "Strings/Skyrim_english.strings")
-        ae(("鐵劍", {0}, []), (tr.decode_text(tr.parse_strings(rbytes(Path(str_out)), "strings")[1]), rep_fill["filled"],
-            rep_fill["skipped"]["gaps"]))
-        at(
-            ('<img src="img://Textures/Act_Ⅰ.dds">鐵劍') == (tr.taiwan_unify('<img src="img://Textures/Act_Ⅰ.dds">鐵劍'))
-            and (tr.batch_problems('<img src="img://Textures/Act_Ⅰ.dds">Iron Sword', '<img src="img://Textures/Act_Ⅰ.dds">鐵劍')) is None
-        )
-        cp950_rep, _ = tr.repair_corrupted_strings(ts.strings_file([(1, "???")]), "strings", {}, {1: "鐵劍".encode("cp950")}, {1: b"Iron Sword"})
-        ae("鐵劍", tr.decode_text(tr.parse_strings(cp950_rep, "strings")[1]))
-        self.solo("HintMoji", {"Hint.esp": plugin_bytes([group("WEAP", record("WEAP", 0x830, [_ed("H1"), _fu("Boethiah抯 Pillow Book")]))]),
-            "Interface/Translations/Hint_english.txt": b"\xff\xfe" + "$HINT\tBoethiah抯 Pillow Book\r\n".encode("utf-16-le"),
-            "MCM/Config/Hint/config.json": json.dumps({"pages": [{"content": [{"text": "Boethiah抯 Pillow Book"}]}]}).encode("utf-8")}, ["Hint.esp"])
-        hint_dict = self.base / "hint_dict.json"
-        wjson(hint_dict, {"entries": {"Boethiah's Pillow Book": "波伊西亞之万卷書"}}, ensure_ascii=False)
-        p_hint = tr.cht_pipeline(self.ctx, self.base / "hint_pipe", hint_dict)
-        ae((3, 0, 100.0), (p_hint["coverage"]["after"]["CHT"], p_hint["coverage"]["after"]["CHS"], p_hint["coverage"]["after"]["percent_cht"]))
-        ae((True, 0), (fs.verify_final_winners(self.ctx, scan=p_hint["scan_after"], glyphs=None)["ok"], fs.verify_final_winners(self.ctx,
-            scan=p_hint["scan_after"], glyphs=None)["counts"]["english_left"]))
-        self.mod("PostRes", {"Skyrim.esm": plugin_bytes([group("WEAP", record("WEAP", 0x831, [_ed("P1"), _fu(1)]))], localized=True),
-                             "Strings/Skyrim_english.strings": ts.strings_file([(1, "???")])})
-        put(self.game / "Data/Skyrim - Interface.bsa", bsa_file({"strings/skyrim_chinese.strings": ts.strings_file([(1, "筑波神劍")]),
-            "strings/skyrim_english.strings": ts.strings_file([(1, "Tsukuba Sword")])}))
-        self.profile(["PostRes"], ["Skyrim.esm"])
-        p_post = tr.cht_pipeline(self.ctx, self.base / "post_pipe", self.base / "absent.json")
-        ae((1, 0, True), (p_post["coverage"]["after"]["CHT"], p_post["coverage"]["after"]["CHS"], fs.verify_final_winners(self.ctx, scan=p_post["scan_after"],
-            glyphs=None)["ok"]))
-        self.install(tr.build_cht_fill(self.ctx, {}, self.base / "post_fill" / tr.FILL_NAME), ["PostRes"], ["Skyrim.esm"])
-        ae(0, tr._scan_with_prior_fill(self.ctx, self.base / "absent.json")[0].report["overall"]["untranslated"])
-        self.mod("Cp1252Str", {"Skyrim.esm": plugin_bytes([group("WEAP", record("WEAP", 0x832, [_ed("C1"), _fu(1)]))], localized=True),
-                               "Strings/Skyrim_english.strings": ts.strings_file([(1, "BoethiahXs Pillow Book")]).replace(b"BoethiahXs", b"Boethiah\x92s")})
-        put(self.game / "Data/Skyrim - Interface.bsa", bsa_file({"strings/skyrim_chinese.strings": ts.strings_file([(1, "波伊西亞的枕邊書")])}))
-        self.profile(["Cp1252Str"], ["Skyrim.esm"])
-        f_cp = tr.build_cht_fill(self.ctx, {}, self.base / "cp_fill" / tr.FILL_NAME)
-        ae(({0}, [], ("Boethiah's Pillow Book", "波伊西亞的枕邊書")),
-                         (f_cp["filled"], f_cp["skipped"]["gaps"], f_cp["validated_targets"]["localized_strings"].get(("strings/skyrim_english.strings", 1))))
+        _t1 = self.base
+        _t0 = self.ctx
+        t0 = _pt()
+        at('The naive cafés serve crème. ' * 20 + '© 2024' == _dec(b'The naive caf\xe9s serve cr\xe8me. ' * 20 + b'\xa9 2024')
+            and '�' in _dec(b'The naive caf\xe9s serve cr\xe8me. ' * 20 + b'\x81 2024') and ('“' * 40 + '©' == _dec(b'\x93' * 40 + b'\xa9'))
+            and ('�' in _dec(b'\x93' * 40 + b'\x81') and _pt() - t0 < 0.5))
+        self.solo('MojiRes', mk('Loc.esp Strings/Loc_english.strings Interface/Translations/Demo_english.txt MCM/Config/Demo/config.json',
+            _plg('[[["G","WEAP",[["WEAP",2080,[["E","W1"],["F",1]]]]]],{"localized":true}]'), _sf([(1, 'Boethiah抯 Pillow Book')]),
+            b'\xff\xfe' + '$BOOK\tBoethiah抯 Pillow Book\r\n'.encode('utf-16-le'), b'{"pages": [{"content": [{"text": "Boethiah\\u62af Pillow Book"}]}]}'),
+            ['Loc.esp'])
+        _eq(0, 0.0, 3, sub2((sc := self._scan()).report, 'overall', 'CHT'), sub2(sc.report, 'overall', 'percent_cht'), len(sc.gaps))
+        _eq(0, {"Boethiah's Pillow Book"}, sub2(_f2(_t0, scan=(pipe := tr.cht_pipeline(_t0, _t1 / 'moji_pipe', _t1 / 'absent.json'))['scan_after'],
+            glyphs=None), 'counts', 'mojibake_left'), plks(pipe['scan_after'].gaps, 'text'))
+        self.mod('CorruptStr', {'Skyrim.esm': _plg('[[["G","WEAP",[["WEAP",2081,[["E","S1"],["F",1]]]]]],{"localized":true}]'),
+            'Strings/Skyrim_english.strings': _sf([(1, '铁�剑')])})
+        _v0 = self.game / 'Data/Skyrim - Interface.bsa'
+        put(_v0, bsa_file({'strings/skyrim_chinese.strings': _sf([(1, '鐵劍')]), 'strings/skyrim_english.strings': _sf([(1, 'Iron Sword')])}))
+        self.profile(['CorruptStr'], ['Skyrim.esm'])
+        rep_fill = _bcf(_t0, {}, _t1 / 'rep_fill' / FN, scan=self._scan())
+        _eq('鐵劍', {0}, [],
+            _dec(_f7(rbytes(Path(next((r['path'] for r in rep_fill['resource_files'] if r['relative'] == 'Strings/Skyrim_english.strings')))),
+            'strings')[1]), rep_fill['filled'], sub2(rep_fill, 'skipped', 'gaps'))
+        at('<img src="img://Textures/Act_Ⅰ.dds">鐵劍' == tr.taiwan_unify('<img src="img://Textures/Act_Ⅰ.dds">鐵劍')
+            and _f32('<img src="img://Textures/Act_Ⅰ.dds">Iron Sword', '<img src="img://Textures/Act_Ⅰ.dds">鐵劍') is None)
+        cp950_rep, _ = _f10(_sf([(1, '???')]), 'strings', {}, {1: b'\xc5K\xbcC'}, {1: b'Iron Sword'})
+        ae('鐵劍', _dec(_f7(cp950_rep, 'strings')[1]))
+        self.solo('HintMoji', {'Hint.esp': _plg('[[["G","WEAP",[["WEAP",2096,[["E","H1"],["F","Boethiah抯 Pillow Book"]]]]]],{}]'),
+            'Interface/Translations/Hint_english.txt': b'\xff\xfe' + '$HINT\tBoethiah抯 Pillow Book\r\n'.encode('utf-16-le'),
+            'MCM/Config/Hint/config.json': b'{"pages": [{"content": [{"text": "Boethiah\\u62af Pillow Book"}]}]}'}, ['Hint.esp'])
+        wjson((hint_dict := (_t1 / 'hint_dict.json')), {'entries': {"Boethiah's Pillow Book": '波伊西亞之万卷書'}}, ensure_ascii=False)
+        _eq(3, 0, 100.0, True, 0, sub2((p_hint := tr.cht_pipeline(_t0, _t1 / 'hint_pipe', hint_dict)), 'coverage', 'after')['CHT'],
+            sub2(p_hint, 'coverage', 'after')['CHS'], sub2(p_hint, 'coverage', 'after')['percent_cht'],
+            _f2(_t0, scan=p_hint['scan_after'], glyphs=None)['ok'], sub2(_f2(_t0, scan=p_hint['scan_after'], glyphs=None), 'counts', 'english_left'))
+        self.mod('PostRes', {'Skyrim.esm': _plg('[[["G","WEAP",[["WEAP",2097,[["E","P1"],["F",1]]]]]],{"localized":true}]'),
+            'Strings/Skyrim_english.strings': _sf([(1, '???')])})
+        put(_v0, bsa_file({'strings/skyrim_chinese.strings': _sf([(1, '筑波神劍')]), 'strings/skyrim_english.strings': _sf([(1, 'Tsukuba Sword')])}))
+        self.profile(['PostRes'], ['Skyrim.esm'])
+        ae(_jt('[1,0,true]'), (sub2((p_post := tr.cht_pipeline(_t0, _t1 / 'post_pipe', _t1 / 'absent.json')), 'coverage', 'after')['CHT'],
+            sub2(p_post, 'coverage', 'after')['CHS'], _f2(_t0, scan=p_post['scan_after'], glyphs=None)['ok']))
+        self.install(_bcf(_t0, {}, _t1 / 'post_fill' / FN), ['PostRes'], ['Skyrim.esm'])
+        ae(0, sub2(_f29(_t0, _t1 / 'absent.json')[0].report, 'overall', 'untranslated'))
+        self.mod('Cp1252Str', {'Skyrim.esm': _plg('[[["G","WEAP",[["WEAP",2098,[["E","C1"],["F",1]]]]]],{"localized":true}]'),
+            'Strings/Skyrim_english.strings': _sf([(1, 'BoethiahXs Pillow Book')]).replace(b'BoethiahXs', b'Boethiah\x92s')})
+        put(_v0, bsa_file({'strings/skyrim_chinese.strings': _sf([(1, '波伊西亞的枕邊書')])}))
+        self.profile(['Cp1252Str'], ['Skyrim.esm'])
+        _eq({0}, [], ("Boethiah's Pillow Book", '波伊西亞的枕邊書'), (f_cp := _bcf(_t0, {}, _t1 / 'cp_fill' / FN))['filled'], sub2(f_cp, 'skipped', 'gaps'),
+            sub2(f_cp, 'validated_targets', 'localized_strings').get(('strings/skyrim_english.strings', 1)))
+
     def test_parent_hint_inline_corrupt_id_exact_strings_cn_and_ini_regressions(self):
-        child = record("CELL", 0x801, [_fu("Child cell"), sub("DATA", b"\x01\0")])
-        self.mod("ChildBase", {"Child.esp": plugin_bytes([group("WRLD", record("WRLD", 0x800, [_ed("W1"), _fu("Orig")]) + group(U32(0x800), child, 1))])})
-        self.mod("LocWin", {"LocWin.esp": plugin_bytes([group("WRLD", record("WRLD", 0x800, [_ed("W1"), _fu(1)]))], masters=["Child.esp"], localized=True),
-                            "Strings/LocWin_english.strings": ts.strings_file([(1, "Myriad Island")])})
-        self.profile(["LocWin", "ChildBase"], ["Child.esp", "LocWin.esp"])
-        f_par = tr.build_cht_fill(self.ctx, {"Myriad Island": "万象島", "Child cell": "子區域"}, self.base / "par_fill" / tr.FILL_NAME)
-        ae("万象島", texts(Path(f_par["files"][0]["path"]))[("WRLD", 0x800, "FULL", 0)])
-        self.mod("LocWin", {"Strings/LocWin_english.strings": ts.strings_file([(1, "Tsukuba Island")])})
-        pd = self.base / "pdict.json"
-        wjson(pd, {"entries": {"Tsukuba Island": "筑波島", "Child cell": "子區域"}}, ensure_ascii=False)
-        p_par = tr.cht_pipeline(self.ctx, self.base / "par_pipe", pd)
-        ae((2, 0, 100.0, True), (p_par["coverage"]["after"]["CHT"], p_par["coverage"]["after"]["CHS"], p_par["coverage"]["after"]["percent_cht"],
-                                                fs.verify_final_winners(self.ctx, scan=p_par["scan_after"], glyphs=None)["ok"]))
-        self.solo("InlineCorr", {"InlineCorr.esp": plugin_bytes([group("WEAP", record("WEAP", 0x840, [_ed("I1"), _fu("Dragonborn\ufffd Sword")]))])}, ["InlineCorr.esp"])
-        f_in = tr.build_cht_fill(self.ctx, {"Dragonborn\ufffd Sword": "龍裔之劍"}, self.base / "in_fill" / tr.FILL_NAME)
-        ae(("龍裔之劍", {0}, []), (texts(Path(f_in["files"][0]["path"]))[("WEAP", 0x840, "FULL", 0)], f_in["filled"], f_in["skipped"]["gaps"]))
-        self.mod("IdRaw", {"Skyrim.esm": plugin_bytes([group("WEAP", record("WEAP", 0x841, [_ed("R1"), _fu(1)]))], localized=True),
-            "Strings/Skyrim_english.strings": ts.strings_file([(1, "cafX")]).replace(b"cafX", b"caf\xe9"),
-            "MCM/Config/Demo/config.json": json.dumps({"pages": [{"content": [{"text": "TrueHUD"}]}]}).encode("utf-8")})
-        put(self.game / "Data/Skyrim - Interface.bsa", bsa_file({"strings/skyrim_chinese.strings": ts.strings_file([(1, "筑波咖啡")])}))
-        self.profile(["IdRaw"], ["Skyrim.esm"])
-        id_dict = self.base / "id_dict.json"
-        wjson(id_dict, {"entries": {"TrueHUD": "万象真實HUD"}}, ensure_ascii=False)
-        p_id = tr.cht_pipeline(self.ctx, self.base / "id_pipe", id_dict)
-        ae((0, 0, True), (p_id["coverage"]["after"]["CHS"], p_id["coverage"]["after"]["untranslated"], fs.verify_final_winners(self.ctx,
-            scan=p_id["scan_after"], glyphs=None)["ok"]))
-        self.mod("Utf8Moji", {
-            "Skyrim.esm": plugin_bytes([group("WEAP", record("WEAP", 0x842, [_ed("U1"), _fu(1)]) + record("WEAP", 0x843, [_ed("U2"), _fu(2)]))], localized=True),
-            "Strings/Skyrim_english.strings": ts.strings_file([(1, "Boethiah抯 Pillow Book"), (2, "Ìîðîçíûé ïàóê")])})
-        put(self.game / "Data/Skyrim - Interface.bsa", bsa_file({"strings/skyrim_chinese.strings": ts.strings_file([(1, "波伊西亞的枕邊書"), (2, "冰霜蜘蛛")])}))
-        self.profile(["Utf8Moji"], ["Skyrim.esm"])
-        p_um = tr.cht_pipeline(self.ctx, self.base / "um_pipe", self.base / "absent.json")
-        r_um = fs.verify_final_winners(self.ctx, scan=p_um["scan_after"], glyphs=None)
-        ae((True, 0, 0), (r_um["ok"], r_um["counts"]["english_left"], r_um["counts"]["mojibake_left"]))
-        t0 = time.process_time()
-        at((tr._INI_PAIR.search('a' + ' ' * 20000 + '\n') is None) and (time.process_time() - t0 < 0.2))
-        ae("sTravelPackRemoveMessage=旅行包已移除。  \n", tr.fill_skse_ui(b"sTravelPackRemoveMessage=Travel pack removed.  \n", "skse/plugins/journeyman.ini",
-            {"Travel pack removed.": "旅行包已移除。"})[0].decode("utf-8"))
-        self.solo("DeName", {"SKSE/Plugins/CommunityShaders/Themes/Straße.json": b'{"DisplayName":"Dark Theme"}'}, [])
-        f_de = tr.build_cht_fill(self.ctx, {"Dark Theme": "深色主題"}, self.base / "de_fill" / tr.FILL_NAME)
-        at(
-            ("SKSE/Plugins/CommunityShaders/Themes/Straße.json") == (f_de["resource_files"][0]["relative"])
-            and not (tr._verified_owner_pair("Daedra", "魔神\ufffd", {"Daedra": "魔族\ufffd"}))
-        )
-        with pn(tr, "TAIWAN_UNIFY_PATH", self.base / "absent-unify.json"):
-            self.assertIs(tr._config(tr.TAIWAN_UNIFY_PATH, tr._unify_rules), tr._config(tr.TAIWAN_UNIFY_PATH, tr._unify_rules))
+        _t1 = self.ctx
+        _t0 = self.base
+        self.m1('ChildBase', 'Child.esp',
+            _plg('[[["G","WRLD",[["WRLD",2048,[["E","W1"],["F","Orig"]]],["G","\\u0001B\\u0000\\b\\u0000\\u0000",[["CELL",2049,[["F","Child cell"],["DATA"'
+            ',"\\u0001B\\u0001\\u0000"]]]],1]]]],{}]'))
+        self.mod('LocWin', {'LocWin.esp': _plg('[[["G","WRLD",[["WRLD",2048,[["E","W1"],["F",1]]]]]],{"masters":["Child.esp"],"localized":true}]'),
+            'Strings/LocWin_english.strings': _sf([(1, 'Myriad Island')])})
+        self.profile(['LocWin', 'ChildBase'], ['Child.esp', 'LocWin.esp'])
+        ae('万象島', _ftx(sub2(_bcf(_t1, _jl('{"Myriad Island":"万象島","Child cell":"子區域"}'), _t0 / 'par_fill' / FN), 'files',
+            0))[_jt('["WRLD",2048,"FULL",0]')])
+        self.m1('LocWin', 'Strings/LocWin_english.strings', _sf([(1, 'Tsukuba Island')]))
+        wjson((pd := (_t0 / 'pdict.json')), _jl('{"entries":{"Tsukuba Island":"筑波島","Child cell":"子區域"}}'), ensure_ascii=False)
+        _eq(2, 0, 100.0, True, sub2((p_par := tr.cht_pipeline(_t1, _t0 / 'par_pipe', pd)), 'coverage', 'after')['CHT'],
+            sub2(p_par, 'coverage', 'after')['CHS'], sub2(p_par, 'coverage', 'after')['percent_cht'], _f2(_t1, scan=p_par['scan_after'], glyphs=None)['ok'])
+        self.solo('InlineCorr', {'InlineCorr.esp': _plg('[[["G","WEAP",[["WEAP",2112,[["E","I1"],["F","Dragonborn� Sword"]]]]]],{}]')}, ['InlineCorr.esp'])
+        _eq('龍裔之劍', {0}, [], _ftx(sub2((f_in := _bcf(_t1, {'Dragonborn� Sword': '龍裔之劍'}, _t0 / 'in_fill' / FN)), 'files',
+            0))[_jt('["WEAP",2112,"FULL",0]')], f_in['filled'], sub2(f_in, 'skipped', 'gaps'))
+        self.mod('IdRaw', {'Skyrim.esm': _plg('[[["G","WEAP",[["WEAP",2113,[["E","R1"],["F",1]]]]]],{"localized":true}]'),
+            'Strings/Skyrim_english.strings': _sf([(1, 'cafX')]).replace(b'cafX', b'caf\xe9'),
+            'MCM/Config/Demo/config.json': b'{"pages": [{"content": [{"text": "TrueHUD"}]}]}'})
+        put(self.game / 'Data/Skyrim - Interface.bsa', bsa_file({'strings/skyrim_chinese.strings': _sf([(1, '筑波咖啡')])}))
+        self.profile(['IdRaw'], ['Skyrim.esm'])
+        wjson((id_dict := (_t0 / 'id_dict.json')), {'entries': {'TrueHUD': '万象真實HUD'}}, ensure_ascii=False)
+        ae(_jt('[0,0,true]'), (sub2((p_id := tr.cht_pipeline(_t1, _t0 / 'id_pipe', id_dict)), 'coverage', 'after')['CHS'],
+            sub2(p_id, 'coverage', 'after')['untranslated'], _f2(_t1, scan=p_id['scan_after'], glyphs=None)['ok']))
+        self.mod('Utf8Moji',
+            {'Skyrim.esm': _plg('[[["G","WEAP",[["WEAP",2114,[["E","U1"],["F",1]]],["WEAP",2115,[["E","U2"],["F",2]]]]]],{"localized":true}]'),
+            'Strings/Skyrim_english.strings': _sf(_bx('[["\\u0001T",1,"Boethiah抯 Pillow Book"],["\\u0001T",2,"Ìîðîçíûé ïàóê"]]'))})
+        put(self.game / 'Data/Skyrim - Interface.bsa',
+            bsa_file({'strings/skyrim_chinese.strings': _sf(_bx('[["\\u0001T",1,"波伊西亞的枕邊書"],["\\u0001T",2,"冰霜蜘蛛"]]'))}))
+        self.profile(['Utf8Moji'], ['Skyrim.esm'])
+        ae(_jt('[true,0,0]'), ((r_um := _f2(_t1, scan=tr.cht_pipeline(_t1, _t0 / 'um_pipe', _t0 / 'absent.json')['scan_after'], glyphs=None))['ok'],
+            *gv(r_um['counts'], 'english_left mojibake_left')))
+        t0 = _pt()
+        at(tr._INI_PAIR.search('a' + ' ' * 20000 + '\n') is None and _pt() - t0 < 0.2)
+        ae('sTravelPackRemoveMessage=旅行包已移除。  \n', _f9(b'sTravelPackRemoveMessage=Travel pack removed.  \n', 'skse/plugins/journeyman.ini',
+            {'Travel pack removed.': '旅行包已移除。'})[0].decode())
+        self.solo('DeName', {'SKSE/Plugins/CommunityShaders/Themes/Straße.json': b'{"DisplayName":"Dark Theme"}'}, [])
+        at('SKSE/Plugins/CommunityShaders/Themes/Straße.json' == sub2(_bcf(_t1, {'Dark Theme': '深色主題'}, _t0 / 'de_fill' / FN), 'resource_files',
+            0)['relative'] and (not _f26('Daedra', '魔神�', {'Daedra': '魔族�'})))
+        with pn(tr, 'TAIWAN_UNIFY_PATH', _t0 / 'absent-unify.json'):
+            at(tr._config(tr.TAIWAN_UNIFY_PATH, tr._unify_rules) is tr._config(tr.TAIWAN_UNIFY_PATH, tr._unify_rules))
+
     def test_round12_refill_orig_strings_repaired_skip_cp1252_precedence_and_mcm_id(self):
-        child = record("CELL", 0x801, [_fu("Camp"), sub("DATA", b"\x01\0")])
-        self.mod("ChildBase", {"Child.esp": plugin_bytes([group("WRLD", record("WRLD", 0x800, [_ed("W1"), _fu("Orig")]) + group(U32(0x800), child, 1))])})
-        self.mod("LocWin", {"LocWin.esp": plugin_bytes([group("WRLD", record("WRLD", 0x800, [_ed("W1"), _fu(1)]))], masters=["Child.esp"], localized=True),
-                            "Strings/LocWin_english.strings": ts.strings_file([(1, "Myriad Island")])})
-        self.mod("LocPeer", {"LocPeer.esp": plugin_bytes([group("APPA", record("APPA", 0x800, [_ed("A1"), _fu("Inline Alembic"), sub("DESC", U32(1))])),
-                group("CLAS", record("CLAS", 0x801, [_ed("C1"), _fu("Inline Class"), sub("DESC", U32(2))]))], localized=True),
-            "Strings/LocPeer_english.dlstrings": ts.strings_file([(1, "Myriad tool"), (2, "Old desc")], "dlstrings")})
-        mods = ["LocPeer", "LocWin", "ChildBase"]
-        plugins = ["Child.esp", "LocWin.esp", "LocPeer.esp"]
-        self.profile(mods, plugins)
-        d1 = {"Myriad Island": "万象島", "Camp": "營地", "Inline Alembic": "內嵌蒸餾器", "Inline Class": "內嵌職業", "Myriad tool": "万象工具", "Old desc": "舊敘述"}
-        res1 = self.fill(d1, "r12_run1", mods=mods, plugins=plugins)
-        d2 = {**d1, "Camp": "營地2", "Inline Alembic": "新蒸餾器", "Inline Class": "新職業", "Old desc": "新敘述"}
-        (d2p := self.base / "d2.json").write_text(json.dumps({"entries": d2}, ensure_ascii=False), "utf-8")
-        sc2, *_ = tr._scan_with_prior_fill(self.ctx, d2p)
-        res2 = tr.build_cht_fill(self.ctx, d2, self.base / "r12_run2" / tr.FILL_NAME, scan=sc2)
-        by_f = {Path(f["path"]).name: texts(Path(f["path"])) for f in res2["files"]}
-        ae(
-            ("万象島", ("万象工具", "新敘述"),),
-            (by_f["ModOps - CHT Fill - Child.esp"][("WRLD", 0x800, "FULL", 0)],
-             (by_f["ModOps - CHT Fill - LocPeer.esp"][("APPA", 0x800, "DESC", 0)], by_f["ModOps - CHT Fill - LocPeer.esp"][("CLAS", 0x801, "DESC", 0)]),),
-        )
-        self.mod("SkipRep", {
-            "Skyrim.esm": plugin_bytes([group("WEAP", record("WEAP", 0x850, [_ed("S1"), _fu(1)]) + record("WEAP", 0x851, [_ed("S2"), _fu(2)]))], localized=True),
-            "Strings/Skyrim_english.strings": ts.strings_file([(1, "Boethiah抯 Pillow Book"), (2, "???")])})
-        put(self.game / "Data/Skyrim - Interface.bsa", bsa_file({"strings/skyrim_english.strings": ts.strings_file([(2, "Fortress Blade")])}))
-        self.profile(["SkipRep"], ["Skyrim.esm"])
-        f_sk = self.fill({"Boethiah's Pillow Book": "万象之書", "Fortress Blade": "筑城之劍"}, "r12_skip_rep")
-        rep_str = next(Path(r["path"]) for r in f_sk["resource_files"] if r["relative"] == "Strings/Skyrim_english.strings")
-        ae({1: "万象之書", 2: "筑城之劍"}, {k: tr.decode_text(v) for k, v in tr.parse_strings(rbytes(rep_str), "strings").items()})
-        raw_cp = ts.strings_file([(1, "BoethiahXs Pillow Book")]).replace(b"BoethiahXs", b"Boethiah\x92s")
-        fixed_cp, chg_cp = tr.repair_corrupted_strings(raw_cp, "strings", {"Boethiah's Pillow Book": "自訂枕邊書"}, {1: "官方枕邊書".encode("utf-8")}, {})
-        ae(({1: "自訂枕邊書"}, {1: "自訂枕邊書"}), ({k: tr.decode_text(v) for k, v in tr.parse_strings(fixed_cp, "strings").items()}, chg_cp))
-        mcm_in = json.dumps({"pages": [{"content": [{"text": "ID_KANA"}, {"text": "ID_MOJI"}, {"text": "ID_PH"}, {"text": "ID_PH_{0}"}, {"text": "ID_OK"}]}]}, ensure_ascii=False).encode("utf-8")
-        mcm_out, mcm_chg = tr.fill_mcm_config(mcm_in, {"ID_KANA": "テスト設定", "ID_MOJI": "鐵\ufffd設定", "ID_PH": "遺失{0}", "ID_PH_{0}": "遺失佔位符", "ID_OK": "顯示設定"})
-        ae(({"ID_OK": "顯示設定"}, ["ID_KANA", "ID_MOJI", "ID_PH", "ID_PH_{0}", "顯示設定"]), (mcm_chg,
-            list(tr.mcm_display_strings(json.loads(mcm_out.decode("utf-8"))))))
-        with self.assertRaises(ValueError): tr.fill_mcm_config(b'{"text":"ID_NUM"}', {"ID_NUM": 123})
+        self.m1('ChildBase', 'Child.esp',
+            _plg('[[["G","WRLD",[["WRLD",2048,[["E","W1"],["F","Orig"]]],["G","\\u0001B\\u0000\\b\\u0000\\u0000",[["CELL",2049,[["F","Camp"],["DATA","\\u0'
+            '001B\\u0001\\u0000"]]]],1]]]],{}]'))
+        self.mod('LocWin', {'LocWin.esp': _plg('[[["G","WRLD",[["WRLD",2048,[["E","W1"],["F",1]]]]]],{"masters":["Child.esp"],"localized":true}]'),
+            'Strings/LocWin_english.strings': _sf([(1, 'Myriad Island')])})
+        self.mod('LocPeer',
+            {'LocPeer.esp': _plg('[[["G","APPA",[["APPA",2048,[["E","A1"],["F","Inline Alembic"],["DESC","\\u0001B\\u0001\\u0000\\u0000\\u0000"]]]]],["G","CLAS",[["CLAS",'
+            '2049,[["E","C1"],["F","Inline Class"],["DESC","\\u0001B\\u0002\\u0000\\u0000\\u0000"]]]]]],{"localized":true}]'), 'Strings/LocPeer_english.dlstrings': _sf(_bx('[["\\u0001T",1,"Myriad tool"],["\\u0001T",2,"Old desc"]]'), 'dlstrings')})
+        self.profile((mods := _jl('["LocPeer","LocWin","ChildBase"]')), (plugins := _jl('["Child.esp","LocWin.esp","LocPeer.esp"]')))
+        res1 = self.fill((d1 := _jl('{"Myriad Island":"万象島","Camp":"營地","Inline Alembic":"內嵌蒸餾器","Inline Class":"內嵌職業","Myriad tool":"万象工具","Old desc":"舊敘述"}')),
+            'r12_run1', mods=mods, plugins=plugins)
+        (d2p := (self.base / 'd2.json')).write_text(_jd({'entries': (d2 := {**d1, 'Camp': '營地2', 'Inline Alembic': '新蒸餾器', 'Inline Class': '新職業',
+            'Old desc': '新敘述'})}, ensure_ascii=False), 'utf-8')
+        sc2, *_ = _f29(self.ctx, d2p)
+        res2 = _bcf(self.ctx, d2, self.base / 'r12_run2' / FN, scan=sc2)
+        _eq('万象島', '万象工具', '新敘述', sub2((by_f := {_pfn(f): _ftx(f) for f in res2['files']}), 'ModOps - CHT Fill - Child.esp', _jt('["WRLD",2048,"FULL",0]')),
+            sub2(by_f, 'ModOps - CHT Fill - LocPeer.esp', _jt('["APPA",2048,"DESC",0]')),
+            sub2(by_f, 'ModOps - CHT Fill - LocPeer.esp', _jt('["CLAS",2049,"DESC",0]')))
+        self.mod('SkipRep',
+            {'Skyrim.esm': _plg('[[["G","WEAP",[["WEAP",2128,[["E","S1"],["F",1]]],["WEAP",2129,[["E","S2"],["F",2]]]]]],{"localized":true}]'),
+            'Strings/Skyrim_english.strings': _sf(_bx('[["\\u0001T",1,"Boethiah抯 Pillow Book"],["\\u0001T",2,"???"]]'))})
+        put(self.game / 'Data/Skyrim - Interface.bsa', bsa_file({'strings/skyrim_english.strings': _sf([(2, 'Fortress Blade')])}))
+        self.profile(['SkipRep'], ['Skyrim.esm'])
+        f_sk = self.fill(_jl('{"Boethiah\'s Pillow Book":"万象之書","Fortress Blade":"筑城之劍"}'), 'r12_skip_rep')
+        rep_str = next((_pfp(r) for r in f_sk['resource_files'] if r['relative'] == 'Strings/Skyrim_english.strings'))
+        ae({1: '万象之書', 2: '筑城之劍'}, {k: _dec(v) for k, v in _f7(rbytes(rep_str), 'strings').items()})
+        fixed_cp, chg_cp = _f10(_sf([(1, 'BoethiahXs Pillow Book')]).replace(b'BoethiahXs', b'Boethiah\x92s'), 'strings',
+            {"Boethiah's Pillow Book": '自訂枕邊書'}, {1: b'\xe5\xae\x98\xe6\x96\xb9\xe6\x9e\x95\xe9\x82\x8a\xe6\x9b\xb8'}, {})
+        _eq({1: '自訂枕邊書'}, {1: '自訂枕邊書'}, {k: _dec(v) for k, v in _f7(fixed_cp, 'strings').items()}, chg_cp)
+        mcm_out, mcm_chg = _f30(_jd(_jl('{"pages":[{"content":[{"text":"ID_KANA"},{"text":"ID_MOJI"},{"text":"ID_PH"},{"text":"ID_PH_{0}"},{"text":"ID_OK"}]}]}'),
+            ensure_ascii=False).encode(), _jl('{"ID_KANA":"テスト設定","ID_MOJI":"鐵�設定","ID_PH":"遺失{0}","ID_PH_{0}":"遺失佔位符","ID_OK":"顯示設定"}'))
+        _eq({'ID_OK': '顯示設定'}, _jl('["ID_KANA","ID_MOJI","ID_PH","ID_PH_{0}","顯示設定"]'), mcm_chg, list(tr.mcm_display_strings(_jl(mcm_out.decode()))))
+        self.assertRaises(ValueError, _f30, b'{"text":"ID_NUM"}', {'ID_NUM': 123})
+
     def test_round13_cp1252_cn_guard_bsa_peer_repair_and_overwrite_dict(self):
-        cp_samples = (b"experiment\xb4s outcome", b"Kyne\xb4s Peace", b"flamb\xe9d!", b"caf\xe9s", b"fianc\xe9s", b"\xc9p\xe9e")
-        for idx, raw in enumerate(cp_samples, 1):
-            at(tr._is_corrupted_string(raw), raw)
-            tbl = ts.strings_file([(idx, "X" * len(raw))]).replace(b"X" * len(raw), raw)
-            fixed, chg = tr.repair_corrupted_strings(tbl, "strings", {}, {idx: "官方翻譯".encode("utf-8")}, {idx: raw})
-            ae(({idx: "官方翻譯"}, {idx: "官方翻譯"}), ({k: tr.decode_text(v) for k, v in tr.parse_strings(fixed, "strings").items()}, chg), raw)
-        for valid950 in ("前廳".encode("cp950"), "Quest: 前".encode("cp950"), "Skyrim與".encode("cp950")): af(tr._is_corrupted_string(valid950), valid950)
-        cn_tbl, chg_cn = tr.repair_corrupted_strings(ts.strings_file([(1, "???"), (2, "???"), (3, "???")]), "strings", {},
-            {1: "高級結界術".encode("utf-8"), 2: "铁剑".encode("utf-8"), 3: "万象之劍".encode("utf-8")}, {1: b"Greater Ward", 2: b"Iron Sword", 3: b"Myriad Sword"})
-        ae(({1: "高級結界術", 2: "鐵劍", 3: "万象之劍"}, {1: "高級結界術", 2: "鐵劍", 3: "万象之劍"}),
-                         ({k: tr.decode_text(v) for k, v in tr.parse_strings(cn_tbl, "strings").items()}, chg_cn))
-        self.mod("ChildBase", {"Child.esp": plugin_bytes([group("WRLD", record("WRLD", 0x800, [_ed("W1"), _fu("Orig")])
-                                                                    + group(U32(0x800), record("CELL", 0x801, [_fu("Camp"), sub("DATA", b"\x01\0")]), 1))])})
-        self.mod("LocWinCp", {"LocWin.esp": plugin_bytes([group("WRLD", record("WRLD", 0x800, [_ed("W1"), _fu(2)]))], masters=["Child.esp"], localized=True),
-                              "Strings/LocWin_english.strings": ts.strings_file([(2, "X" * 20)]).replace(b"X" * 20, b"experiment\xb4s outcome")})
-        self.mod("BadCHT", {
-            "Dragonborn.esm": plugin_bytes([group("APPA", record("APPA", 0x802, [_ed("A1"), _fu("Inline Alembic"), sub("DESC", U32(1))]))], localized=True),
-            "Strings/Dragonborn_english.dlstrings": ts.strings_file([(1, "???")], "dlstrings")})
-        put(self.game / "Data/Skyrim - Interface.bsa", bsa_file({"strings/dragonborn_english.dlstrings": ts.strings_file([(1, "Alchemical tool")], "dlstrings"),
-            "strings/dragonborn_chinese.dlstrings": ts.strings_file([(1, "万象工具")], "dlstrings")}))
-        mods = ["BadCHT", "LocWinCp", "ChildBase"]
-        plugins = ["Dragonborn.esm", "Child.esp", "LocWin.esp"]
-        self.profile(mods, plugins)
-        d_bsa = {"Inline Alembic": "內嵌蒸餾器", "Camp": "營地", "experiment's outcome": "實驗結果"}
-        res_bsa = self.fill(d_bsa, "r13_bsa1")
-        by_bsa = {Path(f["path"]).name: texts(Path(f["path"])) for f in res_bsa["files"]}
-        ae(("實驗結果", "万象工具"), (by_bsa["ModOps - CHT Fill - Child.esp"][("WRLD", 0x800, "FULL", 0)], by_bsa["ModOps - CHT Fill - Dragonborn.esp"][("APPA",
-            0x802, "DESC", 0)]))
+        for idx, raw in enumerate(_bx('["\\u0001T","\\u0001Bexperiment´s outcome","\\u0001BKyne´s Peace","\\u0001Bflambéd!","\\u0001Bcafés","\\u0001Bfiancés","\\u0001BÉpée"]'),
+            1):
+            at(_f8(raw), raw)
+            fixed, chg = _f10(_sf([(idx, 'X' * len(raw))]).replace(b'X' * len(raw), raw), 'strings', {},
+                {idx: b'\xe5\xae\x98\xe6\x96\xb9\xe7\xbf\xbb\xe8\xad\xaf'}, {idx: raw})
+            ae(({idx: '官方翻譯'}, {idx: '官方翻譯'}), ({k: _dec(v) for k, v in _f7(fixed, 'strings').items()}, chg), raw)
+        for valid950 in (b'\xabe\xc6U', b'Quest: \xabe', b'Skyrim\xbbP'):
+            af(_f8(valid950), valid950)
+        cn_tbl, chg_cn = _f10(_sf(_bx('[["\\u0001T",1,"???"],["\\u0001T",2,"???"],["\\u0001T",3,"???"]]')), 'strings', {},
+            {1: b'\xe9\xab\x98\xe7\xb4\x9a\xe7\xb5\x90\xe7\x95\x8c\xe8\xa1\x93', 2: b'\xe9\x93\x81\xe5\x89\x91',
+            3: b'\xe4\xb8\x87\xe8\xb1\xa1\xe4\xb9\x8b\xe5\x8a\x8d'}, {1: b'Greater Ward', 2: b'Iron Sword', 3: b'Myriad Sword'})
+        _eq({1: '高級結界術', 2: '鐵劍', 3: '万象之劍'}, {1: '高級結界術', 2: '鐵劍', 3: '万象之劍'}, {k: _dec(v) for k, v in _f7(cn_tbl, 'strings').items()}, chg_cn)
+        self.m1('ChildBase', 'Child.esp',
+            _plg('[[["G","WRLD",[["WRLD",2048,[["E","W1"],["F","Orig"]]],["G","\\u0001B\\u0000\\b\\u0000\\u0000",[["CELL",2049,[["F","Camp"],["DATA","\\u0'
+            '001B\\u0001\\u0000"]]]],1]]]],{}]'))
+        self.mod('LocWinCp', {'LocWin.esp': _plg('[[["G","WRLD",[["WRLD",2048,[["E","W1"],["F",2]]]]]],{"masters":["Child.esp"],"localized":true}]'),
+            'Strings/LocWin_english.strings': _sf([(2, 'X' * 20)]).replace(b'X' * 20, b'experiment\xb4s outcome')})
+        self.mod('BadCHT',
+            {'Dragonborn.esm': _plg('[[["G","APPA",[["APPA",2050,[["E","A1"],["F","Inline Alembic"],["DESC","\\u0001B\\u0001\\u0000\\u0000\\u0000"]]]]]],{"localized":true}]'),
+            'Strings/Dragonborn_english.dlstrings': _sf([(1, '???')], 'dlstrings')})
+        put(self.game / 'Data/Skyrim - Interface.bsa', bsa_file({'strings/dragonborn_english.dlstrings': _sf([(1, 'Alchemical tool')], 'dlstrings'),
+            'strings/dragonborn_chinese.dlstrings': _sf([(1, '万象工具')], 'dlstrings')}))
+        self.profile((mods := _jl('["BadCHT","LocWinCp","ChildBase"]')), (plugins := _jl('["Dragonborn.esm","Child.esp","LocWin.esp"]')))
+        res_bsa = self.fill((d_bsa := _jl('{"Inline Alembic":"內嵌蒸餾器","Camp":"營地","experiment\'s outcome":"實驗結果"}')), 'r13_bsa1')
+        _eq('實驗結果', '万象工具', sub2((by_bsa := {_pfn(f): _ftx(f) for f in res_bsa['files']}), 'ModOps - CHT Fill - Child.esp', _jt('["WRLD",2048,"FULL",0]')),
+            sub2(by_bsa, 'ModOps - CHT Fill - Dragonborn.esp', _jt('["APPA",2050,"DESC",0]')))
         self.install(res_bsa, mods, plugins)
-        (dp_bsa := self.base / "d_bsa.json").write_text(json.dumps({"entries": d_bsa}, ensure_ascii=False), "utf-8")
-        sc_bsa, *_ = tr._scan_with_prior_fill(self.ctx, dp_bsa)
-        rep_bsa = fs.verify_final_winners(self.ctx, scan=sc_bsa, glyphs=None)
-        ae((0, 0, True, 0), (sc_bsa.report["overall"]["untranslated"], sc_bsa.report["overall"]["CHS"], rep_bsa["ok"], rep_bsa["counts"]["mojibake_left"]))
-        ov_mcm = self.mo2 / "overwrite/SKSE/Plugins/MCM-Unlocked_UserData.json"
-        put(ov_mcm, '{"T::TrueHUD":{"Name":"TrueHUD"},"Y::OnlyLearnedSpaced":{"Name":"Only Learned Mod"}}')
-        self.learn({"TrueHUD": "真實HUD", "Only Learned Mod": "僅學得模組"})
-        ae((2, "真實HUD", "僅學得模組"), (modops.localize_compare_equipment(self.ctx), (got_ov := rjson(ov_mcm))["T::TrueHUD"]["Name"],
-            got_ov["Y::OnlyLearnedSpaced"]["Name"]))
-        ae({"TrueHUD": "真實HUD"},
-            tr.fill_skse_ui(b'{"T::TrueHUD":{"Name":"TrueHUD"},"K::ID_KANA":{"Name":"ID_KANA"},"M::ID_MOJI":{"Name":"ID_MOJI"},"P::ID_PH":{"Name":"ID_PH"}}',
-            tr.MCM_UNLOCKED_JSON, {"TrueHUD": "真實HUD", "ID_KANA": "テスト", "ID_MOJI": "鐵\ufffd", "ID_PH": "遺失{0}"})[1])
+        (dp_bsa := (self.base / 'd_bsa.json')).write_text(_jd({'entries': d_bsa}, ensure_ascii=False), 'utf-8')
+        sc_bsa, *_ = _f29(self.ctx, dp_bsa)
+        ae(_jt('[0,0,true,0]'), (*gv(sc_bsa.report['overall'], 'untranslated CHS'), (rep_bsa := _f2(self.ctx, scan=sc_bsa, glyphs=None))['ok'],
+            sub2(rep_bsa, 'counts', 'mojibake_left')))
+        put((ov_mcm := (self.mo2 / 'overwrite/SKSE/Plugins/MCM-Unlocked_UserData.json')),
+            '{"T::TrueHUD":{"Name":"TrueHUD"},"Y::OnlyLearnedSpaced":{"Name":"Only Learned Mod"}}')
+        self.learn(_jl('{"TrueHUD":"真實HUD","Only Learned Mod":"僅學得模組"}'))
+        ae(_jt('[2,"真實HUD","僅學得模組",{"TrueHUD":"真實HUD"}]'), (modops.localize_compare_equipment(self.ctx),
+            sub2((got_ov := rjson(ov_mcm)), 'T::TrueHUD', 'Name'), sub2(got_ov, 'Y::OnlyLearnedSpaced', 'Name'),
+            _f9(b'{"T::TrueHUD":{"Name":"TrueHUD"},"K::ID_KANA":{"Name":"ID_KANA"},"M::ID_MOJI":{"Name":"ID_MOJI"},"P::ID_PH":{"Name":"ID_PH"}}',
+            tr.MCM_UNLOCKED_JSON, _jl('{"TrueHUD":"真實HUD","ID_KANA":"テスト","ID_MOJI":"鐵�","ID_PH":"遺失{0}"}'))[1]))
+
     def test_round14_cp1252_known_han_other_repair_and_finalscan(self):
-        cp_samples = ((b"You\xb4re finally awake.", "You're finally awake."), (b"I\xb4ve seen worse.", "I've seen worse."),
-            (b"He\xb4d never allow it.", "He'd never allow it."), (b"O\xb4Neill", "O'Neill"),
-            (b"Mj\xf8lnir", "Mjølnir"), (b"\xc6therius", "Ætherius"), (b"[\xabhello\xbb]", "[«hello»]"),
-            (b"t\xeate-\xe0-t\xeate", "tête-à-tête"), (b"vis-\xe0-vis", "vis-à-vis"), (b"\xc0 la carte", "À la carte"))
-        for raw, exp in cp_samples: ae((exp, True, True), (tr.decode_text(raw), tr._is_cp1252_prose(raw), tr._is_corrupted_string(raw)), raw)
-        for bad, fixed in (("Wait卻o", "Wait...so"), ("You愉e finally awake.", "You're finally awake."),
-                           ("I扉e seen worse.", "I've seen worse."), ("He悲 never allow it.", "He'd never allow it."), ("O就eill", "O'Neill"), ("Mj鷲nir", "Mjølnir")):
-            ae((True, fixed), (tr.is_mojibake_text(bad), tr.repair_mojibake_text(bad)), bad)
-        for benign in ("前廳", "Quest: 前", "Skyrim就", "Skyrim與", "Mod就", "SkyUI帽", "TrueHUD尋", "RaceMenu儲", "NPC鐵劍", "DLC區", "Lv鐵"):
-            ae((False, benign), (tr.is_mojibake_text(benign), tr.repair_mojibake_text(benign)), benign)
-        self.mod("M", {"M.esp": plugin_bytes([weaps((0x800, "W1", U32(1)), (0x801, "W2", U32(2)), (0x802, "W3", U32(3)))], localized=True),
-            "Strings/M_english.strings": ts.strings_file([(1, "XXXX"), (2, "YYYYY"), (3, "ZZZ")]).replace(b"XXXX", b"\xc9p\xe9e").replace(b"YYYYY", b"caf\xe9s").replace(b"ZZZ", b"1\x962"),
-        })
-        self.mod("MInline", {"MInline.esp": plugin_bytes([weaps((0x810, "I1", b"\xc9p\xe9e\0"), (0x811, "I2", b"1\x962\0"))])})
-        mods = ["MInline", "M"]
-        plugins = ["M.esp", "MInline.esp"]
-        self.profile(mods, plugins)
-        pre = fs.verify_final_winners(self.ctx, glyphs=None)
-        ae((False, 5), (pre["ok"], pre["counts"]["mojibake_left"]))
-        res = self.fill({"Épée": "銳劍", "cafés": "咖啡館"}, "r14_other", learn=True)
-        ae([], res["rejected_entries"])
-        m_str = next(Path(r["path"]) for r in res["resource_files"] if r["relative"] == "Strings/M_english.strings")
-        ae(({1: '銳劍', 2: '咖啡館', 3: '1–2'}, {('WEAP', 2064, 'FULL', 0): '銳劍', ('WEAP', 2065, 'FULL', 0): '1–2'}),
-            ({k: tr.decode_text(v) for k, v in tr.parse_strings(rbytes(m_str), 'strings').items()},
-            {k: v for f in res['files'] for k, v in texts(Path(f['path'])).items() if k[0] == 'WEAP'}))
+        for raw, exp in _bx('["\\u0001T",["\\u0001T","\\u0001BYou´re finally awake.","You\'re finally awake."],["\\u0001T","\\u0001BI´ve seen worse.","I\'ve seen wor'
+            'se."],["\\u0001T","\\u0001BHe´d never allow it.","He\'d never allow it."],["\\u0001T","\\u0001BO´Neill","O\'Neill"],["\\u0001T","\\u0001'
+            'BMjølnir","Mjølnir"],["\\u0001T","\\u0001BÆtherius","Ætherius"],["\\u0001T","\\u0001B[«hello»]","[«hello»]"],["\\u0001T","\\u0001Btête-à'
+            '-tête","tête-à-tête"],["\\u0001T","\\u0001Bvis-à-vis","vis-à-vis"],["\\u0001T","\\u0001BÀ la carte","À la carte"]]'):
+            ae((exp, True, True), (_dec(raw), tr._is_cp1252_prose(raw), _f8(raw)), raw)
+        for bad, fixed in _jl('[["Wait卻o","Wait...so"],["You愉e finally awake.","You\'re finally awake."],["I扉e seen worse.","I\'ve seen worse."],["He悲 never allow it."'
+            ',"He\'d never allow it."],["O就eill","O\'Neill"],["Mj鷲nir","Mjølnir"]]'):
+            ae((True, fixed), (_f11(bad), _f6(bad)), bad)
+        for benign in _jl('["前廳","Quest: 前","Skyrim就","Skyrim與","Mod就","SkyUI帽","TrueHUD尋","RaceMenu儲","NPC鐵劍","DLC區","Lv鐵"]'):
+            ae((False, benign), (_f11(benign), _f6(benign)), benign)
+        self.mod('M',
+            {'M.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","W1"],["FULL","\\u0001B\\u0001\\u0000\\u0000\\u0000"]]],["WEAP",2049,[["E","W2"],["FULL","\\u0001B\\u0'
+            '002\\u0000\\u0000\\u0000"]]],["WEAP",2050,[["E","W3"],["FULL","\\u0001B\\u0003\\u0000\\u0000\\u0000"]]]]]],{"localized":true}]'), 'Strings/M_english.strings': _sf(_bx('[["\\u0001T",1,"XXXX"],["\\u0001T",2,"YYYYY"],["\\u0001T",3,"ZZZ"]]')).replace(b'XXXX', b'\xc9p\xe9e').replace(b'YYYYY', b'caf\xe9s').replace(b'ZZZ', b'1\x962')})
+        self.m1('MInline', 'MInline.esp',
+            _plg('[[["G","WEAP",[["WEAP",2064,[["E","I1"],["FULL","\\u0001BÉpée\\u0000"]]],["WEAP",2065,[["E","I2"],["FULL","\\u0001B1\x962\\u0000"]]]]]],'
+            '{}]'))
+        self.profile((mods := ['MInline', 'M']), (plugins := ['M.esp', 'MInline.esp']))
+        _eq(False, 5, (pre := _f2(self.ctx, glyphs=None))['ok'], sub2(pre, 'counts', 'mojibake_left'))
+        ae([], (res := self.fill(_jl('{"Épée":"銳劍","cafés":"咖啡館"}'), 'r14_other', learn=True))['rejected_entries'])
+        m_str = next((_pfp(r) for r in res['resource_files'] if r['relative'] == 'Strings/M_english.strings'))
+        _eq({1: '銳劍', 2: '咖啡館', 3: '1–2'}, {_jt('["WEAP",2064,"FULL",0]'): '銳劍', _jt('["WEAP",2065,"FULL",0]'): '1–2'},
+            {k: _dec(v) for k, v in _f7(rbytes(m_str), 'strings').items()}, {k: v for f in res['files'] for k, v in _ftx(f).items() if k[0] == 'WEAP'})
         self.install(res, mods, plugins)
-        post = fs.verify_final_winners(self.ctx, glyphs=None)
-        ae((True, 0), (post["ok"], post["counts"]["mojibake_left"]))
+        _eq(True, 0, (post := _f2(self.ctx, glyphs=None))['ok'], sub2(post, 'counts', 'mojibake_left'))
+
     def test_round15_non_prose_raw_strings_precedence_accent_parent_inline_and_I_contraction(self):
-        ae(("I'd never allow it.", True), (tr.repair_mojibake_text("I悲 never allow it."), tr.is_mojibake_text("I悲 never allow it.")))
-        for keep in ("I悲劇", "UI悲", "TrueHUD尋"): ae((keep, False), (tr.repair_mojibake_text(keep), tr.is_mojibake_text(keep)), keep)
-        ae(('咖啡館', '天真'),
-            (tr._translation_for('caf廥', {'cafés': '咖啡館'}, 'translation_txt'), tr._translation_for('na鴳e', {'naïve': '天真'}, 'mcm_config')))
-        at(tr._verified_target_pair("caf廥", "咖啡館", {"cafés": "咖啡館"}, surface="translation_txt"))
-        non_prose = ((1, b"2\xd72"), (2, b"\xa71.2"), (3, b"\xab1\xbb"), (4, b"Skyrim\x99"), (5, b"\xc9T\xc9"), (6, b"\xa1\x4b\xa1\x4b"), (7, b"???\x85\x85??????"), (8, b"foo\x81"))
-        raw_tbl = ts.strings_file([(i, "X" * len(b)) for i, b in non_prose])
-        for i, b in non_prose: raw_tbl = raw_tbl.replace(("X" * len(b)).encode("ascii"), b, 1)
-        _rep_raw, rep_chg = tr.repair_corrupted_strings(raw_tbl, "strings", {}, {}, {})
-        ae({1: "2×2", 2: "§1.2", 3: "«1»", 4: "Skyrim™", 5: "ÉTÉ", 6: "……"}, rep_chg)
-        self.mod("LocDead", {
-            "LocDead.esp": plugin_bytes([group("WEAP", b"".join(record("WEAP", 0x800 + i, [_ed(f"LD{i}"), _fu(i)]) for i in range(1, 7)))], localized=True),
-            "Strings/LocDead_english.strings": ts.strings_file([(i, "X" * len(b)) for i, b in non_prose[:6]])})
-        ld_s = self.mo2 / "mods/LocDead/Strings/LocDead_english.strings"
-        ld_b = rbytes(ld_s)
-        for _i, b in non_prose[:6]: ld_b = ld_b.replace(("X" * len(b)).encode("ascii"), b, 1)
+        _t0 = self.m1
+        _eq("I'd never allow it.", True, _f6('I悲 never allow it.'), _f11('I悲 never allow it.'))
+        for keep in _jl('["I悲劇","UI悲","TrueHUD尋"]'):
+            ae((keep, False), (_f6(keep), _f11(keep)), keep)
+        _eq('咖啡館', '天真', tr._translation_for('caf廥', {'cafés': '咖啡館'}, 'translation_txt'), tr._translation_for('na鴳e', {'naïve': '天真'}, 'mcm_config'))
+        at(tr._verified_target_pair('caf廥', '咖啡館', {'cafés': '咖啡館'}, surface='translation_txt'))
+        non_prose = _bx('["\\u0001T",["\\u0001T",1,"\\u0001B2×2"],["\\u0001T",2,"\\u0001B§1.2"],["\\u0001T",3,"\\u0001B«1»"],["\\u0001T",4,"\\u0001BSkyrim\x99"],'
+            '["\\u0001T",5,"\\u0001BÉTÉ"],["\\u0001T",6,"\\u0001B¡K¡K"],["\\u0001T",7,"\\u0001B???\x85\x85??????"],["\\u0001T",8,"\\u0001Bfoo\x81"]]')
+        raw_tbl = _sf([(i, 'X' * len(b)) for i, b in non_prose])
+        for i, b in non_prose:
+            raw_tbl = raw_tbl.replace(('X' * len(b)).encode('ascii'), b, 1)
+        _rep_raw, rep_chg = _f10(raw_tbl, 'strings', {}, {}, {})
+        ae({1: '2×2', 2: '§1.2', 3: '«1»', 4: 'Skyrim™', 5: 'ÉTÉ', 6: '……'}, rep_chg)
+        self.mod('LocDead', {'LocDead.esp': _pg('WEAP', b''.join((_ref('WEAP', 2048 + i, f'LD{i}', i) for i in range(1, 7))), 0, 1),
+            'Strings/LocDead_english.strings': _sf([(i, 'X' * len(b)) for i, b in non_prose[:6]])})
+        ld_b = rbytes((ld_s := (self.mo2 / 'mods/LocDead/Strings/LocDead_english.strings')))
+        for _i, b in non_prose[:6]:
+            ld_b = ld_b.replace(('X' * len(b)).encode('ascii'), b, 1)
         put(ld_s, ld_b)
-        self.profile(["LocDead"], ["LocDead.esp"])
-        (al_p := self.base / "allow.json").write_text(json.dumps({"schema": "modops.final-english-allowlist.v1", "entries": [{"mod": "LocDead", "text": "Skyrim™", "reason": "brand"}]}), "utf-8")
-        res_ld = self.fill({}, "r15_ld", mods=["LocDead"], plugins=["LocDead.esp"])
-        fs_ld = fs.verify_final_winners(self.ctx, allowlist_path=al_p, glyphs=None)
-        ae((True, 0), (fs_ld["ok"], fs_ld["counts"]["mojibake_left"]))
+        self.profile(['LocDead'], ['LocDead.esp'])
+        (al_p := (self.base / 'allow.json')).write_text(_jd(_jl('{"schema":"modops.final-english-allowlist.v1","entries":[{"mod":"LocDead","text":"Skyrim™","reason":"brand"}]}')),
+            'utf-8')
+        res_ld = self.fill({}, 'r15_ld', mods=['LocDead'], plugins=['LocDead.esp'])
+        _eq(True, 0, (fs_ld := _f2(self.ctx, allowlist_path=al_p, glyphs=None))['ok'], sub2(fs_ld, 'counts', 'mojibake_left'))
         self._drop_fill()
-        self.mod("BaseClean", {"Base.esm": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("B1"), _fu("Base English Name")]))])})
-        self.mod("OverRaw", {"Over.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("B1"), sub("FULL", b"1\x962\0")]))], masters=["Base.esm"])})
-        self.mod("ChildBase", {"Child.esp": plugin_bytes([group("WRLD", record("WRLD", 0x800, [_ed("W1"), _fu("Orig")])
-                                                                    + group(U32(0x800), record("CELL", 0x801, [_fu("Camp"), sub("DATA", b"\x01\0")]), 1))])})
-        self.mod("DynWin", {"DynDOLOD.esp": plugin_bytes([group("WRLD", record("WRLD", 0x800, [_ed("W1"), sub("FULL", b"1\x962\0")]))], masters=["Child.esp"])})
-        mods5 = ["DynWin", "ChildBase", "OverRaw", "BaseClean"]
-        plugins5 = ["Base.esm", "Over.esp", "Child.esp", "DynDOLOD.esp"]
-        self.profile(mods5, plugins5)
-        res5 = self.fill({"Base English Name": "舊武器名稱", "Camp": "營地"}, "r15_over_par", learn=True)
-        by_5 = {Path(f["path"]).name: texts(Path(f["path"])) for f in res5["files"]}
-        ae(("1\u20132", "1\u20132"), (by_5["ModOps - CHT Fill - Over.esp"][("WEAP", 0x800, "FULL", 0)], by_5["ModOps - CHT Fill - Child.esp"][("WRLD", 0x800,
-            "FULL", 0)]))
+        _t0('BaseClean', 'Base.esm', _plg('[[["G","WEAP",[["WEAP",2048,[["E","B1"],["F","Base English Name"]]]]]],{}]'))
+        _t0('OverRaw', 'Over.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","B1"],["FULL","\\u0001B1\x962\\u0000"]]]]]],{"masters":["Base.esm"]}]'))
+        _t0('ChildBase', 'Child.esp',
+            _plg('[[["G","WRLD",[["WRLD",2048,[["E","W1"],["F","Orig"]]],["G","\\u0001B\\u0000\\b\\u0000\\u0000",[["CELL",2049,[["F","Camp"],["DATA","\\u0'
+            '001B\\u0001\\u0000"]]]],1]]]],{}]'))
+        _t0('DynWin', 'DynDOLOD.esp', _plg('[[["G","WRLD",[["WRLD",2048,[["E","W1"],["FULL","\\u0001B1\x962\\u0000"]]]]]],{"masters":["Child.esp"]}]'))
+        self.profile((mods5 := _jl('["DynWin","ChildBase","OverRaw","BaseClean"]')),
+            (plugins5 := _jl('["Base.esm","Over.esp","Child.esp","DynDOLOD.esp"]')))
+        res5 = self.fill(_jl('{"Base English Name":"舊武器名稱","Camp":"營地"}'), 'r15_over_par', learn=True)
+        _eq('1–2', '1–2', sub2((by_5 := {_pfn(f): _ftx(f) for f in res5['files']}), 'ModOps - CHT Fill - Over.esp', _jt('["WEAP",2048,"FULL",0]')),
+            sub2(by_5, 'ModOps - CHT Fill - Child.esp', _jt('["WRLD",2048,"FULL",0]')))
         self.install(res5, mods5, plugins5)
-        fs5 = fs.verify_final_winners(self.ctx, glyphs=None)
-        ae((True, 0), (fs5["ok"], fs5["counts"]["mojibake_left"]))
-        self.solo("InlineRawEn", {"InlineRawEn.esp": plugin_bytes([weaps((0x810, "E1", b"Boethiah\x92s Pillow Book\0"), (0x811, "E2", b"caf\xe9s\0"))])}, ["InlineRawEn.esp"])
-        res_empty = self.fill({}, "r15_en_empty")
-        ae("Boethiah's Pillow Book", texts(Path(res_empty["files"][0]["path"]))[("WEAP", 0x810, "FULL", 0)])
-        self.mod("InlineRawEnCht", {"InlineRawEn.esp": plugin_bytes([weaps((0x810, "E1", "波伊西亞的枕邊書"), (0x811, "E2", "cafés"))])})
-        self.profile(["InlineRawEn", "InlineRawEnCht"], ["InlineRawEn.esp"])
-        res_pos = self.fill({"cafés": "筑波咖啡"}, "r15_en_pos")
-        ae("波伊西亞的枕邊書", texts(Path(res_pos["files"][0]["path"]))[("WEAP", 0x810, "FULL", 0)])
-        self.install(res_pos, ["InlineRawEn", "InlineRawEnCht"], ["InlineRawEn.esp"])
-        (emp_p := self.base / "emp.json").write_text(json.dumps({"entries": {"cafés": "筑波咖啡"}}, ensure_ascii=False), "utf-8")
-        sc_r2, *_ = tr._scan_with_prior_fill(self.ctx, emp_p)
-        fs_r2 = fs.verify_final_winners(self.ctx, scan=sc_r2, glyphs=None)
-        ae((0, 0, True, 0), (sc_r2.report["overall"]["CHS"], sc_r2.report["overall"]["untranslated"], fs_r2["ok"], fs_r2["counts"]["mojibake_left"]))
+        _eq(True, 0, (fs5 := _f2(self.ctx, glyphs=None))['ok'], sub2(fs5, 'counts', 'mojibake_left'))
+        self.solo('InlineRawEn',
+            {'InlineRawEn.esp': _plg('[[["G","WEAP",[["WEAP",2064,[["E","E1"],["FULL","\\u0001BBoethiah\x92s Pillow Book\\u0000"]]],["WEAP",2065,[["E","E2"],["FULL","\\u0001B'
+            'cafés\\u0000"]]]]]],{}]')}, ['InlineRawEn.esp'])
+        ae("Boethiah's Pillow Book", _ftx(sub2(self.fill({}, 'r15_en_empty'), 'files', 0))[_jt('["WEAP",2064,"FULL",0]')])
+        _t0('InlineRawEnCht', 'InlineRawEn.esp',
+            _plg('[[["G","WEAP",[["WEAP",2064,[["E","E1"],["Z","FULL","波伊西亞的枕邊書"]]],["WEAP",2065,[["E","E2"],["Z","FULL","cafés"]]]]]],{}]'))
+        self.profile(['InlineRawEn', 'InlineRawEnCht'], ['InlineRawEn.esp'])
+        ae('波伊西亞的枕邊書', _ftx(sub2((res_pos := self.fill({'cafés': '筑波咖啡'}, 'r15_en_pos')), 'files', 0))[_jt('["WEAP",2064,"FULL",0]')])
+        self.install(res_pos, ['InlineRawEn', 'InlineRawEnCht'], ['InlineRawEn.esp'])
+        (emp_p := (self.base / 'emp.json')).write_text(_jd({'entries': {'cafés': '筑波咖啡'}}, ensure_ascii=False), 'utf-8')
+        sc_r2, *_ = _f29(self.ctx, emp_p)
+        ae(_jt('[0,0,true,0]'), (*gv(sc_r2.report['overall'], 'CHS untranslated'), (fs_r2 := _f2(self.ctx, scan=sc_r2, glyphs=None))['ok'],
+            sub2(fs_r2, 'counts', 'mojibake_left')))
+
     def test_round16_vmad_mcm_helper_loc_qust_gbk_cp1251_accent_and_verify_scan_none(self):
-        ae((('serve crème', 'piñata'), {}),
-            ((tr.repair_mojibake_text('serve cr鋗e'), tr.repair_mojibake_text('pi鎙ta')), tr.fill_mcm_config(b'{"text":"caf\\u00e9s"}', {'cafés': 'テスト'})[1]
-            ))
-        with pn(tr, "SKSE_UI_CONFIG_PATH", p := self.base / "skse.json"):
-            wjson(p, {"files": {}, "values": {}, "compare_equipment": {"buttoncomparetext": "動態比對"}})
-            ae("buttoncomparetext=動態比對\n", tr.fill_compare_translation_ini(b"buttoncomparetext=Compare\n")[0].decode("utf-8"))
-        for gbk_s in ("铁剑", "雪漫城", "耐力药水", "恢复生命", "默认配置", "龍霄宮", "任务", "武器", "杂项", "兽人", "猎人", "狼人", "高手", "治疗", "我们走", "是我",
-                      "尸鬼", "建筑", "确认", "价值", "剧毒", "衣柜", "广场", "丝绸", "告别", "特别", "毒蝎", "愿望", "昆虫", "战马", "根据", "胜利", "种族", "万象", "其余", "苹果", "叶子", "黑暗兄弟会", "你好，欢迎来到天际"):
-            raw = gbk_s.encode("gbk")
-            ae((gbk_s, True), (tr.decode_text(raw), tr._is_corrupted_string(raw)), gbk_s)
-        for non_p, exp in ((b"100\xb0C", "100°C"), (b"\xc9P\xc9E", "ÉPÉE"), (b"always said \x81eRelease me\x81f", "always said 'Release me'"),
-                           (b"Journeyman\x81fs Nook", "Journeyman's Nook"), ("「アイアンソード」".encode("cp932"), "「アイアンソード」"), (b"\x8d\x40", "\ufffd@")):
-            ae((exp, True), (tr.decode_text(non_p), tr._is_corrupted_string(non_p)), non_p)
-        for ru in ("Дракон", "Кольцо", "Амулет", "Ёлка", "Воин", "Стрела", "Сила", "Свет", "Гора", "Море", "Небо", "Лицо", "Босмер", "Скелет", "воин"):
-            raw = ru.encode("cp1251")
-            ae((ru, True), (tr.decode_text(raw), tr._is_corrupted_string(raw)), ru)
-        for c950 in ("鐵劍", "錐錦錡", "解鎖", "[隱藏]"):
-            raw = c950.encode("cp950")
-            ae((c950, False), (tr.decode_text(raw), tr._is_corrupted_string(raw)), c950)
-        tbl = ts.strings_file([(1, "???"), (2, "Y" * 9)]).replace(b"Y" * 9, "铁\ufffd剑".encode("utf-8"))
-        ae({1: "Iron Sword", 2: "Steel Sword"}, tr.repair_corrupted_strings(tbl, "strings", {}, {}, {1: b"Iron Sword", 2: b"Steel Sword"})[1])
-        gbk_tbl = ts.strings_file([(1, "X" * 6), (2, "Y" * 8)]).replace(b"X" * 6, "龍霄宮".encode("gbk")).replace(b"Y" * 8, "默认配置".encode("gbk"))
-        ae({1: "龍臨堡", 2: "預設配置"}, tr.repair_corrupted_strings(gbk_tbl, "strings", {}, {}, {})[1])
-        self.mod("TrueHUDMod", {
-            "TrueHUD.esl": plugin_bytes([group("QUST", record("QUST", 0x800, [_ed("THMCM"), sub("VMAD", vmad("True HUD", ("General",))), _fu("True HUD Quest")]))]),
-            "MCM/Config/TrueHUD/config.json": json.dumps({"modName": "TrueHUD", "displayName": "TrueHUD"}).encode("utf-8")})
-        self.mod("LocQust", {"LocQust.esp": plugin_bytes([group("QUST", record("QUST", 0x801, [_ed("LQ"), sub("VMAD", vmad("Ignored", ("Page1",))), _fu(1)])
-                                                                          + record("QUST", 0x802, [_ed("LQ4"), sub("VMAD", struct.pack("<hh", 5, 2)), _fu(1)])
-                                                                          + record("QUST", 0x803, [_ed("LQBad"), sub("VMAD", b"\x81\x01\x02\x00\x00\x00"), _fu(1)]))], localized=True),
-                             "Strings/LocQust_english.strings": ts.strings_file([(1, "Loc Quest")])})
-        ae([], [t for t in tr.read_plugin_text(self.mo2 / "mods/LocQust/LocQust.esp")["texts"] if t[3] == "VMAD"])
-        self.mod("HealPref", {"BaseH.esp": plugin_bytes([group("WEAP", record("WEAP", 0x810, [_ed("H1"), _fu("Old Name")]))])})
-        self.mod("HealOver", {"OverH.esp": plugin_bytes([group("WEAP", record("WEAP", 0x810, [_ed("H1"), _fu("Boethiah抯 Pillow")]))], masters=["BaseH.esp"])})
-        self.mod("AccentMod", {"Accent.esp": plugin_bytes([group("WEAP", record("WEAP", 0x820, [_ed("A1"), _fu("cafés")]) + record("WEAP", 0x821, [_ed("A2"), _fu("Épée")]))])})
-        self.mod("GbkInline", {"GbkInline.esp": plugin_bytes([weaps((0x830, "G1", "默认配置".encode("gbk") + b"\0"), (0x831, "G2", "筑波劍".encode("utf-8") + b"\0"), (0x833, "G4", "尸鬼".encode("gbk") + b"\0"), (0x832, "G3", b"RejectPos\x92s Item\0"))]),
-                                "GbkInlineCht.esp": plugin_bytes([group("WEAP", record("WEAP", 0x832, [_ed("G3"), _fu("拒絕翻譯")]))])})
-        mods = ["GbkInline", "AccentMod", "HealOver", "HealPref", "LocQust", "TrueHUDMod"]
-        plgs = ["TrueHUD.esl", "LocQust.esp", "BaseH.esp", "OverH.esp", "Accent.esp", "GbkInline.esp"]
-        self.profile(mods, plgs)
-        d16 = {"True HUD Quest": "真實任務", "True HUD": "真實 HUD", "General": "一般", "Loc Quest": "本地任務", "Old Name": "Old Name", "cafés": "咖啡館", "Boethiah's Pillow": "Boethiah's Pillow", "筑波劍": "筑波劍"}
-        res16 = self.fill(d16, "r16_fill1")
-        by16 = {Path(f["path"]).name: texts(Path(f["path"])) for f in res16["files"]}
-        ae({("QUST", 0x800, "FULL", 0): "真實任務", ("QUST", 0x800, "VMAD", 0): "True HUD", ("QUST", 0x800, "VMAD", 1): "General"},
-            by16["ModOps - CHT Fill - TrueHUD.esp"])
-        self.assertNotIn("LocQust", str(res16["skipped"]["records"]))
-        ae(
-            ("咖啡館", "Boethiah's Pillow", ("預設配置", "尸鬼"),),
-            (by16["ModOps - CHT Fill - Accent.esp"][("WEAP", 0x820, "FULL", 0)], by16["ModOps - CHT Fill - OverH.esp"][("WEAP", 0x810, "FULL", 0)],
-             (by16["ModOps - CHT Fill - GbkInline.esp"][("WEAP", 0x830, "FULL", 0)], by16["ModOps - CHT Fill - GbkInline.esp"][("WEAP", 0x833, "FULL", 0)]),),
-        )
-        self.install(res16, mods, plgs)
-        res_empty = tr.build_cht_fill(self.ctx, {"True HUD Quest": "真實任務", "Loc Quest": "本地任務", "cafés": "咖啡館"}, self.base / "r16_fill2" / tr.FILL_NAME)
-        by16_r2 = {Path(f["path"]).name: texts(Path(f["path"])) for f in res_empty["files"]}
-        ae("預設配置", by16_r2["ModOps - CHT Fill - GbkInline.esp"][("WEAP", 0x830, "FULL", 0)])
-        self.mod("RejectPosCht", {"GbkInline.esp": plugin_bytes([group("WEAP", record("WEAP", 0x832, [_ed("G3"), _fu("無關翻譯")]))])})
-        self.mod("GbkInline", {"GbkInline.esp": plugin_bytes([weaps((0x830, "G1", "默认配置".encode("gbk") + b"\0"), (0x831, "G2", "Iron Sword"), (0x832, "G3", b"RejectPos\x92s Item\0"))])})
-        self.profile(["GbkInline", "RejectPosCht", "AccentMod", "TrueHUDMod", "LocQust"], ["TrueHUD.esl", "LocQust.esp", "Accent.esp", "GbkInline.esp"])
-        with po(tr, "reuse_problem", se=lambda en, _c: "forced" if "RejectPos" in en else None):
-            r_rej = tr.build_cht_fill(self.ctx, {"Iron Sword": "筑波之劍", "True HUD Quest": "真實任務", "Loc Quest": "本地任務", "cafés": "咖啡館", "Boethiah's Pillow": "波伊西亞之枕", "Boethiah's Pillow Book": "波伊西亞之書"}, self.base / "r16_rej" / tr.FILL_NAME)
-        ae("RejectPos's Item", texts(next(Path(f["path"]) for f in r_rej["files"] if f["source"] == "GbkInline.esp"))[("WEAP", 0x832, "FULL", 0)])
-        self.learn({"Iron Sword": "筑波之劍", "True HUD Quest": "真實任務", "Loc Quest": "本地任務", "cafés": "咖啡館", "RejectPos's Item": "拒後名"})
-        r_ok = tr.build_cht_fill(self.ctx, tr.load_dictionary(self.ctx.profile_dir / mt.LEARNED_FILE), self.base / "r16_fin" / tr.FILL_NAME)
-        self.install(r_ok, ["GbkInline", "RejectPosCht", "AccentMod", "TrueHUDMod", "LocQust"], ["TrueHUD.esl", "LocQust.esp", "Accent.esp", "GbkInline.esp"])
-        rep_none = fs.verify_final_winners(self.ctx, glyphs=None)
-        ae((True, 0, 0, 0), (rep_none["ok"], rep_none["counts"]["english_left"], rep_none["counts"]["simplified_left"], rep_none["counts"]["mojibake_left"]))
-        smf_ini = "[General]\nToggleKey = F1\n\n[Fonts] ; font config\nPrimaryFont = Futura Condensed (EN) ; comment\nEnableChinese = false ; off\nEnableJapanese = false\n\n[DebugFont] ; debug\nPrimaryFont = KeepMe\n"
-        self.solo("SmfCsMod", {"SKSE/Plugins/SKSEMenuFramework.ini": smf_ini.replace("\n", "\r\n"), "SKSE/Plugins/CommunityShaders/Themes/Dark.json": '{"name": "Active"}\n',
-            "SKSE/Plugins/CommunityShaders/Translations/en.json": '{\n  "_meta": {\n    "language": "English",\n    "locale": "en"\n  },\n  "common.active": "Active",\n  "common.missing": "Untranslated Key"\n}\n',
-            "SKSE/Plugins/po3_NameThoseAshpiles.ini": "[Strings]\nname = [npc]'s [ashpile]\n", "Interface/tweenoptions/demo.json": '{"menuName": "Skills"}\n'}, [])
-        inp_before = tr.cht_pipeline_inputs(self.ctx)
-        at({"modops_lstring.py", "modops_vfs_engine.py"} <= {Path(p).name for p in inp_before["files"]})
-        ov_smf = self.mo2 / "overwrite" / tr._SMF_FONT_INI
-        put(ov_smf, smf_ini)
-        self.assertNotEqual(inp_before, tr.cht_pipeline_inputs(self.ctx))
+        _t5 = self.pf
+        _t4 = self.m1
+        _t3 = self.install
+        _t2 = self.mod
+        _t1 = self.ctx
+        _t0 = self.base
+        _eq('serve crème', 'piñata', {}, _f6('serve cr鋗e'), _f6('pi鎙ta'), _f30(b'{"text":"caf\\u00e9s"}', {'cafés': 'テスト'})[1])
+        with pn(tr, 'SKSE_UI_CONFIG_PATH', (p := (_t0 / 'skse.json'))):
+            wjson(p, _jl('{"files":{},"values":{},"compare_equipment":{"buttoncomparetext":"動態比對"}}'))
+            ae('buttoncomparetext=動態比對\n', tr.fill_compare_translation_ini(b'buttoncomparetext=Compare\n')[0].decode())
+        for gbk_s in _jl('["铁剑","雪漫城","耐力药水","恢复生命","默认配置","龍霄宮","任务","武器","杂项","兽人","猎人","狼人","高手","治疗","我们走","是我","尸鬼","建筑","确认","价值","剧毒","衣柜","广场","丝绸","告别","'
+            '特别","毒蝎","愿望","昆虫","战马","根据","胜利","种族","万象","其余","苹果","叶子","黑暗兄弟会","你好，欢迎来到天际"]'):
+            raw = gbk_s.encode('gbk')
+            ae((gbk_s, True), (_dec(raw), _f8(raw)), gbk_s)
+        for non_p, exp in _bx('["\\u0001T",["\\u0001T","\\u0001B100°C","100°C"],["\\u0001T","\\u0001BÉPÉE","ÉPÉE"],["\\u0001T","\\u0001Balways said \x81eRelease me\x81'
+            'f","always said \'Release me\'"],["\\u0001T","\\u0001BJourneyman\x81fs Nook","Journeyman\'s Nook"],["\\u0001T","\\u0001B\x81u\x83A\x83C'
+            '\x83A\x83\x93\x83\\\\\x81[\x83h\x81v","「アイアンソード」"],["\\u0001T","\\u0001B\x8d@","�@"]]'):
+            ae((exp, True), (_dec(non_p), _f8(non_p)), non_p)
+        for ru in _jl('["Дракон","Кольцо","Амулет","Ёлка","Воин","Стрела","Сила","Свет","Гора","Море","Небо","Лицо","Босмер","Скелет","воин"]'):
+            raw = ru.encode('cp1251')
+            ae((ru, True), (_dec(raw), _f8(raw)), ru)
+        for c950 in _jl('["鐵劍","錐錦錡","解鎖","[隱藏]"]'):
+            raw = c950.encode('cp950')
+            ae((c950, False), (_dec(raw), _f8(raw)), c950)
+        _eq({1: 'Iron Sword', 2: 'Steel Sword'}, {1: '龍臨堡', 2: '預設配置'}, _f10(_sf([(1, '???'), (2, 'Y' * 9)]).replace(b'Y' * 9,
+            b'\xe9\x93\x81\xef\xbf\xbd\xe5\x89\x91'), 'strings', {}, {}, {1: b'Iron Sword', 2: b'Steel Sword'})[1],
+            _f10(_sf([(1, 'X' * 6), (2, 'Y' * 8)]).replace(b'X' * 6, b'\xfd\x88\xcf\xf6\x8cm').replace(b'Y' * 8, b'\xc4\xac\xc8\xcf\xc5\xe4\xd6\xc3'),
+            'strings', {}, {}, {})[1])
+        _t2('TrueHUDMod', {'TrueHUD.esl': _p1('QUST', 2048, [_ed('THMCM'), sub('VMAD', vmad('True HUD', ('General',))), _fu('True HUD Quest')]),
+            'MCM/Config/TrueHUD/config.json': b'{"modName": "TrueHUD", "displayName": "TrueHUD"}'})
+        _t2('LocQust', {'LocQust.esp': _pg('QUST', record('QUST', 2049, [_ed('LQ'), sub('VMAD', vmad('Ignored', ('Page1',))), _fu(1)]) + record('QUST',
+            2050, [_ed('LQ4'), sub('VMAD', b'\x05\x00\x02\x00'), _fu(1)]) + record('QUST', 2051,
+            [_ed('LQBad'), sub('VMAD', b'\x81\x01\x02\x00\x00\x00'), _fu(1)]), 0, 1), 'Strings/LocQust_english.strings': _sf([(1, 'Loc Quest')])})
+        ae([], [t for t in _rpt(self.mo2 / 'mods/LocQust/LocQust.esp')['texts'] if t[3] == 'VMAD'])
+        _t4('HealPref', 'BaseH.esp', _plg('[[["G","WEAP",[["WEAP",2064,[["E","H1"],["F","Old Name"]]]]]],{}]'))
+        _t4('HealOver', 'OverH.esp', _plg('[[["G","WEAP",[["WEAP",2064,[["E","H1"],["F","Boethiah抯 Pillow"]]]]]],{"masters":["BaseH.esp"]}]'))
+        _t4('AccentMod', 'Accent.esp', _plg('[[["G","WEAP",[["WEAP",2080,[["E","A1"],["F","cafés"]]],["WEAP",2081,[["E","A2"],["F","Épée"]]]]]],{}]'))
+        _t2('GbkInline',
+            {'GbkInline.esp': _plg('[[["G","WEAP",[["WEAP",2096,[["E","G1"],["FULL","\\u0001BÄ¬ÈÏÅäÖÃ\\u0000"]]],["WEAP",2097,[["E","G2"],["FULL","\\u0001Bç\xad\x91æ³¢å\x8a'
+            '\x8d\\u0000"]]],["WEAP",2099,[["E","G4"],["FULL","\\u0001BÊ¬¹í\\u0000"]]],["WEAP",2098,[["E","G3"],["FULL","\\u0001BRejectPos\x92s Item'
+            '\\u0000"]]]]]],{}]'), 'GbkInlineCht.esp': _plg('[[["G","WEAP",[["WEAP",2098,[["E","G3"],["F","拒絕翻譯"]]]]]],{}]')})
+        self.profile((mods := _jl('["GbkInline","AccentMod","HealOver","HealPref","LocQust","TrueHUDMod"]')),
+            (plgs := _jl('["TrueHUD.esl","LocQust.esp","BaseH.esp","OverH.esp","Accent.esp","GbkInline.esp"]')))
+        res16 = self.fill(_jl('{"True HUD Quest":"真實任務","True HUD":"真實 HUD","General":"一般","Loc Quest":"本地任務","Old Name":"Old Name","cafés":"咖啡館","Boethiah\'s Pillow":'
+            '"Boethiah\'s Pillow","筑波劍":"筑波劍"}'), 'r16_fill1')
+        ae({_jt('["QUST",2048,"FULL",0]'): '真實任務', _jt('["QUST",2048,"VMAD",0]'): 'True HUD', _jt('["QUST",2048,"VMAD",1]'): 'General'},
+            (by16 := {_pfn(f): _ftx(f) for f in res16['files']})['ModOps - CHT Fill - TrueHUD.esp'])
+        af('LocQust' in str(sub2(res16, 'skipped', 'records')))
+        _eq('咖啡館', "Boethiah's Pillow", '預設配置', '尸鬼', sub2(by16, 'ModOps - CHT Fill - Accent.esp', _jt('["WEAP",2080,"FULL",0]')),
+            sub2(by16, 'ModOps - CHT Fill - OverH.esp', _jt('["WEAP",2064,"FULL",0]')),
+            sub2(by16, 'ModOps - CHT Fill - GbkInline.esp', _jt('["WEAP",2096,"FULL",0]')),
+            sub2(by16, 'ModOps - CHT Fill - GbkInline.esp', _jt('["WEAP",2099,"FULL",0]')))
+        _t3(res16, mods, plgs)
+        res_empty = _bcf(_t1, _jl('{"True HUD Quest":"真實任務","Loc Quest":"本地任務","cafés":"咖啡館"}'), _t0 / 'r16_fill2' / FN)
+        ae('預設配置', sub2({_pfn(f): _ftx(f) for f in res_empty['files']}, 'ModOps - CHT Fill - GbkInline.esp', _jt('["WEAP",2096,"FULL",0]')))
+        _t4('RejectPosCht', 'GbkInline.esp', _plg('[[["G","WEAP",[["WEAP",2098,[["E","G3"],["F","無關翻譯"]]]]]],{}]'))
+        _t4('GbkInline', 'GbkInline.esp',
+            _plg('[[["G","WEAP",[["WEAP",2096,[["E","G1"],["FULL","\\u0001BÄ¬ÈÏÅäÖÃ\\u0000"]]],["WEAP",2097,[["E","G2"],["Z","FULL","Iron Sword"]]],["WEAP'
+            '",2098,[["E","G3"],["FULL","\\u0001BRejectPos\x92s Item\\u0000"]]]]]],{}]'))
+        self.profile(_jl('["GbkInline","RejectPosCht","AccentMod","TrueHUDMod","LocQust"]'),
+            _jl('["TrueHUD.esl","LocQust.esp","Accent.esp","GbkInline.esp"]'))
+        with po(tr, 'reuse_problem', se=lambda en, _c: 'forced' if 'RejectPos' in en else None):
+            r_rej = _bcf(_t1,
+                _jl('{"Iron Sword":"筑波之劍","True HUD Quest":"真實任務","Loc Quest":"本地任務","cafés":"咖啡館","Boethiah\'s Pillow":"波伊西亞之枕","Boethiah\'s Pillow Book'
+                '":"波伊西亞之書"}'), _t0 / 'r16_rej' / FN)
+        ae("RejectPos's Item", texts(next((_pfp(f) for f in r_rej['files'] if f['source'] == 'GbkInline.esp')))[_jt('["WEAP",2098,"FULL",0]')])
+        self.learn(_jl('{"Iron Sword":"筑波之劍","True HUD Quest":"真實任務","Loc Quest":"本地任務","cafés":"咖啡館","RejectPos\'s Item":"拒後名"}'))
+        _t3(_bcf(_t1, tr.load_dictionary(_t5(_f21)), _t0 / 'r16_fin' / FN), _jl('["GbkInline","RejectPosCht","AccentMod","TrueHUDMod","LocQust"]'),
+            _jl('["TrueHUD.esl","LocQust.esp","Accent.esp","GbkInline.esp"]'))
+        ae(_jt('[true,0,0,0]'), ((rep_none := _f2(_t1, glyphs=None))['ok'], *gv(rep_none['counts'], 'english_left simplified_left mojibake_left')))
+        smf_ini = '[General]\nToggleKey = F1\n\n[Fonts] ; font config\nPrimaryFont = Futura Condensed (EN) ; comment\nEnableChinese = false ; off\nEnableJapanese = false\n\n[DebugFont] ; debug\nPrimaryFont = KeepMe\n'
+        self.solo('SmfCsMod',
+            mk('SKSE/Plugins/SKSEMenuFramework.ini SKSE/Plugins/CommunityShaders/Themes/Dark.json SKSE/Plugins/CommunityShaders/Translations/en.json SKS'
+            'E/Plugins/po3_NameThoseAshpiles.ini Interface/tweenoptions/demo.json', smf_ini.replace('\n', '\r\n'), '{"name": "Active"}\n', '{\n  "_meta": {\n    "language": "English",\n    "locale": "en"\n  },\n  "common.active": "Active",\n  "common.missing": "Untranslated Key"\n}\n', "[Strings]\nname = [npc]'s [ashpile]\n", '{"menuName": "Skills"}\n'), [])
+        inp_before = _f23(_t1)
+        at({'modops_lstring.py', 'modops_vfs_engine.py'} <= {Path(p).name for p in inp_before['files']})
+        put((ov_smf := (self.mo2 / 'overwrite' / tr._SMF_FONT_INI)), smf_ini)
+        at(inp_before != _f23(_t1))
         ov_smf.unlink()
-        ae(inp_before, tr.cht_pipeline_inputs(self.ctx))
+        ae(inp_before, _f23(_t1))
         sc18 = self._scan()
-        patched_raw, patched_chg = tr._patch_smf_font_ini(smf_ini.encode("utf-8"))
-        ae(({"primaryfont": "Futura Condensed (CN)", "enablechinese": "true"}, {}, True), (
-            patched_chg, tr._patch_smf_font_ini(patched_raw)[1], "PrimaryFont = KeepMe" in patched_raw.decode("utf-8")))
-        ae({"primaryfont": "Futura Condensed (CN)", "enablechinese": "true"},
-            tr._patch_smf_font_ini(b"[Fonts]\nPrimaryFont = Futura Condensed (CN) ; stale\nEnableChinese = true ; stale\n")[1])
-        r18 = tr.build_cht_fill(self.ctx, {"Active": "啟用", "Skills": "技能"}, self.base / "r18_fill" / tr.FILL_NAME, scan=sc18)
-        by_rel = {row["relative"]: Path(row["path"]) for row in r18["resource_files"]}
-        at(
-            ('SKSE/Plugins/CommunityShaders/Translations/en.json' not in by_rel) and ('SKSE/Plugins/CommunityShaders/Themes/Dark.json' in by_rel)
-        )
-        ae(("Futura Condensed (CN)", "true", "zh_TW", "繁體中文", "啟用", "Untranslated Key"), (
-            next(l.split("=", 1)[1].strip() for l in by_rel["SKSE/Plugins/SKSEMenuFramework.ini"].read_text("utf-8").splitlines() if l.startswith("PrimaryFont")),
-            next(l.split("=", 1)[1].strip() for l in by_rel["SKSE/Plugins/SKSEMenuFramework.ini"].read_text("utf-8").splitlines() if l.startswith("EnableChinese")),
-            (cs_doc := json.loads(by_rel["SKSE/Plugins/CommunityShaders/Translations/zh_TW.json"].read_text("utf-8")))["_meta"]["locale"],
-            cs_doc["_meta"]["language"], cs_doc["common.active"], cs_doc["common.missing"]))
-        at(
-            ("Interface/ImGuiIcons/Fonts/JunkItOverlay-CJK.ttf") not in (by_rel)
-            and ([("skse_ui", "Untranslated Key")]) == ([(g["surface"], g["text"]) for g in r18["skipped"]["gaps"]])
-            and ("po3_NameThoseAshpiles.ini") in (",".join(by_rel))
-        )
-        sync_tgt = self.base / "sync_tgt"
-        md(sync_tgt / "SKSE/Plugins/communityshaders/themes")
-        put(sync_tgt / "SKSE/Plugins/communityshaders/themes/Dark.json", "old")
-        modops._sync_fill_dir(self.base / "r18_fill", sync_tgt)
-        ae(json.loads(by_rel["SKSE/Plugins/CommunityShaders/Themes/Dark.json"].read_text("utf-8")),
-            rjson(sync_tgt / "SKSE/Plugins/communityshaders/themes/Dark.json"))
-        self.install(r18, ["SmfCsMod"], [])
-        sc19_en = self._scan()
-        ae(1, sc19_en.report["overall"]["EN"])
-        rep19 = fs.verify_final_winners(self.ctx, scan=sc19_en, allowlist_path=self.base / "none.json", glyphs=None)
-        ae((False, 1), (rep19["ok"], rep19["counts"]["english_left"]))
+        patched_raw, patched_chg = tr._patch_smf_font_ini(smf_ini.encode())
+        ae(_jt('[{"primaryfont":"Futura Condensed (CN)","enablechinese":"true"},{},true,{"primaryfont":"Futura Condensed (CN)","enablechinese":"true"}]'),
+            (patched_chg, tr._patch_smf_font_ini(patched_raw)[1], 'PrimaryFont = KeepMe' in patched_raw.decode(),
+            tr._patch_smf_font_ini(b'[Fonts]\nPrimaryFont = Futura Condensed (CN) ; stale\nEnableChinese = true ; stale\n')[1]))
+        r18 = _bcf(_t1, _jl('{"Active":"啟用","Skills":"技能"}'), _t0 / 'r18_fill' / FN, scan=sc18)
+        at('SKSE/Plugins/CommunityShaders/Translations/en.json' not in (by_rel := {row['relative']: _pfp(row) for row in r18['resource_files']})
+            and 'SKSE/Plugins/CommunityShaders/Themes/Dark.json' in by_rel)
+        ae(_jt('["Futura Condensed (CN)","true","zh_TW","繁體中文","啟用","Untranslated Key"]'),
+            (next((l.split('=',
+            1)[1].strip() for l in by_rel['SKSE/Plugins/SKSEMenuFramework.ini'].read_text('utf-8').splitlines() if l.startswith('PrimaryFont'))),
+            next((l.split('=',
+            1)[1].strip() for l in by_rel['SKSE/Plugins/SKSEMenuFramework.ini'].read_text('utf-8').splitlines() if l.startswith('EnableChinese'))),
+            sub2((cs_doc := _jl(by_rel['SKSE/Plugins/CommunityShaders/Translations/zh_TW.json'].read_text('utf-8'))), '_meta', 'locale'),
+            sub2(cs_doc, '_meta', 'language'), *gv(cs_doc, 'common.active common.missing')))
+        at('Interface/ImGuiIcons/Fonts/JunkItOverlay-CJK.ttf' not in by_rel and [('skse_ui', 'Untranslated Key')] == [gv(g,
+            'surface text') for g in sub2(r18, 'skipped', 'gaps')] and ('po3_NameThoseAshpiles.ini' in ','.join(by_rel)))
+        md((sync_tgt := (_t0 / 'sync_tgt')) / 'SKSE/Plugins/communityshaders/themes')
+        put(sync_tgt / 'SKSE/Plugins/communityshaders/themes/Dark.json', 'old')
+        modops._sync_fill_dir(_t0 / 'r18_fill', sync_tgt)
+        ae(_jl(by_rel['SKSE/Plugins/CommunityShaders/Themes/Dark.json'].read_text('utf-8')),
+            rjson(sync_tgt / 'SKSE/Plugins/communityshaders/themes/Dark.json'))
+        _t3(r18, ['SmfCsMod'], [])
+        ae(1, sub2((sc19_en := self._scan()).report, 'overall', 'EN'))
+        _eq(False, 1, (rep19 := self.vfw(sc19_en))['ok'], sub2(rep19, 'counts', 'english_left'))
         self._drop_fill()
-        self.solo("HintUiMod", {"SKSE/Plugins/CommunityShaders/Translations/en.json": '{"k": "Build"}\n', "Interface/tweenoptions/demo.json": '{"menuName": "Myriad"}\n'}, [])
-        (h20 := self.base / "dict20.json").write_text(json.dumps({"entries": {"Build": "筑城之劍", "Myriad": "万象之書"}}, ensure_ascii=False), "utf-8")
-        put(self.ctx.profile_dir / mt.LEARNED_FILE, rtxt(h20))
-        p20 = tr.cht_pipeline(self.ctx, self.base / "r20_pipe", h20)
-        ae((0, 2), (p20["coverage"]["after"]["CHS"], p20["coverage"]["after"]["CHT"]))
-        f20 = tr.build_cht_fill(self.ctx, tr.load_dictionary(h20), self.base / "r20_fill" / tr.FILL_NAME)
-        self.install(f20, ["HintUiMod"], [])
-        r20 = fs.verify_final_winners(self.ctx, allowlist_path=self.base / "none.json", glyphs=None)
-        ae((True, 0, 0), (r20["ok"], r20["counts"]["english_left"], r20["counts"]["simplified_left"]))
+        self.solo('HintUiMod',
+            _jl('{"SKSE/Plugins/CommunityShaders/Translations/en.json":"{\\"k\\": \\"Build\\"}\\n","Interface/tweenoptions/demo.json":"{\\"menuName\\": '
+            '\\"Myriad\\"}\\n"}'), [])
+        (h20 := (_t0 / 'dict20.json')).write_text(_jd(_jl('{"entries":{"Build":"筑城之劍","Myriad":"万象之書"}}'), ensure_ascii=False), 'utf-8')
+        put(_t5(_f21), rtxt(h20))
+        _eq(0, 2, sub2((p20 := tr.cht_pipeline(_t1, _t0 / 'r20_pipe', h20)), 'coverage', 'after')['CHS'], sub2(p20, 'coverage', 'after')['CHT'])
+        _t3(_bcf(_t1, tr.load_dictionary(h20), _t0 / 'r20_fill' / FN), ['HintUiMod'], [])
+        ae(_jt('[true,0,0]'), ((r20 := self.vfw())['ok'], *gv(r20['counts'], 'english_left simplified_left')))
         self._drop_fill()
-        self.mod("ProvBase", {"ProvBase.esm": plugin_bytes([group("MGEF", record("MGEF", 0x800, [_ed("PB"), sub("DNAM", U32(1))]))], localized=True),
-                              "Strings/ProvBase_english.strings": ts.strings_file([(1, "原始繁中")])})
-        self.mod("ProvMid", {"ProvMid.esp": plugin_bytes([group("MGEF", record("MGEF", 0x800, [_ed("PB"), sub("DNAM", U32(1))]))], masters=["ProvBase.esm"], localized=True),
-                             "Strings/ProvMid_english.strings": ts.strings_file([(1, "Drain Health")])})
-        self.mod("ProvTop", {"ProvTop.esp": plugin_bytes([group("MGEF", record("MGEF", 0x800, [_ed("PB"), sub("DNAM", U32(1))]))], masters=["ProvBase.esm"], localized=True),
-                             "Strings/ProvTop_english.strings": ts.strings_file([(1, "Drain Health")])})
-        self.profile(["ProvBase", "ProvMid", "ProvTop"], ["ProvBase.esm", "ProvMid.esp", "ProvTop.esp"])
-        (d21 := self.base / "dict21.json").write_text(json.dumps({"entries": {"Drain Health": "吸取生命"}}, ensure_ascii=False), "utf-8")
-        put(self.ctx.profile_dir / mt.LEARNED_FILE, rtxt(d21))
-        p21_r1 = tr.cht_pipeline(self.ctx, self.base / "r21_p1", d21)
-        ae((100.0, 0), (p21_r1["coverage"]["after"]["percent_cht"], p21_r1["coverage"]["after"]["EN"]))
-        self.install(tr.build_cht_fill(self.ctx, {"Drain Health": "吸取生命"}, self.base / "r21_f1" / tr.FILL_NAME), ["ProvBase", "ProvMid", "ProvTop"], ["ProvBase.esm", "ProvMid.esp", "ProvTop.esp"])
-        p21_r2 = tr.cht_pipeline(self.ctx, self.base / "r21_p2", d21)
-        ae((100.0, 0, True, 0, "原始繁中"), (p21_r2["coverage"]["after"]["percent_cht"], p21_r2["coverage"]["after"]["EN"],
-            (r21_v := fs.verify_final_winners(self.ctx, allowlist_path=self.base / "none.json", glyphs=None))["ok"], r21_v["counts"]["english_left"],
-            tr.harvest_dictionary(self._scan())["entries"].get("Drain Health")))
+        _t2('ProvBase',
+            {'ProvBase.esm': _plg('[[["G","MGEF",[["MGEF",2048,[["E","PB"],["DNAM","\\u0001B\\u0001\\u0000\\u0000\\u0000"]]]]]],{"localized":true}]'),
+            'Strings/ProvBase_english.strings': _sf([(1, '原始繁中')])})
+        _t2('ProvMid',
+            {'ProvMid.esp': _plg('[[["G","MGEF",[["MGEF",2048,[["E","PB"],["DNAM","\\u0001B\\u0001\\u0000\\u0000\\u0000"]]]]]],{"masters":["ProvBase.esm"],"localized":tru'
+            'e}]'), 'Strings/ProvMid_english.strings': _sf([(1, 'Drain Health')])})
+        _t2('ProvTop',
+            {'ProvTop.esp': _plg('[[["G","MGEF",[["MGEF",2048,[["E","PB"],["DNAM","\\u0001B\\u0001\\u0000\\u0000\\u0000"]]]]]],{"masters":["ProvBase.esm"],"localized":tru'
+            'e}]'), 'Strings/ProvTop_english.strings': _sf([(1, 'Drain Health')])})
+        self.profile(_jl('["ProvBase","ProvMid","ProvTop"]'), _jl('["ProvBase.esm","ProvMid.esp","ProvTop.esp"]'))
+        (d21 := (_t0 / 'dict21.json')).write_text(_jd({'entries': {'Drain Health': '吸取生命'}}, ensure_ascii=False), 'utf-8')
+        put(_t5(_f21), rtxt(d21))
+        _eq(100.0, 0, sub2((p21_r1 := tr.cht_pipeline(_t1, _t0 / 'r21_p1', d21)), 'coverage', 'after')['percent_cht'],
+            sub2(p21_r1, 'coverage', 'after')['EN'])
+        _t3(_bcf(_t1, {'Drain Health': '吸取生命'}, _t0 / 'r21_f1' / FN), _jl('["ProvBase","ProvMid","ProvTop"]'),
+            _jl('["ProvBase.esm","ProvMid.esp","ProvTop.esp"]'))
+        _eq(100.0, 0, True, 0, '原始繁中', sub2((p21_r2 := tr.cht_pipeline(_t1, _t0 / 'r21_p2', d21)), 'coverage', 'after')['percent_cht'],
+            sub2(p21_r2, 'coverage', 'after')['EN'], (r21_v := self.vfw())['ok'], sub2(r21_v, 'counts', 'english_left'),
+            tr.harvest_dictionary(self._scan())['entries'].get('Drain Health'))
         self._drop_fill()
-        self.solo("McmIdMod", {"SKSE/Plugins/MCM-Unlocked_UserData.json": '{"T::TrueHUD": {"Name": "TrueHUD"}}\n',
-            "SKSE/Plugins/po3_NameThoseAshpiles.ini": "[Strings]\nname = [npc]'s [ashpile]\n"}, [])
-        (d21_ui := self.base / "dict21_ui.json").write_text(json.dumps({"entries": {"TrueHUD": "万象真實HUD"}}, ensure_ascii=False), "utf-8")
-        put(self.ctx.profile_dir / mt.LEARNED_FILE, rtxt(d21_ui))
-        at(tr._verified_target_pair("[npc]'s [ashpile]", "[npc]的[ashpile]", {}, surface="skse_ui"))
-        p21_ui = tr.cht_pipeline(self.ctx, self.base / "r21_ui", d21_ui)
-        self.install(tr.build_cht_fill(self.ctx, tr.load_dictionary(d21_ui), self.base / "r21_uif" / tr.FILL_NAME), ["McmIdMod"], [])
-        r21_uiv = fs.verify_final_winners(self.ctx, allowlist_path=self.base / "none.json", glyphs=None)
-        ae((0, 2, True, 0, 0), (p21_ui["coverage"]["after"]["CHS"], p21_ui["coverage"]["after"]["CHT"], r21_uiv["ok"], r21_uiv["counts"]["english_left"],
-            r21_uiv["counts"]["simplified_left"]))
-        self.solo("CsThemeOnly", {"SKSE/Plugins/CommunityShaders/Themes/Dark.json": '{"DisplayName": "Dark Theme"}\n'}, [])
-        put(self.ctx.profile_dir / "loadorder.txt", "")
-        self.learn({"Dark Theme": "深色主題"})
-        out_fill = self.mo2 / "mods" / tr.FILL_MOD
-        stale_p = out_fill / "SKSE/Plugins/communityshaders/themes/Dark.json"
-        put(stale_p, "stale")
-        modops.write_json(out_fill / modops.CHT_FILL_RECEIPT, {"schema": "modops.cht-fill-receipt.v1", "mod": tr.FILL_MOD, "outputs": {"SKSE/Plugins/communityshaders/themes/Dark.json": modops.sha256(stale_p)}, "plugins": []})
-        (cat_f := self.base / "empty_cat.json").write_text('{"entries": []}', "utf-8")
-        self.ctx.catalogue, real_sync = cat_f, modops._sync_fill_dir
-        with po(modops, "_swap_fill_dir", se=lambda o, p, _pv: (real_sync(p, o), "inplace")[1]), po(mt, "sync_hand_dictionary"):
+        self.solo('McmIdMod',
+            _jl('{"SKSE/Plugins/MCM-Unlocked_UserData.json":"{\\"T::TrueHUD\\": {\\"Name\\": \\"TrueHUD\\"}}\\n","SKSE/Plugins/po3_NameThoseAshpiles.ini"'
+            ':"[Strings]\\nname = [npc]\'s [ashpile]\\n"}'), [])
+        (d21_ui := (_t0 / 'dict21_ui.json')).write_text(_jd({'entries': {'TrueHUD': '万象真實HUD'}}, ensure_ascii=False), 'utf-8')
+        put(_t5(_f21), rtxt(d21_ui))
+        at(tr._verified_target_pair("[npc]'s [ashpile]", '[npc]的[ashpile]', {}, surface='skse_ui'))
+        p21_ui = tr.cht_pipeline(_t1, _t0 / 'r21_ui', d21_ui)
+        _t3(_bcf(_t1, tr.load_dictionary(d21_ui), _t0 / 'r21_uif' / FN), ['McmIdMod'], [])
+        ae(_jt('[0,2,true,0,0]'), (sub2(p21_ui, 'coverage', 'after')['CHS'], sub2(p21_ui, 'coverage', 'after')['CHT'], (r21_uiv := self.vfw())['ok'],
+            *gv(r21_uiv['counts'], 'english_left simplified_left')))
+        self.solo('CsThemeOnly', {'SKSE/Plugins/CommunityShaders/Themes/Dark.json': '{"DisplayName": "Dark Theme"}\n'}, [])
+        put(_t5('loadorder.txt'), '')
+        self.learn({'Dark Theme': '深色主題'})
+        stale_p = (out_fill := self.fp()) / 'SKSE/Plugins/communityshaders/themes/Dark.json'
+        put(stale_p, 'stale')
+        modops.write_json(out_fill / _f3, mk('schema mod outputs plugins', 'modops.cht-fill-receipt.v1', FM,
+            {'SKSE/Plugins/communityshaders/themes/Dark.json': _f0(stale_p)}, []))
+        (cat_f := (_t0 / 'empty_cat.json')).write_text('{"entries": []}', 'utf-8')
+        _t1.catalogue, real_sync = (cat_f, modops._sync_fill_dir)
+        with po(modops, '_swap_fill_dir', se=lambda o, p, _pv: (real_sync(p, o), 'inplace')[1]), po(mt, 'sync_hand_dictionary'):
             g1 = self._gen()
             g2 = self._gen()
-        ae((False, True), (g1["cached"], g2["cached"]))
+        _eq(False, True, g1['cached'], g2['cached'])
+
     def test_round22_decode_overlap_validation_receipts_and_copies(self):
-        for w in ("独孤城", "魔法", "宝剑", "炼金", "金币", "巨龙", "帝国", "钢剑", "恶魔", "毁灭", "格挡", "等级", "关闭", "附魔", "扒窃", "皮革",
-                  "强大", "强度", "进阶皮肤", "魔法值。", "你是从哪裡来到天际省的？", "物理次粗糙度倍率", "清空", "看着", "我们走着瞧", "黑暗兄弟会", "兽人", "猎人", "狼人", "高手", "治疗", "我们走", "是我"):
-            ae(w, tr.decode_text(w.encode("gbk")), w)
-        for ru in ("ВНИМАНИЕ", "ОРУЖИЕ", "СВИТОК", "ДРАКОН", "ВОИН", "ВОДА", "ЗМЕЯ", "МЕНЮ", "СТАТУС", "СТРЕЛА", "СИЛА", "ГОРА", "КОЛЬЦО", "ЁЛКА", "Внимание", "Морозный паук"):
-            self._ok_enc(ru, "cp1251")
-        for c950 in ("可悲", "令人悲傷", "HP 可悲", "參數", "敏捷", "僅 AO", "魔法值。"): ae(c950, tr.decode_text(c950.encode("cp950")), c950)
-        for raw, exp in ((b"I\xb4d", "I'd"), (b"don\xb4t", "don't"), (b"he\xb4s", "he's"), (b"I\xb4m", "I'm")): self._ok_raw(exp, raw)
-        self.mod("PosBase", {"PosBase.esp": plugin_bytes([weaps((0x800, "P1", "Tsukuba Edge"), (0x801, "P2", "Tsukuba Edge"))])})
-        self.mod("PosCht", {"PosBase.esp": plugin_bytes([weaps((0x800, "P1", "築波利刃"), (0x801, "P2", "築波鋒刃"))])})
-        ja_src = "ソリチュードの筑波刃"
-        self.mod("JaShip", {"JaShip.esp": plugin_bytes([group("WEAP", record("WEAP", 0x810, [_ed("J1"), _fu(ja_src)]))])})
-        self.mod("OwnerRes", {"Interface/Translations/OwnerRes_english.txt": b"\xff\xfe" + "$k1\tBanish Daedra\r\n".encode("utf-16-le")})
-        self.mod("OwnerResCht", {"Interface/Translations/OwnerRes_english.txt": b"\xff\xfe" + "$k1\t驅逐魔族筑壘\r\n".encode("utf-16-le")})
-        (ja_p := self.base / "ja22.json").write_text(json.dumps({"schema": tr.JAPANESE_SOURCE_SCHEMA,
-            "entries": [{"plugin": "JaShip.esp", "formid": "jaship.esp:000810", "subrecord": "FULL", "n": 0, "ja": ja_src, "cht": "雪漫筑波之刃"}],
-        }, ensure_ascii=False), encoding="utf-8")
-        mods22 = ["OwnerResCht", "OwnerRes", "JaShip", "PosBase", "PosCht"]
-        plgs22 = ["PosBase.esp", "JaShip.esp"]
-        self.profile(mods22, plgs22)
-        with pn(tr, "JAPANESE_SOURCE_PATH", ja_p):
-            built22 = tr.build_cht_fill(self.ctx, {}, self.base / "r22_fill" / tr.FILL_NAME, japanese_source=ja_p)
-            ja_fill = texts(next(Path(f["path"]) for f in built22["files"] if f["source"] == "JaShip.esp"))[("WEAP", 0x810, "FULL", 0)]
-            ae("白漫筑波之刃", ja_fill)
+        _t1 = self.fp
+        _t0 = self.m1
+        for w in _jl('["独孤城","魔法","宝剑","炼金","金币","巨龙","帝国","钢剑","恶魔","毁灭","格挡","等级","关闭","附魔","扒窃","皮革","强大","强度","进阶皮肤","魔法值。","你是从哪裡来到天际省的？","物理次粗糙度倍率","清空"'
+            ',"看着","我们走着瞧","黑暗兄弟会","兽人","猎人","狼人","高手","治疗","我们走","是我"]'):
+            ae(w, _dec(w.encode('gbk')), w)
+        for ru in _jl('["ВНИМАНИЕ","ОРУЖИЕ","СВИТОК","ДРАКОН","ВОИН","ВОДА","ЗМЕЯ","МЕНЮ","СТАТУС","СТРЕЛА","СИЛА","ГОРА","КОЛЬЦО","ЁЛКА","Внимание","Морозный '
+            'паук"]'):
+            self._ok_enc(ru, 'cp1251')
+        for c950 in _jl('["可悲","令人悲傷","HP 可悲","參數","敏捷","僅 AO","魔法值。"]'):
+            ae(c950, _dec(c950.encode('cp950')), c950)
+        for raw, exp in _bx('["\\u0001T",["\\u0001T","\\u0001BI´d","I\'d"],["\\u0001T","\\u0001Bdon´t","don\'t"],["\\u0001T","\\u0001Bhe´s","he\'s"],["\\u0001T","\\u'
+            '0001BI´m","I\'m"]]'):
+            self._ok_raw(exp, raw)
+        _t0('PosBase', 'PosBase.esp',
+            _plg('[[["G","WEAP",[["WEAP",2048,[["E","P1"],["Z","FULL","Tsukuba Edge"]]],["WEAP",2049,[["E","P2"],["Z","FULL","Tsukuba Edge"]]]]]],{}]'))
+        _t0('PosCht', 'PosBase.esp',
+            _plg('[[["G","WEAP",[["WEAP",2048,[["E","P1"],["Z","FULL","築波利刃"]]],["WEAP",2049,[["E","P2"],["Z","FULL","築波鋒刃"]]]]]],{}]'))
+        ja_src = 'ソリチュードの筑波刃'
+        _t0('JaShip', 'JaShip.esp', _p1('WEAP', 2064, [_ed('J1'), _fu(ja_src)]))
+        _t0('OwnerRes', 'Interface/Translations/OwnerRes_english.txt',
+            b'\xff\xfe$\x00k\x001\x00\t\x00B\x00a\x00n\x00i\x00s\x00h\x00 \x00D\x00a\x00e\x00d\x00r\x00a\x00\r\x00\n\x00')
+        _t0('OwnerResCht', 'Interface/Translations/OwnerRes_english.txt', b'\xff\xfe$\x00k\x001\x00\t\x00E\x9a\x10\x90T\x9b\xcfeQ{\xd8X\r\x00\n\x00')
+        (ja_p := (self.base / 'ja22.json')).write_text(_jd({'schema': tr.JAPANESE_SOURCE_SCHEMA,
+            'entries': [mk('plugin formid subrecord n ja cht', 'JaShip.esp', 'jaship.esp:000810', 'FULL', 0, ja_src, '雪漫筑波之刃')]}, ensure_ascii=False),
+            encoding='utf-8')
+        self.profile((mods22 := _jl('["OwnerResCht","OwnerRes","JaShip","PosBase","PosCht"]')), (plgs22 := ['PosBase.esp', 'JaShip.esp']))
+        _v0 = self.base / 'r22_fill'
+        with pn(tr, 'JAPANESE_SOURCE_PATH', ja_p):
+            built22 = _bcf(self.ctx, {}, _v0 / FN, japanese_source=ja_p)
+            ae('白漫筑波之刃', texts(next((_pfp(f) for f in built22['files'] if f['source'] == 'JaShip.esp')))[_jt('["WEAP",2064,"FULL",0]')])
             self.install(built22, mods22, plgs22)
-            shutil.copy2(self.base / "r22_fill" / tr.SOURCE_RECEIPT_NAME, self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME)
-            ae(('築波利刃', '驅逐魔神築壘'),
-                (texts(self.mo2 / 'mods' / tr.FILL_MOD / 'ModOps - CHT Fill - PosBase.esp')['WEAP', 2048, 'FULL', 0],
-                tr.parse_translation_txt(self.mo2 / 'mods' / tr.FILL_MOD / 'Interface/Translations/OwnerRes_english.txt')['$k1']))
-            with po(tr, "_verified_target_pair", False):
-                ae(("驅逐魔族筑壘", "驅逐魔神築壘"), self._val_tgts()["translation_txt"][("interface/translations/ownerres_english.txt", "$k1", 0)])
-            ain(("posbase.esp", 0x800, "FULL", 0), self._val_tgts()["plugin_text"])
-            rep22 = self.final()
-            ae((True, 0, 0, 0), (rep22["ok"], rep22["counts"]["english_left"], rep22["counts"]["japanese_left"], rep22["counts"]["taiwan_unify_left"]))
-            self.profile(["OwnerResCht", "OwnerRes", "JaShip", "PosBase"], plgs22)
-            self.install(built22, ["OwnerResCht", "OwnerRes", "JaShip", "PosBase"], plgs22)
-            shutil.copy2(self.base / "r22_fill" / tr.SOURCE_RECEIPT_NAME, self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME)
-            ain(("posbase.esp", 0x800, "FULL", 0), self._val_tgts()["plugin_text"])
-            rep_rec = self.final()
-            at(rep_rec["ok"])
-            fill_p = self.mo2 / "mods" / tr.FILL_MOD / "ModOps - CHT Fill - PosBase.esp"
-            put(fill_p, rbytes(fill_p).replace("築波利刃".encode("utf-8"), "筑波亂改".encode("utf-8")))
-            self.assertNotIn(("posbase.esp", 0x800, "FULL", 0), self._val_tgts()["plugin_text"])
-            rep_bad = self.final()
-            ae((False, 1), (rep_bad["ok"], rep_bad["counts"]["english_left"]))
-        md(self.game / "Data/Strings")
-        put(self.game / "Data/Update.esm", plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("U1"), _fu(1)]))], localized=True))
-        put(self.game / "Data/Strings/Update_english.strings", ts.strings_file([(1, "Goat")]))
-        self.mod("CleanedMasters", {"Update.esm": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("U1"), _fu(1)]))], localized=True)})
-        self.mod(tr.FILL_MOD, {"Update.esm": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("U1"), _fu("山羊")]))]),
-            "Strings/Update_english.strings": ts.strings_file([(1, "山羊")])})
-        self.profile([tr.FILL_MOD, "CleanedMasters"], ["Update.esm"])
-        sc_copy = self._scan()
-        ae([tr.GAME_LABEL, "CleanedMasters"], [c["mod"] for c in tr.plugin_copies(sc_copy)["update.esm"]])
-        ae((0, [], {}), (tr._decoded_copy(sc_copy, tr.plugin_copies(sc_copy)["update.esm"][0])["cht"], tr.fit_table(sc_copy),
-            tr.harvest_dictionary(sc_copy)["entries"]))
+            _f14(_v0 / _f4, _t1(_f4))
+            _eq('築波利刃', '驅逐魔神築壘', texts(_t1('ModOps - CHT Fill - PosBase.esp'))[_jt('["WEAP",2048,"FULL",0]')],
+                tr.parse_translation_txt(_t1('Interface/Translations/OwnerRes_english.txt'))['$k1'])
+            with po(tr, '_verified_target_pair', False):
+                ae(('驅逐魔族筑壘', '驅逐魔神築壘'), sub2(self._val_tgts(), 'translation_txt', _jt('["interface/translations/ownerres_english.txt","$k1",0]')))
+            ain(_jt('["posbase.esp",2048,"FULL",0]'), self._val_tgts()['plugin_text'])
+            ae(_jt('[true,0,0,0]'), ((rep22 := self.final())['ok'], *gv(rep22['counts'], 'english_left japanese_left taiwan_unify_left')))
+            self.profile(_jl('["OwnerResCht","OwnerRes","JaShip","PosBase"]'), plgs22)
+            self.install(built22, _jl('["OwnerResCht","OwnerRes","JaShip","PosBase"]'), plgs22)
+            _f14(_v0 / _f4, _t1(_f4))
+            ain(_jt('["posbase.esp",2048,"FULL",0]'), self._val_tgts()['plugin_text'])
+            at(self.final()['ok'])
+            put((fill_p := _t1('ModOps - CHT Fill - PosBase.esp')), rbytes(fill_p).replace(b'\xe7\xaf\x89\xe6\xb3\xa2\xe5\x88\xa9\xe5\x88\x83',
+                b'\xe7\xad\x91\xe6\xb3\xa2\xe4\xba\x82\xe6\x94\xb9'))
+            af(_jt('["posbase.esp",2048,"FULL",0]') in self._val_tgts()['plugin_text'])
+            _eq(False, 1, (rep_bad := self.final())['ok'], sub2(rep_bad, 'counts', 'english_left'))
+        md(self.game / 'Data/Strings')
+        _puts(self.game, {'Data/Update.esm': _plg('[[["G","WEAP",[["WEAP",2048,[["E","U1"],["F",1]]]]]],{"localized":true}]'),
+            'Data/Strings/Update_english.strings': _sf([(1, 'Goat')])})
+        _t0('CleanedMasters', 'Update.esm', _plg('[[["G","WEAP",[["WEAP",2048,[["E","U1"],["F",1]]]]]],{"localized":true}]'))
+        self.fm({'Update.esm': _plg('[[["G","WEAP",[["WEAP",2048,[["E","U1"],["F","山羊"]]]]]],{}]'), 'Strings/Update_english.strings': _sf([(1, '山羊')])})
+        self.profile([FM, 'CleanedMasters'], ['Update.esm'])
+        _eq([tr.GAME_LABEL, 'CleanedMasters'], 0, [], {}, plk(tr.plugin_copies((sc_copy := self._scan()))['update.esm'], 'mod'),
+            tr._decoded_copy(sc_copy, sub2(tr.plugin_copies(sc_copy), 'update.esm', 0))['cht'], tr.fit_table(sc_copy),
+            tr.harvest_dictionary(sc_copy)['entries'])
+
     def test_round23_r22_adversarial_regressions(self):
-        for w in ("等級１０", "●開啟", "○關閉", "※注意：★推薦★", "等級ＡＢＣ", "安裝mod後重新啟動", "開啟debug模式", "請安裝skse後再試", "雙持重擊flag，用以簡化判定條件", "版本1的mod列表", "谷奪", "谷乾", "每賜", "求賜",
-                  "I悲劇", "NPC悲劇", "HP悲劇", "Boss悲鳴", "A悲傷"): ae(w, tr.decode_text(w.encode("cp950")), w)
-        for w in ("等级１０", "攻击力＋１０", "开启debug模式", "召唤骷髅马", "召唤黑骷髅", "龙骨马铠", "雷霆斗篷", "雷霆风暴", "翡翠谷", "德雷莫拉戟", "匕首风格 (大家)", "琥珀", "蝙蝠", "蜥蜴", "琥珀领", "湮灭引擎", "茱莉亚", "噤声"):
-            ae(w, tr.decode_text(w.encode("gbk")), w)
-        for raw, exp in ((b"Mj\xf6llnir", "Mjöllnir"), (b"\xc9lan", "Élan")): self._ok_raw(exp, raw)
-        at(
-            (not ({'é', '\uf0d7'} & tr._decode_stats()[5])) and (tr._verified_owner_pair('驅逐外來神祇筑波', '驅逐魔神祇筑波', {}, surface='translation_txt'))
-            and (not (tr._verified_owner_pair('Banish Daedra', '驅逐魔族筑波', {'Banish Daedra': '驅逐魔神筑波'}, surface='translation_txt')))
-        )
-        self.mod("ChsUnifyMod", {"ChsUnify.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("W1"), _fu("雪漫筑波劍")])),
-            group("QUST", record("QUST", 0x801, [_ed("Q1"), sub("VMAD", vmad("全屏筑波配置"))]))])})
-        self.mod("QlMod", {"Interface/Translations/QuickLootIE_english.txt": b"\xff\xfe" + "$qlie_Other\tExit\r\n".encode("utf-16-le")})
-        ql_dict = {"Exit": "離開", "Enchanted Items": "万象附魔物品"}
-        self.profile(["QlMod", "ChsUnifyMod"], ["ChsUnify.esp"])
-        self.learn(ql_dict)
-        built_u = tr.build_cht_fill(self.ctx, ql_dict, self.base / "r23_u" / tr.FILL_NAME)
-        by_u = texts(Path(built_u["files"][0]["path"]))
-        ae(("白漫筑波劍", "全螢幕筑波設定"), (by_u[("WEAP", 0x800, "FULL", 0)], by_u[("QUST", 0x801, "VMAD", 0)]))
-        self.install(built_u, ["QlMod", "ChsUnifyMod"], ["ChsUnify.esp"])
-        shutil.copy2(self.base / "r23_u" / tr.SOURCE_RECEIPT_NAME, self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME)
-        rep_u = self.final()
-        ae((True, 0, 0), (rep_u["ok"], rep_u["counts"]["english_left"], rep_u["counts"]["taiwan_unify_left"]))
-        self.mod("SpoofA", {"SpoofA.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("S1"), _fu("Alpha Edge")]))])})
-        self.mod("SpoofB", {"SpoofB.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("S1"), _fu("Alpha Edge")]))])})
-        self.mod("PosCht2", {"SpoofA.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("S1"), _fu("萬象鋒刃")]))])})
-        fa = self.mo2 / "mods" / tr.FILL_MOD / "ModOps - CHT Fill - SpoofA.esp"
-        fb = self.mo2 / "mods" / tr.FILL_MOD / "ModOps - CHT Fill - SpoofB.esp"
-        self.mod(tr.FILL_MOD, {fa.name: plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("S1"), _fu("筑波冒充")]))], masters=["SpoofA.esp"]),
-            fb.name: plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("S1"), _fu("筑波冒充")]))], masters=["SpoofB.esp"])})
-        self.receipt({fa.name: {"sha256": modops.sha256(fa), "entries": [["SpoofB.esp", "spoofb.esp", 0x800, "FULL", 0, "Alpha Edge", "筑波冒充"]]}})
-        self.profile([tr.FILL_MOD, "SpoofB", "SpoofA", "PosCht2"], ["SpoofA.esp", "SpoofB.esp", fa.name, fb.name])
-        self.assertNotIn(("spoofb.esp", 0x800, "FULL", 0), self._val_tgts()["plugin_text"])
-        self.receipt({fb.name: {"sha256": modops.sha256(fb), "entries": [["SpoofB.esp", "spoofb.esp", 0x800, "FULL", 0, "Alpha Edge", "筑波冒充"]]}})
-        self.assertNotIn(("spoofb.esp", 0x800, "FULL", 0), tr._validated_installed_fill_targets(self._scan(), {"Alpha Edge": "阿爾法鋒刃"})["plugin_text"])
-        self.mod("Worship", {"Worship.esp": plugin_bytes([group("WEAP", record("WEAP", 0x820, [_ed("W2"), _fu("Worship Aedra")]))])})
-        fw = self.mo2 / "mods" / tr.FILL_MOD / "ModOps - CHT Fill - Worship.esp"
-        self.mod(tr.FILL_MOD, {fw.name: plugin_bytes([group("WEAP", record("WEAP", 0x820, [_ed("W2"), _fu("崇拜諸神筑波")]))], masters=["Worship.esp"])})
-        self.receipt({fw.name: {"sha256": modops.sha256(fw), "entries": [["Worship.esp", "worship.esp", 0x820, "FULL", 0, "Worship Aedra", "崇拜諸神筑波"]]}})
-        self.profile([tr.FILL_MOD, "Worship"], ["Worship.esp", fw.name])
+        _t0 = self.fp
+        _s0 = self.m1
+        for w in _jl('["等級１０","●開啟","○關閉","※注意：★推薦★","等級ＡＢＣ","安裝mod後重新啟動","開啟debug模式","請安裝skse後再試","雙持重擊flag，用以簡化判定條件","版本1的mod列表","谷奪","谷乾","每賜","求賜","I悲劇","'
+            'NPC悲劇","HP悲劇","Boss悲鳴","A悲傷"]'):
+            ae(w, _dec(w.encode('cp950')), w)
+        for w in _jl('["等级１０","攻击力＋１０","开启debug模式","召唤骷髅马","召唤黑骷髅","龙骨马铠","雷霆斗篷","雷霆风暴","翡翠谷","德雷莫拉戟","匕首风格 (大家)","琥珀","蝙蝠","蜥蜴","琥珀领","湮灭引擎","茱莉亚","噤声"]'):
+            ae(w, _dec(w.encode('gbk')), w)
+        for raw, exp in _bx('["\\u0001T",["\\u0001T","\\u0001BMjöllnir","Mjöllnir"],["\\u0001T","\\u0001BÉlan","Élan"]]'):
+            self._ok_raw(exp, raw)
+        at(not {'é', '\uf0d7'} & _f31()[5] and _f26('驅逐外來神祇筑波', '驅逐魔神祇筑波', {}, surface='translation_txt')
+            and (not _f26('Banish Daedra', '驅逐魔族筑波', {'Banish Daedra': '驅逐魔神筑波'}, surface='translation_txt')))
+        _s0('ChsUnifyMod', 'ChsUnify.esp', plugin_bytes([group('WEAP', _ref('WEAP', 2048, 'W1', '雪漫筑波劍')),
+            group('QUST', record('QUST', 2049, [_ed('Q1'), sub('VMAD', vmad('全屏筑波配置'))]))]))
+        _s0('QlMod', 'Interface/Translations/QuickLootIE_english.txt',
+            b'\xff\xfe$\x00q\x00l\x00i\x00e\x00_\x00O\x00t\x00h\x00e\x00r\x00\t\x00E\x00x\x00i\x00t\x00\r\x00\n\x00')
+        self.profile(['QlMod', 'ChsUnifyMod'], ['ChsUnify.esp'])
+        self.learn((ql_dict := _jl('{"Exit":"離開","Enchanted Items":"万象附魔物品"}')))
+        by_u = _ftx(sub2((built_u := self.fill(ql_dict, 'r23_u')), 'files', 0))
+        _eq('白漫筑波劍', '全螢幕筑波設定', by_u[_jt('["WEAP",2048,"FULL",0]')], by_u[_jt('["QUST",2049,"VMAD",0]')])
+        self.install(built_u, ['QlMod', 'ChsUnifyMod'], ['ChsUnify.esp'])
+        _f14(self.base / 'r23_u' / _f4, _t0(_f4))
+        ae(_jt('[true,0,0]'), ((rep_u := self.final())['ok'], *gv(rep_u['counts'], 'english_left taiwan_unify_left')))
+        _s0('SpoofA', 'SpoofA.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","S1"],["F","Alpha Edge"]]]]]],{}]'))
+        _s0('SpoofB', 'SpoofB.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","S1"],["F","Alpha Edge"]]]]]],{}]'))
+        _s0('PosCht2', 'SpoofA.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","S1"],["F","萬象鋒刃"]]]]]],{}]'))
+        fa = _t0('ModOps - CHT Fill - SpoofA.esp')
+        fb = _t0('ModOps - CHT Fill - SpoofB.esp')
+        self.fm({fa.name: _plg('[[["G","WEAP",[["WEAP",2048,[["E","S1"],["F","筑波冒充"]]]]]],{"masters":["SpoofA.esp"]}]'),
+            fb.name: _plg('[[["G","WEAP",[["WEAP",2048,[["E","S1"],["F","筑波冒充"]]]]]],{"masters":["SpoofB.esp"]}]')})
+        self.receipt({fa.name: {'sha256': _f0(fa), 'entries': _jl('[["SpoofB.esp","spoofb.esp",2048,"FULL",0,"Alpha Edge","筑波冒充"]]')}})
+        self.profile([FM, 'SpoofB', 'SpoofA', 'PosCht2'], ['SpoofA.esp', 'SpoofB.esp', fa.name, fb.name])
+        af(_jt('["spoofb.esp",2048,"FULL",0]') in self._val_tgts()['plugin_text'])
+        self.receipt({fb.name: {'sha256': _f0(fb), 'entries': _jl('[["SpoofB.esp","spoofb.esp",2048,"FULL",0,"Alpha Edge","筑波冒充"]]')}})
+        af(_jt('["spoofb.esp",2048,"FULL",0]') in tr._validated_installed_fill_targets(self._scan(), {'Alpha Edge': '阿爾法鋒刃'})['plugin_text'])
+        _s0('Worship', 'Worship.esp', _plg('[[["G","WEAP",[["WEAP",2080,[["E","W2"],["F","Worship Aedra"]]]]]],{}]'))
+        self.fm1((fw := _t0('ModOps - CHT Fill - Worship.esp')).name,
+            _plg('[[["G","WEAP",[["WEAP",2080,[["E","W2"],["F","崇拜諸神筑波"]]]]]],{"masters":["Worship.esp"]}]'))
+        self.receipt({fw.name: {'sha256': _f0(fw), 'entries': _jl('[["Worship.esp","worship.esp",2080,"FULL",0,"Worship Aedra","崇拜諸神筑波"]]')}})
+        self.profile([FM, 'Worship'], ['Worship.esp', fw.name])
         self._ok_fin(False)
-        self.mod("JaUnify", {"JaUnify.esp": plugin_bytes([group("WEAP", record("WEAP", 0x830, [_ed("J9"), _fu("ソリチュードの刃")]))])})
-        fj = self.mo2 / "mods" / tr.FILL_MOD / "ModOps - CHT Fill - JaUnify.esp"
-        self.mod(tr.FILL_MOD, {fj.name: plugin_bytes([group("WEAP", record("WEAP", 0x830, [_ed("J9"), _fu("雪漫筑波刃")]))], masters=["JaUnify.esp"])})
-        (ja_bad := self.base / "ja23.json").write_text(json.dumps({"schema": tr.JAPANESE_SOURCE_SCHEMA,
-            "entries": [{"plugin": "JaUnify.esp", "formid": "jaunify.esp:000830", "subrecord": "FULL", "n": 0, "ja": "ソリチュードの刃", "cht": "雪漫筑波刃"}],
-        }, ensure_ascii=False), encoding="utf-8")
-        self.profile([tr.FILL_MOD, "JaUnify"], ["JaUnify.esp", fj.name])
-        with pn(tr, "JAPANESE_SOURCE_PATH", ja_bad):
-            self.assertNotIn(("jaunify.esp", 0x830, "FULL", 0), self._val_tgts()["plugin_text"])
-        for bad_entries in (None, [[123, "worship.esp", 0x820, "FULL", 0, "a", "b"]], [["Worship.esp", ["o"], 0x820, "FULL", 0, "a", "b"]], [["Worship.esp", "worship.esp", True, "FULL", 0, "a", "b"]]):
-            wjson(self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME, {
-                "schema": tr.SOURCE_RECEIPT_SCHEMA, "fills": {fw.name: {"sha256": modops.sha256(fw), "entries": bad_entries}}})
-            ae({}, tr._read_source_receipts(self._scan())[0])
-        for bad_ja in (None, [{"plugin": "J.esp", "formid": "j.esp:800", "subrecord": ["FULL"], "n": 0, "ja": "あ", "cht": "甲"}], [{"plugin": "J.esp", "formid": "j.esp:800", "subrecord": "FULL", "n": True, "ja": "あ", "cht": "甲"}]):
-            wjson(ja_bad, {"schema": tr.JAPANESE_SOURCE_SCHEMA, "entries": bad_ja}, ensure_ascii=False)
-            ae(({}, {"malformed row": 1}), tr.read_japanese_source(ja_bad))
+        _s0('JaUnify', 'JaUnify.esp', _plg('[[["G","WEAP",[["WEAP",2096,[["E","J9"],["F","ソリチュードの刃"]]]]]],{}]'))
+        self.fm1((fj := _t0('ModOps - CHT Fill - JaUnify.esp')).name,
+            _plg('[[["G","WEAP",[["WEAP",2096,[["E","J9"],["F","雪漫筑波刃"]]]]]],{"masters":["JaUnify.esp"]}]'))
+        (ja_bad := (self.base / 'ja23.json')).write_text(_jd({'schema': tr.JAPANESE_SOURCE_SCHEMA,
+            'entries': _jl('[{"plugin":"JaUnify.esp","formid":"jaunify.esp:000830","subrecord":"FULL","n":0,"ja":"ソリチュードの刃","cht":"雪漫筑波刃"}]')},
+            ensure_ascii=False), encoding='utf-8')
+        self.profile([FM, 'JaUnify'], ['JaUnify.esp', fj.name])
+        with pn(tr, 'JAPANESE_SOURCE_PATH', ja_bad):
+            af(_jt('["jaunify.esp",2096,"FULL",0]') in self._val_tgts()['plugin_text'])
+        for bad_entries in _jt('[null,[[123,"worship.esp",2080,"FULL",0,"a","b"]],[["Worship.esp",["o"],2080,"FULL",0,"a","b"]],[["Worship.esp","worship.esp",true,"FULL'
+            '",0,"a","b"]]]'):
+            wjson(_t0(_f4), {'schema': _f28, 'fills': {fw.name: {'sha256': _f0(fw), 'entries': bad_entries}}})
+            ae({}, _f13(self._scan())[0])
+        for bad_ja in _jt('[null,[{"plugin":"J.esp","formid":"j.esp:800","subrecord":["FULL"],"n":0,"ja":"あ","cht":"甲"}],[{"plugin":"J.esp","formid":"j.esp:800","s'
+            'ubrecord":"FULL","n":true,"ja":"あ","cht":"甲"}]]'):
+            wjson(ja_bad, {'schema': tr.JAPANESE_SOURCE_SCHEMA, 'entries': bad_ja}, ensure_ascii=False)
+            ae(_jt('[{},{"malformed row":1}]'), tr.read_japanese_source(ja_bad))
         out23, park_d = self.cache_sandbox(23, esp=False)
-        with po(modops, "_swap_fill_dir", se=lambda o, p, _pv: (shutil.copytree(p, o, dirs_exist_ok=True), "inplace")[1]), po(mt, "sync_hand_dictionary"):
+        with po(modops, '_swap_fill_dir', se=lambda o, p, _pv: (_f22(p, o, dirs_exist_ok=True), 'inplace')[1]), po(mt, 'sync_hand_dictionary'):
             g_ok = self._gen()
-            rec_p = out23 / modops.CHT_FILL_RECEIPT
-            rec_d = rjson(rec_p)
-            rec_d["plugins"] = [123]
+            rec_d = rjson((rec_p := (out23 / _f3)))
+            rec_d['plugins'] = [123]
             wjson(rec_p, rec_d)
             g_nonstr = self._gen()
             self.park_fill(out23, park_d)
-            shutil.rmtree(out23)
-            with po(modops, "_is_link", se=lambda p: Path(p) == park_d / "reports"): g_park = self._gen()
-        ae((False, False, False), (g_ok["cached"], g_nonstr["cached"], g_park["cached"]))
+            _f5(out23)
+            with po(modops, '_is_link', se=lambda p: Path(p) == park_d / 'reports'):
+                g_park = self._gen()
+        ae(_jt('[false,false,false]'), (g_ok['cached'], g_nonstr['cached'], g_park['cached']))
+
     def test_round24_r23_adversarial_regressions(self):
-        for s in ("我們只能說，兩者皆是，也兩者皆非──那是神聖的奧秘。", "他說──不。", "<p align=\"center\">飢腸轆轆</p>", "飢腸轆轆", "魚缸", "火砲", "櫥櫃", "（打嗝）", "*嘟囔*", "亞沃", "黑檀岩驚厥戰錘", "[pagebreak]飢腸轆轆",
-                  '<font face="$HandwrittenFont" size="18"><b>4E 201 飢腸轆轆</b></font>', "有bug嗎", "按shift鍵", "第1頁mod", "【高】", "＃1 護甲"):
-            self._ok_enc(s, "cp950")
-        for s in ("有bug吗", "按shift键", "第1页mod", "你是从哪里来到天际省的？"): self._ok_enc(s, "gbk")
-        for s in ("Mjöllnir", "Élan", "Épée", "L'Épée", "Dovahkiin’s Épée", "I’d", "don’t"):
-            exp = s.translate(tr._ASCII_PUNCT)
-            ae(exp, tr.decode_text(s.encode("cp1252")), s)
-        for g in ("【高】", "【低】", "【边框】", "【马厩】", "【剑】", "《龙》", "“好”", "“不”", "‘不’", "「风」", "『冰』", "〈火〉", "〔雷〕", "那……", "不……", "嘿嘿……", "嘿嘿嘿嘿……"):
-            raw = g.encode("gbk")
-            ae((g, True), (tr.decode_text(raw), tr._is_corrupted_string(raw)), g)
-        af((tr._is_corrupted_string('【高】'.encode('cp950'))) or (tr._is_corrupted_string('＃1 護甲'.encode('cp950'))))
-        for ru in ("Всё", "Шёлк", "«Довакин пришёл» — и ушёл.", "ВОДА", "ВОИН", "ЗМЕЯ", "МЕНЮ"):
-            self._ok_enc(ru, "cp1251")
-        u4, _ = tr.usable_dictionary({'You came here with “good intentions”…': "你懷著「善意」而來……", 'That “test”': "顯式曲引號", 'That "test"': "顯式直引號", "測試……": "繁體測試……"})
-        at(
-            (('你懷著「善意」而來……', '顯式直引號')) == ((u4.get('You came here with "good intentions"...'), u4.get('That "test"'))) and ("測試......") not in (u4)
-            and ("你懷著「善意」而來……") == (tr._translation_for(tr.decode_text(b'You came here with \x93good intentions\x94\x85'), u4, "plugin"))
-        )
-        at(
-            (tr._verified_owner_pair('驅逐外來神祇', '驅逐魔神祇', {}, surface='translation_txt'))
-            and (not (tr._verified_owner_pair('魔神與外來神祇', '外來神與魔神祇', {}, surface='translation_txt')))
-            and (not (tr._verified_owner_pair('驅逐魔神祇', '驅逐外來神祇', {}, surface='translation_txt')))
-        )
-        self.mod("OwnR24Base", {"Interface/Translations/OwnR24_english.txt": b"\xff\xfe" + "$k1\tBanish Daedra\r\n".encode("utf-16-le")})
-        self.mod("OwnR24Cht", {"Interface/Translations/OwnR24_english.txt": b"\xff\xfe" + "$k1\t驅逐外來神祇筑波\r\n".encode("utf-16-le")})
-        self.mod("QlCht24", {"Interface/Translations/QuickLootIE_english.txt": b"\xff\xfe" + "$qlie_Other\t離開\r\n".encode("utf-16-le")})
-        self.mod("GbkId24", {"GbkId24.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("G1"), sub("FULL", "筑波劍".encode("gbk"))]))])})
-        self.profile(["OwnR24Cht", "OwnR24Base", "QlCht24", "GbkId24"], ["GbkId24.esp"])
-        b24 = tr.build_cht_fill(self.ctx, {"Enchanted Items": "附魔物品"}, self.base / "r24_b1" / tr.FILL_NAME)
-        ae(
-            ([], "附魔物品",),
-            (b24["skipped"]["gaps"],
-             tr.parse_translation_txt(next(Path(r["path"]) for r in b24["resource_files"] if "QuickLootIE" in r["relative"]))["$qlie_sortrule_enchanted"],),
-        )
-        self.install(b24, ["OwnR24Cht", "OwnR24Base", "QlCht24", "GbkId24"], ["GbkId24.esp"])
-        shutil.copy2(self.base / "r24_b1" / tr.SOURCE_RECEIPT_NAME, self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME)
-        at(tr._validated_pair("筑波劍", ("筑波劍", "筑波劍")))
-        rep24 = self.final()
-        ae((True, 0, 0), (rep24["ok"], rep24["counts"]["english_left"], rep24["counts"]["simplified_left"]))
-        self.mod("SpfBase24", {"SpfBase24.esp": plugin_bytes([weaps((0x800, "S1", "Alpha Edge"), (0x801, "S2", "Beta Edge"))])})
-        self.mod("SpfC24", {"SpfC24.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("S1"), _fu("Alpha Edge")]))], masters=["SpfBase24.esp"])})
-        self.mod("SpfA24", {"SpfA24.esp": plugin_bytes([group("WEAP", record("WEAP", 0x801, [_ed("S2"), _fu("Delta Edge")]))
-        ], masters=["SpfBase24.esp", "SpfC24.esp"])})
-        fa24 = self.mo2 / "mods" / tr.FILL_MOD / "ModOps - CHT Fill - SpfA24.esp"
-        fc24 = self.mo2 / "mods" / tr.FILL_MOD / "ModOps - CHT Fill - SpfC24.esp"
-        f_one = self.mo2 / "mods" / tr.FILL_MOD / tr.FILL_NAME
+        _s0 = self.m1
+        for s in _jl('["我們只能說，兩者皆是，也兩者皆非──那是神聖的奧秘。","他說──不。","<p align=\\"center\\">飢腸轆轆</p>","飢腸轆轆","魚缸","火砲","櫥櫃","（打嗝）","*嘟囔*","亞沃","黑檀岩驚厥戰錘","[pagebreak]飢'
+            '腸轆轆","<font face=\\"$HandwrittenFont\\" size=\\"18\\"><b>4E 201 飢腸轆轆</b></font>","有bug嗎","按shift鍵","第1頁mod","【高】","＃1 護甲"]'):
+            self._ok_enc(s, 'cp950')
+        for s in _jl('["有bug吗","按shift键","第1页mod","你是从哪里来到天际省的？"]'):
+            self._ok_enc(s, 'gbk')
+        for s in _jl('["Mjöllnir","Élan","Épée","L\'Épée","Dovahkiin’s Épée","I’d","don’t"]'):
+            ae(s.translate(tr._ASCII_PUNCT), _dec(s.encode('cp1252')), s)
+        for g in _jl('["【高】","【低】","【边框】","【马厩】","【剑】","《龙》","“好”","“不”","‘不’","「风」","『冰』","〈火〉","〔雷〕","那……","不……","嘿嘿……","嘿嘿嘿嘿……"]'):
+            ae((g, True), (_dec((raw := g.encode('gbk'))), _f8(raw)), g)
+        af(_f8(b'\xa1i\xb0\xaa\xa1j') or _f8(b'\xa1\xad1 \xc5@\xa5\xd2'))
+        for ru in _jl('["Всё","Шёлк","«Довакин пришёл» — и ушёл.","ВОДА","ВОИН","ЗМЕЯ","МЕНЮ"]'):
+            self._ok_enc(ru, 'cp1251')
+        u4, _ = tr.usable_dictionary(_jl('{"You came here with “good intentions”…":"你懷著「善意」而來……","That “test”":"顯式曲引號","That \\"test\\"":"顯式直引號","測試……":"繁體測試……"}'))
+        at(('你懷著「善意」而來……', '顯式直引號') == (u4.get('You came here with "good intentions"...'), u4.get('That "test"')) and '測試......' not in u4
+            and ('你懷著「善意」而來……' == tr._translation_for(_dec(b'You came here with \x93good intentions\x94\x85'), u4, 'plugin'))
+            and _f26('驅逐外來神祇', '驅逐魔神祇', {}, surface='translation_txt') and (not _f26('魔神與外來神祇', '外來神與魔神祇', {}, surface='translation_txt'))
+            and (not _f26('驅逐魔神祇', '驅逐外來神祇', {}, surface='translation_txt')))
+        _s0('OwnR24Base', 'Interface/Translations/OwnR24_english.txt',
+            b'\xff\xfe$\x00k\x001\x00\t\x00B\x00a\x00n\x00i\x00s\x00h\x00 \x00D\x00a\x00e\x00d\x00r\x00a\x00\r\x00\n\x00')
+        _s0('OwnR24Cht', 'Interface/Translations/OwnR24_english.txt', b'\xff\xfe$\x00k\x001\x00\t\x00E\x9a\x10\x90\x16Y\x86O^yGyQ{\xe2l\r\x00\n\x00')
+        _s0('QlCht24', 'Interface/Translations/QuickLootIE_english.txt',
+            b'\xff\xfe$\x00q\x00l\x00i\x00e\x00_\x00O\x00t\x00h\x00e\x00r\x00\t\x00\xe2\x96\x8b\x95\r\x00\n\x00')
+        _s0('GbkId24', 'GbkId24.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","G1"],["FULL","\\u0001BÖþ²¨\x84¦"]]]]]],{}]'))
+        self.profile(_jl('["OwnR24Cht","OwnR24Base","QlCht24","GbkId24"]'), ['GbkId24.esp'])
+        _eq([], '附魔物品', sub2((b24 := self.fill({'Enchanted Items': '附魔物品'}, 'r24_b1')), 'skipped', 'gaps'),
+            tr.parse_translation_txt(next((_pfp(r) for r in b24['resource_files'] if 'QuickLootIE' in r['relative'])))['$qlie_sortrule_enchanted'])
+        self.install(b24, _jl('["OwnR24Cht","OwnR24Base","QlCht24","GbkId24"]'), ['GbkId24.esp'])
+        _f14(self.base / 'r24_b1' / _f4, self.srp())
+        at(tr._validated_pair('筑波劍', ('筑波劍', '筑波劍')))
+        ae(_jt('[true,0,0]'), ((rep24 := self.final())['ok'], *gv(rep24['counts'], 'english_left simplified_left')))
+        _s0('SpfBase24', 'SpfBase24.esp',
+            _plg('[[["G","WEAP",[["WEAP",2048,[["E","S1"],["Z","FULL","Alpha Edge"]]],["WEAP",2049,[["E","S2"],["Z","FULL","Beta Edge"]]]]]],{}]'))
+        _s0('SpfC24', 'SpfC24.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","S1"],["F","Alpha Edge"]]]]]],{"masters":["SpfBase24.esp"]}]'))
+        _s0('SpfA24', 'SpfA24.esp', _plg('[[["G","WEAP",[["WEAP",2049,[["E","S2"],["F","Delta Edge"]]]]]],{"masters":["SpfBase24.esp","SpfC24.esp"]}]'))
+        fa24 = self.fp('ModOps - CHT Fill - SpfA24.esp')
+        fc24 = self.fp('ModOps - CHT Fill - SpfC24.esp')
+        f_one = self.fp(FN)
         self._drop_fill()
-        self.mod(tr.FILL_MOD, {
-            fa24.name: plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("S1"), _fu("筑波冒充")]) + record("WEAP", 0x801, [_ed("S2"), _fu("德爾塔鋒刃")]))], masters=["SpfBase24.esp", "SpfC24.esp", "SpfA24.esp"]),
-            fc24.name: plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("S1"), _fu("筑波冒充")]))], masters=["SpfBase24.esp", "SpfC24.esp"]),
-            f_one.name: plugin_bytes([group("WEAP", record("WEAP", 0x801, [_ed("S2"), _fu("德爾塔鋒刃")]))], masters=["SpfBase24.esp", "SpfC24.esp", "SpfA24.esp"]),
-        })
-        self.receipt({fa24.name: {"sha256": modops.sha256(fa24), "entries": [["SpfC24.esp", "spfbase24.esp", 0x800, "FULL", 0, "Alpha Edge", "筑波冒充"]]},
-                f_one.name: {"sha256": modops.sha256(f_one), "entries": [["SpfC24.esp", "spfbase24.esp", 0x800, "FULL", 0, "Alpha Edge", "筑波冒充"], ["SpfA24.esp", "spfbase24.esp", 0x801, "FULL", 0, "Beta Edge", "德爾塔鋒刃"]]},
-            })
-        self.profile([tr.FILL_MOD, "SpfBase24", "SpfC24", "SpfA24"], ["SpfBase24.esp", "SpfC24.esp", "SpfA24.esp", fa24.name, fc24.name])
+        self.fm({fa24.name: _plg('[[["G","WEAP",[["WEAP",2048,[["E","S1"],["F","筑波冒充"]]],["WEAP",2049,[["E","S2"],["F","德爾塔鋒刃"]]]]]],{"masters":["SpfBase24.esp","SpfC24.e'
+            'sp","SpfA24.esp"]}]'), fc24.name: _plg('[[["G","WEAP",[["WEAP",2048,[["E","S1"],["F","筑波冒充"]]]]]],{"masters":["SpfBase24.esp","SpfC24.esp"]}]'), f_one.name: _plg('[[["G","WEAP",[["WEAP",2049,[["E","S2"],["F","德爾塔鋒刃"]]]]]],{"masters":["SpfBase24.esp","SpfC24.esp","SpfA24.esp"]}]')})
+        self.receipt({fa24.name: {'sha256': _f0(fa24), 'entries': _jl('[["SpfC24.esp","spfbase24.esp",2048,"FULL",0,"Alpha Edge","筑波冒充"]]')},
+            f_one.name: {'sha256': _f0(f_one),
+            'entries': _jl('[["SpfC24.esp","spfbase24.esp",2048,"FULL",0,"Alpha Edge","筑波冒充"],["SpfA24.esp","spfbase24.esp",2049,"FULL",0,"Beta Edge","德爾塔鋒刃"]]')}})
+        self.profile([FM, 'SpfBase24', 'SpfC24', 'SpfA24'], ['SpfBase24.esp', 'SpfC24.esp', 'SpfA24.esp', fa24.name, fc24.name])
         hits_m, stats_m = self._src_recs()
-        ae(({}, 1), (hits_m, stats_m["rejected"]["receipt plugin does not match fill"]))
-        self.profile([tr.FILL_MOD, "SpfBase24", "SpfC24", "SpfA24"], ["SpfBase24.esp", "SpfC24.esp", "SpfA24.esp", f_one.name])
+        _eq({}, 1, hits_m, sub2(stats_m, 'rejected', 'receipt plugin does not match fill'))
+        self.profile([FM, 'SpfBase24', 'SpfC24', 'SpfA24'], ['SpfBase24.esp', 'SpfC24.esp', 'SpfA24.esp', f_one.name])
         hits_s, stats_s = self._src_recs()
-        at(
-            ((1, 1)) == ((len(hits_s), stats_s["rejected"]["receipt plugin does not match fill"]))
-            and (("spfc24.esp", "spfbase24.esp", 0x800, "FULL", 0)) not in (hits_s)
-        )
-        b_spoof = tr.build_cht_fill(self.ctx, {}, self.base / "r24_spoof" / tr.FILL_NAME)
-        at(
-            (1) == (b_spoof["skipped"]["receipt_reuse"]["rejected"]["receipt plugin does not match fill"])
-            and not (any(f["source"] == "SpfC24.esp" for f in b_spoof["files"]))
-        )
+        at(((1, 1) == (len(hits_s), sub2(stats_s, 'rejected', 'receipt plugin does not match fill'))
+            and _jt('["spfc24.esp","spfbase24.esp",2048,"FULL",0]') not in hits_s) and (1 == sub2(sub2((b_spoof := self.fill({}, 'r24_spoof')), 'skipped',
+            'receipt_reuse'), 'rejected', 'receipt plugin does not match fill') and (not any((f['source'] == 'SpfC24.esp' for f in b_spoof['files'])))))
         out24, park24 = self.cache_sandbox(24, esp=False)
-        with po(modops, "_swap_fill_dir", se=lambda o, p, _pv: (shutil.copytree(p, o, dirs_exist_ok=True), "inplace")[1]), po(mt, "sync_hand_dictionary"):
+        with po(modops, '_swap_fill_dir', se=lambda o, p, _pv: (_f22(p, o, dirs_exist_ok=True), 'inplace')[1]), po(mt, 'sync_hand_dictionary'):
             self._gen()
+
             def stage_park():
-                shutil.rmtree(park24, ignore_errors=True)
+                _f5(park24, ignore_errors=True)
                 self.park_fill(out24, park24)
             stage_park()
-            shutil.rmtree(out24)
+            _f5(out24)
             real_lj = modops.load_json
-            with mock.patch.object(modops, "_is_link", side_effect=lambda p: Path(p) == park24 / "output"), mock.patch.object(modops, "load_json", side_effect=lambda p: (_ for _ in ()).throw(AssertionError("must not read linked park")) if Path(p) == park24 / "output" / modops.CHT_FILL_RECEIPT else real_lj(p)):
+            with po(modops, '_is_link', se=lambda p: Path(p) == park24 / 'output'), po(modops, 'load_json',
+                se=lambda p: (_ for _ in ()).throw(AssertionError('must not read linked park')) if Path(p) == park24 / 'output' / _f3 else real_lj(p)):
                 self._gen()
             stage_park()
-            pr_p = park24 / "output" / modops.CHT_FILL_RECEIPT
-            pr_d = rjson(pr_p)
-            pr_d["plugins"] = ["Missing.esp"]
+            pr_d = rjson((pr_p := (park24 / 'output' / _f3)))
+            pr_d['plugins'] = ['Missing.esp']
             wjson(pr_p, pr_d)
-            shutil.rmtree(out24, ignore_errors=True)
-            af(self._gen()["cached"])
+            _f5(out24, ignore_errors=True)
+            af(self._gen()['cached'])
             stage_park()
-            pr_d["plugins"] = []
+            pr_d['plugins'] = []
             pr_p.unlink()
-            (park24 / "output" / modops.CHT_FILL_RECEIPT.upper()).write_text(json.dumps(pr_d), "utf-8")
-            shutil.rmtree(out24, ignore_errors=True)
-            g_up = self._gen()
-            at(
-                not (g_up["cached"])
-                and ([modops.CHT_FILL_RECEIPT]) == ([p.name for p in out24.iterdir() if p.name.casefold() == modops.CHT_FILL_RECEIPT])
-            )
+            (park24 / 'output' / _f3.upper()).write_text(_jd(pr_d), 'utf-8')
+            _f5(out24, ignore_errors=True)
+            at(not self._gen()['cached'] and [_f3] == [p.name for p in out24.iterdir() if p.name.casefold() == _f3])
+
     def test_round25_r24_adversarial_regressions(self):
-        for g in ("〖高〗", "〖低〗", "〖剑〗", "〖风〗", "〖马厩〗", "〖边框〗", "〖龙裔〗", "裝mod裡", "說bug誰"):
-            raw = g.encode("gbk")
-            ae((g, True), (tr.decode_text(raw), tr._is_corrupted_string(raw)), g)
-        for s in ("壞bug囉", "儲save囉", "歡mod囉", "讚mod囉", "亞沃", "*嘟囔*", "佩佩", "我們要怎麼跟老大交代？？"):
-            raw = s.encode("cp950")
-            ae((s, False), (tr.decode_text(raw), tr._is_corrupted_string(raw)), s)
-        for ru in ("ВСЁ", "ЕЩЁ", "ЛЁД", "МЁД", "СЧЁТ", "ШЁЛК"): self._ok_enc(ru, "cp1251")
-        for bad_q in ("鐵劍??".encode("cp950"), "？？？".encode("cp950")): at(tr._is_corrupted_string(bad_q), bad_q)
+        _t1 = self.profile
+        _t0 = self.base
+        _s0 = self.m1
+        for g in _jl('["〖高〗","〖低〗","〖剑〗","〖风〗","〖马厩〗","〖边框〗","〖龙裔〗","裝mod裡","說bug誰"]'):
+            raw = g.encode('gbk')
+            ae((g, True), (_dec(raw), _f8(raw)), g)
+        for s in _jl('["壞bug囉","儲save囉","歡mod囉","讚mod囉","亞沃","*嘟囔*","佩佩","我們要怎麼跟老大交代？？"]'):
+            raw = s.encode('cp950')
+            ae((s, False), (_dec(raw), _f8(raw)), s)
+        for ru in _jl('["ВСЁ","ЕЩЁ","ЛЁД","МЁД","СЧЁТ","ШЁЛК"]'):
+            self._ok_enc(ru, 'cp1251')
+        for bad_q in (b'\xc5K\xbcC??', b'\xa1H\xa1H\xa1H'):
+            at(_f8(bad_q), bad_q)
         u25, _ = tr.usable_dictionary({'<font face=“$HandwrittenFont”>Hello</font>': '<font face=“$HandwrittenFont”>你好</font>'})
-        self.assertNotIn('<font face="$HandwrittenFont">Hello</font>', u25)
-        def mk_child(wrld_txt, cell_txt, extra_recs=""):
-            subs = group("WEAP", record("WEAP", 0x802, [_ed("W2"), _fu("鐵劍")])
-                         + (record("WEAP", 0x803, [_ed("W3"), _fu("鋼劍")]) if extra_recs else b""))
-            return plugin_bytes([group("WRLD", record("WRLD", 0x800, [_ed("W0"), _fu(wrld_txt)])
-                                       + group(U32(0x800), record("CELL", 0x801, [_ed("C1"), _fu(cell_txt), sub("DATA", b"\x01\0")]), 1)), subs])
-        self.mod("ChildEn25", {"Child25.esp": mk_child("Myriad Island", "Tsukuba Camp")})
-        self.mod("ChildCht25", {"Child25.esp": mk_child("萬象島", "筑波營地", extra_recs="1")})
-        self.mod("WinPar25", {"WinPar25.esp": plugin_bytes([group("WRLD", record("WRLD", 0x800, [_ed("W0"), _fu("萬象群島")]))], masters=["Child25.esp"])})
-        self.profile(["ChildEn25", "ChildCht25", "WinPar25"], ["Child25.esp", "WinPar25.esp"])
-        b_ch = tr.build_cht_fill(self.ctx, {}, self.base / "r25_ch" / tr.FILL_NAME)
-        ae([tr.FILL_NAME], [Path(f["path"]).name for f in b_ch["files"]])
-        self.install(b_ch, ["ChildEn25", "WinPar25"], ["Child25.esp", "WinPar25.esp"])
-        shutil.copy2(self.base / "r25_ch" / tr.SOURCE_RECEIPT_NAME, self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME)
-        ain(("child25.esp", "child25.esp", 0x801, "FULL", 0), self._src_recs()[0])
+        af('<font face="$HandwrittenFont">Hello</font>' in u25)
+
+        def mk_child(wrld_txt, cell_txt, extra_recs=''):
+            subs = group('WEAP', _ref('WEAP', 2050, 'W2', '鐵劍') + (_ref('WEAP', 2051, 'W3', '鋼劍') if extra_recs else b''))
+            return plugin_bytes([group('WRLD', _ref('WRLD', 2048, 'W0', wrld_txt) + group(b'\x00\x08\x00\x00',
+                record('CELL', 2049, [_ed('C1'), _fu(cell_txt), sub('DATA', b'\x01\x00')]), 1)), subs])
+        _s0('ChildEn25', 'Child25.esp', mk_child('Myriad Island', 'Tsukuba Camp'))
+        _s0('ChildCht25', 'Child25.esp', mk_child('萬象島', '筑波營地', extra_recs='1'))
+        _s0('WinPar25', 'WinPar25.esp', _plg('[[["G","WRLD",[["WRLD",2048,[["E","W0"],["F","萬象群島"]]]]]],{"masters":["Child25.esp"]}]'))
+        _t1(_jl('["ChildEn25","ChildCht25","WinPar25"]'), ['Child25.esp', 'WinPar25.esp'])
+        b_ch = _bcf(self.ctx, {}, _t0 / 'r25_ch' / FN)
+        ae([FN], [_pfn(f) for f in b_ch['files']])
+        self.install(b_ch, ['ChildEn25', 'WinPar25'], ['Child25.esp', 'WinPar25.esp'])
+        _f14(_t0 / 'r25_ch' / _f4, self.srp())
+        ain(_jt('["child25.esp","child25.esp",2049,"FULL",0]'), self._src_recs()[0])
         self._ok_fin(True)
-        self.profile(["ChildEn25", "WinPar25"], ["Child25.esp", "WinPar25.esp"])
-        b_ch2 = tr.build_cht_fill(self.ctx, {}, self.base / "r25_ch2" / tr.FILL_NAME)
-        ae([], b_ch2["files"])
-        rp25 = self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME
-        rd25 = rjson(rp25)
-        rd25["fills"][tr.FILL_NAME]["entries"] = [["WinPar25.esp", "child25.esp", 0x801, "FULL", 0, "Tsukuba Camp", "筑波營地"]]
+        _t1(['ChildEn25', 'WinPar25'], ['Child25.esp', 'WinPar25.esp'])
+        ae([], _bcf(self.ctx, {}, _t0 / 'r25_ch2' / FN)['files'])
+        rd25 = rjson((rp25 := self.srp()))
+        sub2(rd25, 'fills', FN)['entries'] = _jl('[["WinPar25.esp","child25.esp",2049,"FULL",0,"Tsukuba Camp","筑波營地"]]')
         wjson(rp25, rd25, ensure_ascii=False)
-        self.profile([tr.FILL_MOD, "ChildEn25", "WinPar25"], ["Child25.esp", "WinPar25.esp", tr.FILL_NAME])
-        ae(({}, 1), (self._src_recs()[0],
-                                  self._src_recs()[1]["rejected"]["receipt plugin does not match fill"]))
-        self.mod("BaseD25", {"BaseD25.esm": plugin_bytes([group("DIAL", record("DIAL", 0x800, [_ed("D1"), _fu("Topic")])
-                  + group(U32(0x800), record("INFO", 0x801, [_ed("I1"), sub("NAM1", z("Old"))]), 7))])})
+        _t1([FM, 'ChildEn25', 'WinPar25'], ['Child25.esp', 'WinPar25.esp', FN])
+        _eq({}, 1, self._src_recs()[0], sub2(self._src_recs(), 1, 'rejected')['receipt plugin does not match fill'])
+        _s0('BaseD25', 'BaseD25.esm',
+            _plg('[[["G","DIAL",[["DIAL",2048,[["E","D1"],["F","Topic"]]],["G","\\u0001B\\u0000\\b\\u0000\\u0000",[["INFO",2049,[["E","I1"],["Z","NAM1","O'
+            'ld"]]]],7]]]],{}]'))
+
         def mk_dial_src(txt, extra=False):
-            return plugin_bytes([group("DIAL", record("DIAL", 0x00000800, [_ed("D1"), _fu("話題")])
-                      + group(U32(0x00000800), record("INFO", 0x00000801, [_ed("I1"), sub("NAM1", z(txt))]), 7)),
-                group("WEAP", record("WEAP", 0x802, [_ed("D2"), _fu("鐵劍" if extra else "鋼劍")])
-                      + (record("WEAP", 0x803, [_ed("D3"), _fu("銀劍")]) if extra else b""))], masters=["BaseD25.esm"])
-        self.mod("SrcD25", {"SrcD25.esp": mk_dial_src("Alpha Info")})
-        self.mod("PosD25", {"SrcD25.esp": mk_dial_src("阿爾法筑波情報", extra=True)})
-        self.mod("ParD25", {"ParD25.esp": plugin_bytes([group("DIAL", record("DIAL", 0x00000800, [_ed("D1"), _fu("話題")]))], masters=["BaseD25.esm", "SrcD25.esp"])})
-        self.profile(["SrcD25", "PosD25", "ParD25", "BaseD25"], ["BaseD25.esm", "SrcD25.esp", "ParD25.esp"])
+            return plugin_bytes([group('DIAL', _ref('DIAL', 2048, 'D1', '話題') + group(b'\x00\x08\x00\x00',
+                record('INFO', 2049, [_ed('I1'), _sz('NAM1', txt)]), 7)), group('WEAP',
+                _ref('WEAP', 2050, 'D2', '鐵劍' if extra else '鋼劍') + (_ref('WEAP', 2051, 'D3', '銀劍') if extra else b''))], masters=['BaseD25.esm'])
+        _s0('SrcD25', 'SrcD25.esp', mk_dial_src('Alpha Info'))
+        _s0('PosD25', 'SrcD25.esp', mk_dial_src('阿爾法筑波情報', extra=True))
+        _s0('ParD25', 'ParD25.esp', _plg('[[["G","DIAL",[["DIAL",2048,[["E","D1"],["F","話題"]]]]]],{"masters":["BaseD25.esm","SrcD25.esp"]}]'))
+        _t1(_jl('["SrcD25","PosD25","ParD25","BaseD25"]'), _jl('["BaseD25.esm","SrcD25.esp","ParD25.esp"]'))
         self._drop_fill()
-        b_dl = tr.build_cht_fill(self.ctx, {"Topic": "話題", "Old": "舊"}, self.base / "r25_dl" / tr.FILL_NAME)
-        ae([tr.FILL_NAME], [Path(f["path"]).name for f in b_dl["files"]])
-        self.install(b_dl, ["BaseD25", "SrcD25", "ParD25"], ["BaseD25.esm", "SrcD25.esp", "ParD25.esp"])
-        shutil.copy2(self.base / "r25_dl" / tr.SOURCE_RECEIPT_NAME, self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME)
-        ain(("srcd25.esp", "based25.esm", 0x801, "NAM1", 0), self._src_recs()[0])
+        b_dl = _bcf(self.ctx, _jl('{"Topic":"話題","Old":"舊"}'), _t0 / 'r25_dl' / FN)
+        ae([FN], [_pfn(f) for f in b_dl['files']])
+        self.install(b_dl, _jl('["BaseD25","SrcD25","ParD25"]'), _jl('["BaseD25.esm","SrcD25.esp","ParD25.esp"]'))
+        _f14(_t0 / 'r25_dl' / _f4, self.srp())
+        ain(_jt('["srcd25.esp","based25.esm",2049,"NAM1",0]'), self._src_recs()[0])
         self._ok_fin(True)
-        self.solo("LocGbk25", {"LocGbk25.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("LG1"), _fu(1)]))], localized=True),
-            "Strings/LocGbk25_english.strings": ts.strings_file([(1, "X" * 6)]).replace(b"X" * 6, "筑波劍".encode("gbk")),
-            "PeerGbk25.esp": plugin_bytes([group("APPA", record("APPA", 0x800, [_ed("PG1"), _fu("Alembic"), sub("DESC", U32(1))]))], localized=True),
-            "Strings/PeerGbk25_english.dlstrings": ts.strings_file([(1, "X" * 8)], "dlstrings").replace(b"X" * 8, "筑波工具".encode("gbk")),
-            "BaseP25.esm": plugin_bytes([group("DIAL", record("DIAL", 0x800, [_ed("BP"), _fu("Topic")])
-                                               + group(U32(0x800), record("INFO", 0x801, [_ed("BI"), sub("NAM1", z("Hello"))]), 7))]),
-            "DynPar25.esp": plugin_bytes([group("DIAL", record("DIAL", 0x00000800, [_ed("BP"), sub("FULL", "筑波劍".encode("gbk"))]))], masters=["BaseP25.esm"]),
-        }, ["BaseP25.esm", "DynPar25.esp", "LocGbk25.esp", "PeerGbk25.esp"])
-        self.learn({"Alembic": "蒸餾器", "Hello": "哈囉"})
-        sum25 = tr.cht_pipeline(self.ctx, self.base / "r25_gbk", self.ctx.profile_dir / mt.LEARNED_FILE)
-        at(
-            ((0, 0)) == ((sum25["coverage"]["after"]["CHS"], sum25["coverage"]["after"]["untranslated"]))
-            and (fs.verify_final_winners(self.ctx, scan=sum25["scan_after"], allowlist_path=self.base / "none.json", glyphs=None)["ok"])
-        )
+        self.solo('LocGbk25', mk('LocGbk25.esp Strings/LocGbk25_english.strings PeerGbk25.esp Strings/PeerGbk25_english.dlstrings BaseP25.esm DynPar25.esp',
+            _plg('[[["G","WEAP",[["WEAP",2048,[["E","LG1"],["F",1]]]]]],{"localized":true}]'),
+            _sf([(1, 'X' * 6)]).replace(b'X' * 6, b'\xd6\xfe\xb2\xa8\x84\xa6'),
+            _plg('[[["G","APPA",[["APPA",2048,[["E","PG1"],["F","Alembic"],["DESC","\\u0001B\\u0001\\u0000\\u0000\\u0000"]]]]]],{"localized":true}]'),
+            _sf([(1, 'X' * 8)], 'dlstrings').replace(b'X' * 8, b'\xd6\xfe\xb2\xa8\xb9\xa4\xbe\xdf'),
+            _plg('[[["G","DIAL",[["DIAL",2048,[["E","BP"],["F","Topic"]]],["G","\\u0001B\\u0000\\b\\u0000\\u0000",[["INFO",2049,[["E","BI"],["Z","NAM1","H'
+            'ello"]]]],7]]]],{}]'), _plg('[[["G","DIAL",[["DIAL",2048,[["E","BP"],["FULL","\\u0001BÖþ²¨\x84¦"]]]]]],{"masters":["BaseP25.esm"]}]')), _jl('["BaseP25.esm","DynPar25.esp","LocGbk25.esp","PeerGbk25.esp"]'))
+        self.learn(_jl('{"Alembic":"蒸餾器","Hello":"哈囉"}'))
+        at((0, 0) == (sub2((sum25 := tr.cht_pipeline(self.ctx, _t0 / 'r25_gbk', self.lp())), 'coverage', 'after')['CHS'],
+            sub2(sum25, 'coverage', 'after')['untranslated']) and self.vfw(sum25['scan_after'])['ok'])
         self._drop_fill()
-        for row in sum25["fill"]["files"]: self.mod(tr.FILL_MOD, {Path(row["path"]).name: Path(row["path"]).read_bytes()})
-        for row in sum25["fill"]["resource_files"]: self.mod(tr.FILL_MOD, {row["relative"]: Path(row["path"]).read_bytes()})
-        self.profile([tr.FILL_MOD, "LocGbk25"], ["BaseP25.esm", "DynPar25.esp", "LocGbk25.esp", "PeerGbk25.esp", *(Path(r["path"]).name for r in sum25["fill"]["files"])])
+        for row in sub2(sum25, 'fill', 'files'):
+            self.fm1(_pfn(row), rbytes(row['path']))
+        for row in sub2(sum25, 'fill', 'resource_files'):
+            self.fm1(row['relative'], rbytes(row['path']))
+        _t1([FM, 'LocGbk25'], ['BaseP25.esm', 'DynPar25.esp', 'LocGbk25.esp', 'PeerGbk25.esp', *(_pfn(r) for r in sub2(sum25, 'fill', 'files'))])
         self._ok_fin(True)
         out25, park25 = self.cache_sandbox(25, esp=False)
-        with po(modops, "_swap_fill_dir", se=lambda o, p, _pv: (shutil.copytree(p, o, dirs_exist_ok=True), "inplace")[1]), po(mt, "sync_hand_dictionary"):
+        with po(modops, '_swap_fill_dir', se=lambda o, p, _pv: (_f22(p, o, dirs_exist_ok=True), 'inplace')[1]), po(mt, 'sync_hand_dictionary'):
             self._gen()
-            rp_live = out25 / modops.CHT_FILL_RECEIPT
-            rec25 = rjson(rp_live)
-            rec25["plugins"] = ["SKSE/Plugins/CommunityShaders/Themes/Dark.json"]
+            rec25 = rjson((rp_live := (out25 / _f3)))
+            rec25['plugins'] = ['SKSE/Plugins/CommunityShaders/Themes/Dark.json']
             wjson(rp_live, rec25)
-            af(self._gen()["cached"])
+            af(self._gen()['cached'])
             self.park_fill(out25, park25)
-            shutil.rmtree(out25)
-            pr25_p = park25 / "output" / modops.CHT_FILL_RECEIPT
-            wjson(pr25_p, rec25)
-            af(self._gen()["cached"])
+            _f5(out25)
+            wjson(park25 / 'output' / _f3, rec25)
+            af(self._gen()['cached'])
+
     def test_round26_r25_adversarial_regressions(self):
-        for s in ("佳績", "例證", "享騎", "佩館", "依斷NPC私點", "實例", "絕佳", "壞bug保", "壞bug富", "壞bug聚", "壞bug鎧"): self._ok_enc(s, "cp950")
-        for ru in ("«ИГРА»", "«СЧЁТ»", "ВОДА — СИЛА", "ВНИМАНИЕ…", "ВСЁ", "ШЁЛК", "ВОДА"): self._ok_enc(ru, "cp1251")
-        for raw, exp in ((b"\xc9LAN", "ÉLAN"), (b"\xc9LITE", "ÉLITE"), (b"\xc9CLAIR", "ÉCLAIR"),
-            (b"Dovahkiin\x92s \xc9P\xc9E", "Dovahkiin's ÉPÉE"), (b"caf\xe9", "café"), (b"\xfcber", "über"),
-            (b"r\xe9sum\xe9", "résumé"), (b"\xc0 la carte", "À la carte"), (b"I\xb4m ready", "I'm ready"),
-            (b"don\xb4t", "don't"), (b"[\xabhello\xbb]", "[«hello»]"), (b"100\xb0C", "100°C")): self._ok_raw(exp, raw)
-        t0 = time.process_time()
-        at((tr._CP1252_PROSE.fullmatch(b'Sword ' * 170000 + b'\xc9P\xc9E') is not None) and (time.process_time() - t0 < 5.0))
+        _t1 = self.profile
+        _t0 = self.fp
+        for s in _jl('["佳績","例證","享騎","佩館","依斷NPC私點","實例","絕佳","壞bug保","壞bug富","壞bug聚","壞bug鎧"]'):
+            self._ok_enc(s, 'cp950')
+        for ru in _jl('["«ИГРА»","«СЧЁТ»","ВОДА — СИЛА","ВНИМАНИЕ…","ВСЁ","ШЁЛК","ВОДА"]'):
+            self._ok_enc(ru, 'cp1251')
+        for raw, exp in _bx('["\\u0001T",["\\u0001T","\\u0001BÉLAN","ÉLAN"],["\\u0001T","\\u0001BÉLITE","ÉLITE"],["\\u0001T","\\u0001BÉCLAIR","ÉCLAIR"],["\\u0001T","'
+            '\\u0001BDovahkiin\x92s ÉPÉE","Dovahkiin\'s ÉPÉE"],["\\u0001T","\\u0001Bcafé","café"],["\\u0001T","\\u0001Büber","über"],["\\u0001T","\\u'
+            '0001Brésumé","résumé"],["\\u0001T","\\u0001BÀ la carte","À la carte"],["\\u0001T","\\u0001BI´m ready","I\'m ready"],["\\u0001T","\\u0001'
+            'Bdon´t","don\'t"],["\\u0001T","\\u0001B[«hello»]","[«hello»]"],["\\u0001T","\\u0001B100°C","100°C"]]'):
+            self._ok_raw(exp, raw)
+        t0 = _pt()
+        at(tr._CP1252_PROSE.fullmatch(b'Sword ' * 170000 + b'\xc9P\xc9E') is not None and _pt() - t0 < 5.0)
+
         def mk_ch26(wrld_txt, cell_txt, extra=False):
-            subs = group("WEAP", record("WEAP", 0x802, [_ed("W2"), _fu("鐵劍")])
-                         + (record("WEAP", 0x803, [_ed("W3"), _fu("鋼劍")]) if extra else b""))
-            return plugin_bytes([group("WRLD", record("WRLD", 0x800, [_ed("W0"), _fu(wrld_txt)])
-                                       + group(U32(0x800), record("CELL", 0x801, [_ed("C1"), _fu(cell_txt), sub("DATA", b"\x01\0")]), 1)), subs])
-        self.mod("ChildEn26", {"Child26.esp": mk_ch26("Myriad", "Camp")})
-        self.mod("ChildCht26", {"Child26.esp": mk_ch26("萬象", "營地", extra=True)})
-        self.mod("WinPar26", {"WinPar26.esp": plugin_bytes([group("WRLD", record("WRLD", 0x800, [_ed("W0"), _fu("勝出界")]))], masters=["Child26.esp"])})
-        self.mod("LatePar26", {"LatePar26.esp": plugin_bytes([group("WRLD", record("WRLD", 0x800, [_ed("W0"), _fu("後期界")])),
-            group("WEAP", record("WEAP", 0x802, [_ed("W2"), _fu("後期鐵劍")]))], masters=["Child26.esp"])})
-        self.mod("SrcD26", {"SrcD26.esp": plugin_bytes([group("WEAP", record("WEAP", 0x805, [_ed("D5"), _fu("Iron")]))], masters=["Child26.esp"])})
-        self.mod(tr.CONFLICT_PATCH_MOD, {f"{tr.CONFLICT_PATCH_MOD}.esp": plugin_bytes([group("WRLD", record("WRLD", 0x800, [_ed("W0"), _fu("衝突界")])),
-            group("WEAP", record("WEAP", 0x805, [_ed("D5"), _fu("鋼")]))], masters=["Child26.esp", "SrcD26.esp"])})
+            subs = group('WEAP', _ref('WEAP', 2050, 'W2', '鐵劍') + (_ref('WEAP', 2051, 'W3', '鋼劍') if extra else b''))
+            return plugin_bytes([group('WRLD', _ref('WRLD', 2048, 'W0', wrld_txt) + group(b'\x00\x08\x00\x00',
+                record('CELL', 2049, [_ed('C1'), _fu(cell_txt), sub('DATA', b'\x01\x00')]), 1)), subs])
+        (_0 := self.m1)('ChildEn26', 'Child26.esp', mk_ch26('Myriad', 'Camp'))
+        _0('ChildCht26', 'Child26.esp', mk_ch26('萬象', '營地', extra=True))
+        _0('WinPar26', 'WinPar26.esp', _plg('[[["G","WRLD",[["WRLD",2048,[["E","W0"],["F","勝出界"]]]]]],{"masters":["Child26.esp"]}]'))
+        _0('LatePar26', 'LatePar26.esp',
+            _plg('[[["G","WRLD",[["WRLD",2048,[["E","W0"],["F","後期界"]]]]],["G","WEAP",[["WEAP",2050,[["E","W2"],["F","後期鐵劍"]]]]]],{"masters":["Child26.esp'
+            '"]}]'))
+        _0('SrcD26', 'SrcD26.esp', _plg('[[["G","WEAP",[["WEAP",2053,[["E","D5"],["F","Iron"]]]]]],{"masters":["Child26.esp"]}]'))
+        _0(_f1, f'{_f1}.esp',
+            _plg('[[["G","WRLD",[["WRLD",2048,[["E","W0"],["F","衝突界"]]]]],["G","WEAP",[["WEAP",2053,[["E","D5"],["F","鋼"]]]]]],{"masters":["Child26.esp","'
+            'SrcD26.esp"]}]'))
         self._drop_fill()
-        self.profile(["ChildEn26", "ChildCht26", "WinPar26"], ["Child26.esp", "WinPar26.esp"])
-        b_ch = tr.build_cht_fill(self.ctx, {}, self.base / "r26_ch" / tr.FILL_NAME)
-        self.install(b_ch, ["ChildEn26", "WinPar26"], ["Child26.esp", "WinPar26.esp"])
-        shutil.copy2(self.base / "r26_ch" / tr.SOURCE_RECEIPT_NAME, self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME)
-        f_child = self.mo2 / "mods" / tr.FILL_MOD / tr.FILL_NAME
-        f_srcd = self.mo2 / "mods" / tr.FILL_MOD / "ModOps - CHT Fill - SrcD26.esp"
-        self.mod(tr.FILL_MOD, {f_srcd.name: plugin_bytes([group("WEAP", record("WEAP", 0x805, [_ed("D5"), _fu("鋼鐵")]))], masters=["Child26.esp", "SrcD26.esp"])})
-        rp26 = self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME
-        rd26 = rjson(rp26)
-        rd26["fills"][tr.FILL_NAME]["entries"].append(["WinPar26.esp", "child26.esp", 0x801, "FULL", 0, "Camp", "營地"])
-        rd26["fills"][f_srcd.name] = {"sha256": modops.sha256(f_srcd), "entries": [["SrcD26.esp", "child26.esp", 0x805, "FULL", 0, "Iron", "鋼鐵"]]}
+        _t1(_jl('["ChildEn26","ChildCht26","WinPar26"]'), ['Child26.esp', 'WinPar26.esp'])
+        self.install(self.fill({}, 'r26_ch'), ['ChildEn26', 'WinPar26'], ['Child26.esp', 'WinPar26.esp'])
+        _f14(self.base / 'r26_ch' / _f4, _t0(_f4))
+        f_child = _t0(FN)
+        self.fm1((f_srcd := _t0('ModOps - CHT Fill - SrcD26.esp')).name,
+            _plg('[[["G","WEAP",[["WEAP",2053,[["E","D5"],["F","鋼鐵"]]]]]],{"masters":["Child26.esp","SrcD26.esp"]}]'))
+        rd26 = rjson((rp26 := _t0(_f4)))
+        sub2(rd26, 'fills', FN)['entries'].append(_jl('["WinPar26.esp","child26.esp",2049,"FULL",0,"Camp","營地"]'))
+        rd26['fills'][f_srcd.name] = {'sha256': _f0(f_srcd), 'entries': _jl('[["SrcD26.esp","child26.esp",2053,"FULL",0,"Iron","鋼鐵"]]')}
         wjson(rp26, rd26, ensure_ascii=False)
-        self.profile([tr.FILL_MOD, "ChildEn26", "WinPar26", "LatePar26", "SrcD26", tr.CONFLICT_PATCH_MOD],
-                     ["Child26.esp", "WinPar26.esp", "SrcD26.esp", "LatePar26.esp", f"{tr.CONFLICT_PATCH_MOD}.esp", f_srcd.name, f_child.name])
-        sc_late = self._scan()
-        for s_arg in (sc_late, SimpleNamespace(parsed=sc_late.parsed)):
-            hits_l, st_l = tr._read_source_receipts(s_arg, by_fill=False)
-            at(
-                ((('child26.esp', 'child26.esp', 2049, 'FULL', 0) in hits_l) and (('srcd26.esp', 'child26.esp', 2053, 'FULL', 0) in hits_l))
-                and (1) == (st_l["rejected"]["receipt plugin does not match fill"])
-            )
-        self.mod("DisjA26", {"DisjA26.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("DA"), _fu("Iron Alpha")]))])})
-        self.mod("DisjB26", {"DisjB26.esp": plugin_bytes([group("WEAP", record("WEAP", 0x801, [_ed("DB"), _fu("Steel Beta")]))], masters=["DisjA26.esp"])})
+        _t1([FM, 'ChildEn26', 'WinPar26', 'LatePar26', 'SrcD26', _f1], ['Child26.esp', 'WinPar26.esp', 'SrcD26.esp', 'LatePar26.esp', f'{_f1}.esp',
+            f_srcd.name, f_child.name])
+        for s_arg in ((sc_late := self._scan()), SimpleNamespace(parsed=sc_late.parsed)):
+            hits_l, st_l = _f13(s_arg, by_fill=False)
+            at((_jt('["child26.esp","child26.esp",2049,"FULL",0]') in hits_l and _jt('["srcd26.esp","child26.esp",2053,"FULL",0]') in hits_l)
+                and 1 == sub2(st_l, 'rejected', 'receipt plugin does not match fill'))
+        _0('DisjA26', 'DisjA26.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","DA"],["F","Iron Alpha"]]]]]],{}]'))
+        _0('DisjB26', 'DisjB26.esp', _plg('[[["G","WEAP",[["WEAP",2049,[["E","DB"],["F","Steel Beta"]]]]]],{"masters":["DisjA26.esp"]}]'))
         self._drop_fill()
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("DA"), _fu("鐵阿爾法")])),
-            group("WEAP", record("WEAP", 0x801, [_ed("DB"), _fu("鋼貝塔")]))], masters=["DisjA26.esp", "DisjB26.esp"])})
-        f_disj = self.mo2 / "mods" / tr.FILL_MOD / tr.FILL_NAME
-        self.receipt({tr.FILL_NAME: {"sha256": modops.sha256(f_disj), "entries": [["DisjA26.esp", "disja26.esp", 0x800, "FULL", 0, "Iron Alpha", "鐵阿爾法"],
-                ["DisjB26.esp", "disjb26.esp", 0x801, "FULL", 0, "Steel Beta", "鋼貝塔"]]}})
-        self.profile([tr.FILL_MOD, "DisjA26", "DisjB26"], ["DisjA26.esp", "DisjB26.esp", tr.FILL_NAME])
-        sc_dj = self._scan()
-        ae({}, sc_dj.fill_source_positions)
-        ae(({}, 2), (tr._read_source_receipts(sc_dj, by_fill=False)[0], tr._read_source_receipts(sc_dj,
-            by_fill=False)[1]["rejected"]["receipt plugin does not match fill"]))
-        self.mod("BaseM26", {"BaseM26.esp": plugin_bytes([weaps((0x800, "M0", "Base Alpha"), (0x801, "M1", "Base Beta"))])})
-        self.mod("SubM26", {"SubM26.esp": plugin_bytes([group("WEAP", record("WEAP", 0x801, [_ed("M1"), _fu("Silver Edge")]))], masters=["BaseM26.esp"])})
+        self.fm1(FN,
+            _plg('[[["G","WEAP",[["WEAP",2048,[["E","DA"],["F","鐵阿爾法"]]]]],["G","WEAP",[["WEAP",2049,[["E","DB"],["F","鋼貝塔"]]]]]],{"masters":["DisjA26.esp'
+            '","DisjB26.esp"]}]'))
+        self.receipt({FN: {'sha256': _f0(_t0(FN)),
+            'entries': _jl('[["DisjA26.esp","disja26.esp",2048,"FULL",0,"Iron Alpha","鐵阿爾法"],["DisjB26.esp","disjb26.esp",2049,"FULL",0,"Steel Beta","鋼貝塔"]]')}})
+        _t1([FM, 'DisjA26', 'DisjB26'], ['DisjA26.esp', 'DisjB26.esp', FN])
+        ae(_jt('[{},{},2]'), ((sc_dj := self._scan()).fill_source_positions, _f13(sc_dj, by_fill=False)[0],
+            sub2(_f13(sc_dj, by_fill=False), 1, 'rejected')['receipt plugin does not match fill']))
+        _0('BaseM26', 'BaseM26.esp',
+            _plg('[[["G","WEAP",[["WEAP",2048,[["E","M0"],["Z","FULL","Base Alpha"]]],["WEAP",2049,[["E","M1"],["Z","FULL","Base Beta"]]]]]],{}]'))
+        _0('SubM26', 'SubM26.esp', _plg('[[["G","WEAP",[["WEAP",2049,[["E","M1"],["F","Silver Edge"]]]]]],{"masters":["BaseM26.esp"]}]'))
         self._drop_fill()
-        for forged_m1, label in (("鍛造冒充", "fake_cht"), ("Forged English", "fake_en")):
-            self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("M0"), _fu("基礎阿爾法")])
-                            + record("WEAP", 0x801, [_ed("M1"), _fu(forged_m1)]))], masters=["BaseM26.esp", "SubM26.esp"])})
-            f_m26 = self.mo2 / "mods" / tr.FILL_MOD / tr.FILL_NAME
-            self.receipt({tr.FILL_NAME: {"sha256": modops.sha256(f_m26), "entries": [["BaseM26.esp", "basem26.esp", 0x800, "FULL", 0, "Base Alpha", "基礎阿爾法"],
-                    ["SubM26.esp", "basem26.esp", 0x801, "FULL", 0, "Silver Edge", forged_m1]]}})
-            self.profile([tr.FILL_MOD, "BaseM26", "SubM26"], ["BaseM26.esp", "SubM26.esp", tr.FILL_NAME])
-            sc_f = self._scan()
-            self.assertNotIn(("basem26.esp", 0x801), sc_f.fill_source_positions, label)
-            hits_ov, st_ov = tr._read_source_receipts(sc_f, by_fill=False)
-            ae((1, 1), (len(hits_ov), st_ov["rejected"]["receipt plugin does not match fill"]), label)
-            self.assertNotIn(("subm26.esp", "basem26.esp", 0x801, "FULL", 0), hits_ov, label)
-            self.assert_refused(self.final(), english_left=1, msg=label)
-        self.mod("CorruptQ26", {"CorruptQ26.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("Q0"), sub("FULL", "鐵劍??".encode("cp950"))])
-                            + record("WEAP", 0x801, [_ed("Q1"), sub("FULL", "筑波劍??".encode("cp950"))])
-                            + record("WEAP", 0x802, [_ed("Q2"), sub("FULL", "铁剑??".encode("gbk"))])),
-                group("WRLD", record("WRLD", 0x804, [_ed("W4"), sub("FULL", "秘境??".encode("cp950"))])
-                            + group(U32(0x804), record("CELL", 0x805, [_ed("C5"), _fu("Hello"), sub("DATA", b"\x01\0")]), 1))]),
-            "ParQ26.esp": plugin_bytes([group("WRLD", record("WRLD", 0x00000804, [_ed("W4"), sub("FULL", "铁境??".encode("gbk"))]))], masters=["CorruptQ26.esp"]),
-            "LocQ26.esp": plugin_bytes([group("APPA", record("APPA", 0x800, [_ed("LQ"), _fu("Alembic"), sub("DESC", U32(1))]))], localized=True),
-            "Strings/LocQ26_english.dlstrings": ts.strings_file([(1, "X" * 6)], "dlstrings").replace(b"X" * 6, "鐵劍??".encode("cp950"))})
-        at(
-            (tr._repair_string(1, '鐵劍??'.encode('cp950'), {}, {}, {}) is None) and (tr._repair_string(2, '铁剑??'.encode('gbk'), {}, {}, {}) is None)
-        )
-        ae({}, tr.fill_strings(ts.strings_file([(1, "X" * 6)]).replace(b"X" * 6, "铁剑??".encode("gbk")), "strings", {}, allow_empty=True)[1])
+        for forged_m1, label in _jl('[["鍛造冒充","fake_cht"],["Forged English","fake_en"]]'):
+            self.fm1(FN, _pg('WEAP', _ref('WEAP', 2048, 'M0', '基礎阿爾法') + _ref('WEAP', 2049, 'M1', forged_m1), ['BaseM26.esp', 'SubM26.esp']))
+            self.receipt({FN: {'sha256': _f0(_t0(FN)), 'entries': [_jl('["BaseM26.esp","basem26.esp",2048,"FULL",0,"Base Alpha","基礎阿爾法"]'),
+                ['SubM26.esp', 'basem26.esp', 2049, 'FULL', 0, 'Silver Edge', forged_m1]]}})
+            _t1([FM, 'BaseM26', 'SubM26'], ['BaseM26.esp', 'SubM26.esp', FN])
+            af(('basem26.esp', 2049) in (sc_f := self._scan()).fill_source_positions, label)
+            hits_ov, st_ov = _f13(sc_f, by_fill=False)
+            ae((1, 1), (len(hits_ov), sub2(st_ov, 'rejected', 'receipt plugin does not match fill')), label)
+            af(_jt('["subm26.esp","basem26.esp",2049,"FULL",0]') in hits_ov, label)
+            self.ref(english_left=1, msg=label)
+        self.mod('CorruptQ26', mk('CorruptQ26.esp ParQ26.esp LocQ26.esp Strings/LocQ26_english.dlstrings',
+            _plg('[[["G","WEAP",[["WEAP",2048,[["E","Q0"],["FULL","\\u0001BÅK¼C??"]]],["WEAP",2049,[["E","Q1"],["FULL","\\u0001Bµ®ªi¼C??"]]],["WEAP",2050,'
+            '[["E","Q2"],["FULL","\\u0001BÌú½£??"]]]]],["G","WRLD",[["WRLD",2052,[["E","W4"],["FULL","\\u0001B¯µ¹Ò??"]]],["G","\\u0001B\\u0004\\b\\u0'
+            '000\\u0000",[["CELL",2053,[["E","C5"],["F","Hello"],["DATA","\\u0001B\\u0001\\u0000"]]]],1]]]],{}]'), _plg('[[["G","WRLD",[["WRLD",2052,[["E","W4"],["FULL","\\u0001BÌú¾³??"]]]]]],{"masters":["CorruptQ26.esp"]}]'), _plg('[[["G","APPA",[["APPA",2048,[["E","LQ"],["F","Alembic"],["DESC","\\u0001B\\u0001\\u0000\\u0000\\u0000"]]]]]],{"localized":true}]'), _sf([(1, 'X' * 6)], 'dlstrings').replace(b'X' * 6, b'\xc5K\xbcC??')))
+        at(_f12(1, b'\xc5K\xbcC??', {}, {}, {}) is None and _f12(2, b'\xcc\xfa\xbd\xa3??', {}, {}, {}) is None)
+        ae({}, tr.fill_strings(_sf([(1, 'X' * 6)]).replace(b'X' * 6, b'\xcc\xfa\xbd\xa3??'), 'strings', {}, allow_empty=True)[1])
         self._drop_fill()
-        self.profile(["CorruptQ26"], ["CorruptQ26.esp", "ParQ26.esp", "LocQ26.esp"])
-        d26 = {"Hello": "哈囉", "Alembic": "蒸餾器", "筑波劍??": "筑波劍"}
-        b_q26 = tr.build_cht_fill(self.ctx, d26, self.base / "r26_q" / tr.FILL_NAME)
-        parsed_q = [tr.read_plugin_text(Path(f["path"])) for f in b_q26["files"]]
-        filled_q = {k for p in parsed_q for k in p["records"]}
-        raw_by_id = {(t[0], t[1], t[3]): t[5] for p in parsed_q for t in p["texts"]}
-        at((("corruptq26.esp", 0x801)) in (filled_q) and ("筑波劍".encode("utf-8")) == (raw_by_id[("corruptq26.esp", 0x801, "FULL")]))
-        at(
-            (('corruptq26.esp', 2048) not in filled_q) and (('corruptq26.esp', 2050) not in filled_q)
-            and (tr._decode_utf8(raw_by_id['corruptq26.esp', 2052, 'FULL']) is None) and (('locq26.esp', 2048) not in filled_q)
-        )
-        self.install(b_q26, ["CorruptQ26"], ["CorruptQ26.esp", "ParQ26.esp", "LocQ26.esp"])
-        self.assert_refused(self.final(), mojibake_left=1)
+        _t1(['CorruptQ26'], _jl('["CorruptQ26.esp","ParQ26.esp","LocQ26.esp"]'))
+        b_q26 = self.fill(_jl('{"Hello":"哈囉","Alembic":"蒸餾器","筑波劍??":"筑波劍"}'), 'r26_q')
+        parsed_q = [_rpt(_pfp(f)) for f in b_q26['files']]
+        filled_q = {k for p in parsed_q for k in p['records']}
+        raw_by_id = {(t[0], t[1], t[3]): t[5] for p in parsed_q for t in p['texts']}
+        at(('corruptq26.esp', 2049) in filled_q and b'\xe7\xad\x91\xe6\xb3\xa2\xe5\x8a\x8d' == raw_by_id[_jt('["corruptq26.esp",2049,"FULL"]')]
+            and (('corruptq26.esp', 2048) not in filled_q) and (('corruptq26.esp', 2050) not in filled_q)
+            and (tr._decode_utf8(raw_by_id[_jt('["corruptq26.esp",2052,"FULL"]')]) is None) and (('locq26.esp', 2048) not in filled_q))
+        self.install(b_q26, ['CorruptQ26'], _jl('["CorruptQ26.esp","ParQ26.esp","LocQ26.esp"]'))
+        self.ref(mojibake_left=1)
         out26, park26 = self.cache_sandbox(26)
-        with po(modops, "_swap_fill_dir", se=lambda o, p, _pv: (shutil.rmtree(o, ignore_errors=True), shutil.copytree(p, o))[1]), po(mt,
-            "sync_hand_dictionary"), po(tr, "cht_pipeline", wraps=tr.cht_pipeline) as pipe_spy:
+        with po(modops, '_swap_fill_dir', se=lambda o, p, _pv: (_f5(o, ignore_errors=True), _f22(p, o))[1]), po(mt, 'sync_hand_dictionary'), po(tr,
+            'cht_pipeline', wraps=tr.cht_pipeline) as pipe_spy:
             self._gen()
-            ae([tr.FILL_NAME], rjson(out26 / modops.CHT_FILL_RECEIPT)["plugins"])
+            ae([FN], rjson(out26 / _f3)['plugins'])
             self.park_fill(out26, park26)
-            shutil.rmtree(out26)
+            _f5(out26)
             self.tiny_profile(26)
             self._gen()
-            ae(1, pipe_spy.call_count)  # positive control: clean park reused without rebuild
+            ae(1, pipe_spy.call_count)
+
             def check_bad_cache(bad_plugins, add_file=None):
+
                 def poison(root, _reports):
-                    rec = rjson(root / modops.CHT_FILL_RECEIPT)
+                    rec = rjson(root / _f3)
                     if add_file:
-                        put(root / add_file, b"rogue")
-                        rec["outputs"][add_file] = modops.sha256(root / add_file)
-                    rec["plugins"] = list(bad_plugins)
-                    wjson(root / modops.CHT_FILL_RECEIPT, rec)
+                        put(root / add_file, b'rogue')
+                        rec['outputs'][add_file] = _f0(root / add_file)
+                    rec['plugins'] = list(bad_plugins)
+                    wjson(root / _f3, rec)
                 self.assert_poison_rebuilt(26, pipe_spy, out26, park26, poison, (bad_plugins, add_file), relist=False)
             check_bad_cache([])
-            check_bad_cache([tr.FILL_NAME, "Rogue.esp"], "Rogue.esp")
-            check_bad_cache([], "Rogue.esm")
+            check_bad_cache([FN, 'Rogue.esp'], 'Rogue.esp')
+            check_bad_cache([], 'Rogue.esm')
+
     def test_round27_r26_adversarial_regressions(self):
+        _t1 = self.profile
+        _t0 = self._drop_fill
         from test_finalscan_v140 import define_font, swf, ttf
-        for raw, exp in (("The ÆGIR Shield".encode("cp1252"), "The ÆGIR Shield"), ("The JÄGER Bow".encode("cp1252"), "The JÄGER Bow"),
-            ("The CHÂTEAU".encode("cp1252"), "The CHÂTEAU"), ("The Åse Ring".encode("cp1252"), "The Åse Ring"),
-            ("The ÂME".encode("cp1252"), "The ÂME"), ("The ÂGE".encode("cp1252"), "The ÂGE"),
-            ("Il a créé un sort".encode("cp1252"), "Il a créé un sort"), ("CRÉÉ".encode("cp1252"), "CRÉÉ"), ("CRÉÉE".encode("cp1252"), "CRÉÉE"),
-            ("hors d’œuvre".encode("cp1252"), "hors d'œuvre"), ("Cœur".encode("cp1252"), "Cœur"),
-            ("œuvre".encode("cp1252"), "œuvre"), ("Œuvre".encode("cp1252"), "Œuvre"), (b"[\xabhello\xbb]", "[«hello»]")):
+        for raw, exp in _bx('["\\u0001T",["\\u0001T","\\u0001BThe ÆGIR Shield","The ÆGIR Shield"],["\\u0001T","\\u0001BThe JÄGER Bow","The JÄGER Bow"],["\\u0001T","'
+            '\\u0001BThe CHÂTEAU","The CHÂTEAU"],["\\u0001T","\\u0001BThe Åse Ring","The Åse Ring"],["\\u0001T","\\u0001BThe ÂME","The ÂME"],["\\u000'
+            '1T","\\u0001BThe ÂGE","The ÂGE"],["\\u0001T","\\u0001BIl a créé un sort","Il a créé un sort"],["\\u0001T","\\u0001BCRÉÉ","CRÉÉ"],["\\u00'
+            '01T","\\u0001BCRÉÉE","CRÉÉE"],["\\u0001T","\\u0001Bhors d\x92\x9cuvre","hors d\'œuvre"],["\\u0001T","\\u0001BC\x9cur","Cœur"],["\\u0001T'
+            '","\\u0001B\x9cuvre","œuvre"],["\\u0001T","\\u0001B\x8cuvre","Œuvre"],["\\u0001T","\\u0001B[«hello»]","[«hello»]"]]'):
             self._ok_raw(exp, raw)
-        for ru in ("АЛЁН", "ДАЁТ", "ДАЁМ", "БЬЁТ", "ВЬЁТ", "ВЛЁТ", "ВСЕГДА ДАЁТ", "ВЕЁТ", "ВОЁТ"): self._ok_enc(ru, "cp1251")
-        for s in ("的mod", "此mod", "已ok", "壞bug*", "壞bug", "用mod", "壞bug惡", "壞bug悶", "壞bug憋", "壞bug悲", "歡mod惡", "讚mod憋", "試劑", "乾渴", "都懂", "佳績", "例證", "享騎", "佩館", "依斷NPC私點"):
-            self._ok_enc(s, "cp950")
-        t0 = time.process_time()
-        for blob in (b"A\xc9" * 250000, b"a\xe9" * 250000): self.assertIsNotNone(tr._CP1252_PROSE.fullmatch(blob))
-        for blob in (b"A" + b"\xc9" * 500000, b"a" + b"\xe9" * 500000, b"\xd6\xd0" * 500000): self.assertIsInstance(tr.decode_text(blob), str)
-        self.assertLess(time.process_time() - t0, 5.0)
-        self.mod("ModA27", {"ModA27.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("A0"), sub("FULL", b"Dovahkiin\x92s Sword")])
-                                                                       + record("WEAP", 0x801, [_ed("A1"), sub("FULL", "铁剑".encode("gbk"))])
-                                                                       + record("WEAP", 0x802, [_ed("A2"), sub("FULL", "テストÃ©".encode("utf-8"))])
-                                                                       + record("WEAP", 0x803, [_ed("A3"), sub("FULL", "鐵劍??".encode("cp950"))]))])})
-        self.mod("ModB27", {"ModB27.esp": plugin_bytes([group("WEAP", record("WEAP", 0x804, [_ed("B4"), _fu("鐵盾")]))])})
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([weaps((0x800, "A0", "假譯零"), (0x801, "A1", "假譯一"), (0x802, "A2", "假譯二"), (0x803, "A3", "假譯三"), (0x01000804, "B4", "假譯四"))], masters=["ModA27.esp", "ModB27.esp"])})
-        self.assert_refused(self.final([tr.FILL_MOD, "ModA27", "ModB27"], ["ModA27.esp", "ModB27.esp", tr.FILL_NAME]), "UNVERIFIED_FILL_OVERRIDE", english_left=2, japanese_left=1, mojibake_left=1)
-        self.mod("BaseM27", {"BaseM27.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("M0"), _fu("Base Edge")])),
-                                                           group("WRLD", record("WRLD", 0x802, [_ed("W2"), _fu("Base Wild")])
-                                                                       + group(U32(0x802), record("CELL", 0x801, [_ed("C1"), _fu("Orig Cell"), sub("DATA", b"\x01\0")]), 1))])})
-        self.mod("SubM27", {"SubM27.esp": plugin_bytes([group("WRLD", record("WRLD", 0x00000802, [_ed("W2"), _fu("Base Wild")])
-                                                                     + group(U32(0x00000802), record("CELL", 0x00000801, [_ed("C1"), _fu("Silver Cell"), sub("DATA", b"\x01\0")]), 1))], masters=["BaseM27.esp"])})
-        self._drop_fill()
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("M0"), _fu("基礎鋒刃")])),
-                                                            group("WRLD", record("WRLD", 0x00000802, [_ed("W2"), _fu("Base Wild")])
-                                                                        + group(U32(0x00000802), record("CELL", 0x00000801, [_ed("C1"), _fu("鍛造冒充"), sub("DATA", b"\x01\0")]), 1))], masters=["BaseM27.esp", "SubM27.esp"])})
-        self.profile([tr.FILL_MOD, "BaseM27", "SubM27"], ["BaseM27.esp", "SubM27.esp", tr.FILL_NAME])
-        sc_cell = self._scan()
-        self.assertNotIn(("basem27.esp", 0x801), sc_cell.fill_source_positions)
+        for ru in _jl('["АЛЁН","ДАЁТ","ДАЁМ","БЬЁТ","ВЬЁТ","ВЛЁТ","ВСЕГДА ДАЁТ","ВЕЁТ","ВОЁТ"]'):
+            self._ok_enc(ru, 'cp1251')
+        for s in _jl('["的mod","此mod","已ok","壞bug*","壞bug","用mod","壞bug惡","壞bug悶","壞bug憋","壞bug悲","歡mod惡","讚mod憋","試劑","乾渴","都懂","佳績","例證","享騎","佩館","依斷NPC私點"]'):
+            self._ok_enc(s, 'cp950')
+        t0 = _pt()
+        for blob in (b'A\xc9' * 250000, b'a\xe9' * 250000):
+            at(tr._CP1252_PROSE.fullmatch(blob) is not None)
+        for blob in (b'A' + b'\xc9' * 500000, b'a' + b'\xe9' * 500000, b'\xd6\xd0' * 500000):
+            self.assertIsInstance(_dec(blob), str)
+        at(_pt() - t0 < 5.0)
+        (_0 := self.m1)('ModA27', 'ModA27.esp',
+            _plg('[[["G","WEAP",[["WEAP",2048,[["E","A0"],["FULL","\\u0001BDovahkiin\x92s Sword"]]],["WEAP",2049,[["E","A1"],["FULL","\\u0001BÌú½£"]]],["W'
+            'EAP",2050,[["E","A2"],["FULL","\\u0001Bã\x83\x86ã\x82¹ã\x83\x88Ã\x83Â©"]]],["WEAP",2051,[["E","A3"],["FULL","\\u0001BÅK¼C??"]]]]]],{}]'))
+        _0('ModB27', 'ModB27.esp', _plg('[[["G","WEAP",[["WEAP",2052,[["E","B4"],["F","鐵盾"]]]]]],{}]'))
+        self.fm1(FN,
+            _plg('[[["G","WEAP",[["WEAP",2048,[["E","A0"],["Z","FULL","假譯零"]]],["WEAP",2049,[["E","A1"],["Z","FULL","假譯一"]]],["WEAP",2050,[["E","A2"],["Z"'
+            ',"FULL","假譯二"]]],["WEAP",2051,[["E","A3"],["Z","FULL","假譯三"]]],["WEAP",16779268,[["E","B4"],["Z","FULL","假譯四"]]]]]],{"masters":["ModA27.'
+            'esp","ModB27.esp"]}]'))
+        self.assert_refused(self.final([FM, 'ModA27', 'ModB27'], ['ModA27.esp', 'ModB27.esp', FN]), 'UNVERIFIED_FILL_OVERRIDE', english_left=2,
+            japanese_left=1, mojibake_left=1)
+        _0('BaseM27', 'BaseM27.esp',
+            _plg('[[["G","WEAP",[["WEAP",2048,[["E","M0"],["F","Base Edge"]]]]],["G","WRLD",[["WRLD",2050,[["E","W2"],["F","Base Wild"]]],["G","\\u0001B\\'
+            'u0002\\b\\u0000\\u0000",[["CELL",2049,[["E","C1"],["F","Orig Cell"],["DATA","\\u0001B\\u0001\\u0000"]]]],1]]]],{}]'))
+        _0('SubM27', 'SubM27.esp',
+            _plg('[[["G","WRLD",[["WRLD",2050,[["E","W2"],["F","Base Wild"]]],["G","\\u0001B\\u0002\\b\\u0000\\u0000",[["CELL",2049,[["E","C1"],["F","Silv'
+            'er Cell"],["DATA","\\u0001B\\u0001\\u0000"]]]],1]]]],{"masters":["BaseM27.esp"]}]'))
+        _t0()
+        self.fm1(FN,
+            _plg('[[["G","WEAP",[["WEAP",2048,[["E","M0"],["F","基礎鋒刃"]]]]],["G","WRLD",[["WRLD",2050,[["E","W2"],["F","Base Wild"]]],["G","\\u0001B\\u0002'
+            '\\b\\u0000\\u0000",[["CELL",2049,[["E","C1"],["F","鍛造冒充"],["DATA","\\u0001B\\u0001\\u0000"]]]],1]]]],{"masters":["BaseM27.esp","SubM27.e'
+            'sp"]}]'))
+        _t1([FM, 'BaseM27', 'SubM27'], ['BaseM27.esp', 'SubM27.esp', FN])
+        af(('basem27.esp', 2049) in self._scan().fill_source_positions)
         self._ok_fin(False)
-        syn_base = {"name": "BaseM27.esp", "mod": "BaseM27", "record": {"masters": [], "records": {("basem27.esp", 0x800), ("basem27.esp", 0x801)}, "rtypes": {("basem27.esp", 0x800): "WEAP", ("basem27.esp", 0x801): "WEAP"}}}
-        syn_sub = {"name": "SubM27.esp", "mod": "SubM27", "record": {"masters": ["BaseM27.esp"], "records": {("basem27.esp", 0x801)}, "rtypes": {("basem27.esp", 0x801): "WEAP"}}}
-        syn_fill = {"name": tr.FILL_NAME, "mod": tr.FILL_MOD, "record": {"masters": ["BaseM27.esp", "SubM27.esp"], "records": {("basem27.esp", 0x800), ("basem27.esp", 0x801)}, "rtypes": {("basem27.esp", 0x800): "WEAP", ("basem27.esp", 0x801): "CELL"}}}
-        ae({("basem27.esp", 0x800): 0}, tr._original_fill_sources([syn_base, syn_sub, syn_fill], {("basem27.esp", 0x800): 2, ("basem27.esp", 0x801): 2}))
-        syn_fill["record"].pop("rtypes")
-        ae({("basem27.esp", 0x800): 0}, tr._original_fill_sources([syn_base, syn_sub, syn_fill], {("basem27.esp", 0x800): 2, ("basem27.esp", 0x801): 2}))
-        self.mod("Worship27", {"Worship27.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("WA"), _fu("Worship Aedra")]))])})
-        self._drop_fill()
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("WA"), _fu("崇拜創世神")]))], masters=["Worship27.esp"])})
-        self.assert_refused(self.final([tr.FILL_MOD, "Worship27"], ["Worship27.esp", tr.FILL_NAME]), taiwan_unify_left=1)
-        self.mod("BaseW27", {"BaseW27.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("BW"), _fu("Misty Vale")]))])})
-        self.mod(tr.CONFLICT_PATCH_MOD, {f"{tr.CONFLICT_PATCH_MOD}.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("BW"), _fu("Misty Vale")]))], masters=["BaseW27.esp"])})
-        self._drop_fill()
-        cp_fill = f"{Path(tr.FILL_NAME).stem} - {tr.CONFLICT_PATCH_MOD}{Path(tr.FILL_NAME).suffix}"
-        self.mod(tr.FILL_MOD, {cp_fill: plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("BW"), _fu("迷霧谷")]))], masters=["BaseW27.esp", f"{tr.CONFLICT_PATCH_MOD}.esp"])})
-        self.receipt({cp_fill: {"sha256": modops.sha256(self.mo2 / "mods" / tr.FILL_MOD / cp_fill), "entries": [["BaseW27.esp", "basew27.esp", 0x800, "FULL", 0, "Misty Vale", "迷霧谷"]]}})
-        self.profile([tr.FILL_MOD, "BaseW27", tr.CONFLICT_PATCH_MOD], ["BaseW27.esp", f"{tr.CONFLICT_PATCH_MOD}.esp", cp_fill])
-        self.assertNotIn(("basew27.esp", 0x800, "FULL", 0), self._val_tgts()["plugin_text"])
-        self.mod("IndA27", {"IndA27.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("IA"), _fu("Iron Alpha")]))])})
-        self.mod("IndB27", {"IndB27.esp": plugin_bytes([group("WEAP", record("WEAP", 0x801, [_ed("IB"), _fu("Steel Beta")]))])})
-        self._drop_fill()
-        fn_a = f"{Path(tr.FILL_NAME).stem} - IndA27{Path(tr.FILL_NAME).suffix}"
-        rec_ind = plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("IA"), _fu("鐵阿爾法")])),
-                                group("WEAP", record("WEAP", 0x801, [_ed("IB"), _fu("鋼貝塔")]))], masters=["IndA27.esp", "IndB27.esp"])
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: rec_ind, fn_a: rec_ind})
-        entries_ind = [["IndA27.esp", "inda27.esp", 0x800, "FULL", 0, "Iron Alpha", "鐵阿爾法"], ["IndA27.esp", "indb27.esp", 0x801, "FULL", 0, "Steel Beta", "鋼貝塔"]]
-        self.receipt({tr.FILL_NAME: {"sha256": modops.sha256(self.mo2 / "mods" / tr.FILL_MOD / tr.FILL_NAME), "entries": entries_ind},
-                      fn_a: {"sha256": modops.sha256(self.mo2 / "mods" / tr.FILL_MOD / fn_a), "entries": entries_ind}})
-        for plg_name in (tr.FILL_NAME, fn_a):
-            self.profile([tr.FILL_MOD, "IndA27", "IndB27"], ["IndA27.esp", "IndB27.esp", plg_name])
+        ae({('basem27.esp', 2048): 0}, tr._original_fill_sources([(syn_base := {'name': 'BaseM27.esp', 'mod': 'BaseM27',
+            'record': {'masters': [], 'records': {('basem27.esp', 2048), ('basem27.esp', 2049)},
+            'rtypes': {('basem27.esp', 2048): 'WEAP', ('basem27.esp', 2049): 'WEAP'}}}),
+            (syn_sub := {'name': 'SubM27.esp', 'mod': 'SubM27', 'record': {'masters': ['BaseM27.esp'], 'records': {('basem27.esp', 2049)},
+            'rtypes': {('basem27.esp', 2049): 'WEAP'}}}), (syn_fill := {'name': FN, 'mod': FM,
+            'record': {'masters': ['BaseM27.esp', 'SubM27.esp'], 'records': {('basem27.esp', 2048), ('basem27.esp', 2049)},
+            'rtypes': {('basem27.esp', 2048): 'WEAP', ('basem27.esp', 2049): 'CELL'}}})], {('basem27.esp', 2048): 2, ('basem27.esp', 2049): 2}))
+        syn_fill['record'].pop('rtypes')
+        ae({('basem27.esp', 2048): 0}, tr._original_fill_sources([syn_base, syn_sub, syn_fill], {('basem27.esp', 2048): 2, ('basem27.esp', 2049): 2}))
+        _0('Worship27', 'Worship27.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","WA"],["F","Worship Aedra"]]]]]],{}]'))
+        _t0()
+        self.fm1(FN, _plg('[[["G","WEAP",[["WEAP",2048,[["E","WA"],["F","崇拜創世神"]]]]]],{"masters":["Worship27.esp"]}]'))
+        self.assert_refused(self.final([FM, 'Worship27'], ['Worship27.esp', FN]), taiwan_unify_left=1)
+        _0('BaseW27', 'BaseW27.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","BW"],["F","Misty Vale"]]]]]],{}]'))
+        _0(_f1, f'{_f1}.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","BW"],["F","Misty Vale"]]]]]],{"masters":["BaseW27.esp"]}]'))
+        _t0()
+        self.fm1((cp_fill := f'{Path(FN).stem} - {_f1}{Path(FN).suffix}'), _ef('WEAP', 'BW', '迷霧谷', ['BaseW27.esp', f'{_f1}.esp']))
+        self.receipt({cp_fill: {'sha256': _f0(self.fp(cp_fill)), 'entries': _jl('[["BaseW27.esp","basew27.esp",2048,"FULL",0,"Misty Vale","迷霧谷"]]')}})
+        _t1([FM, 'BaseW27', _f1], ['BaseW27.esp', f'{_f1}.esp', cp_fill])
+        af(_jt('["basew27.esp",2048,"FULL",0]') in self._val_tgts()['plugin_text'])
+        _0('IndA27', 'IndA27.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","IA"],["F","Iron Alpha"]]]]]],{}]'))
+        _0('IndB27', 'IndB27.esp', _plg('[[["G","WEAP",[["WEAP",2049,[["E","IB"],["F","Steel Beta"]]]]]],{}]'))
+        _t0()
+        self.fm({FN: (rec_ind := _plg('[[["G","WEAP",[["WEAP",2048,[["E","IA"],["F","鐵阿爾法"]]]]],["G","WEAP",[["WEAP",2049,[["E","IB"],["F","鋼貝塔"]]]]]],{"masters":["IndA27.esp"'
+            ',"IndB27.esp"]}]')), (fn_a := f'{Path(FN).stem} - IndA27{Path(FN).suffix}'): rec_ind})
+        self.receipt({FN: {'sha256': _f0(self.fp(FN)),
+            'entries': (entries_ind := _jl('[["IndA27.esp","inda27.esp",2048,"FULL",0,"Iron Alpha","鐵阿爾法"],["IndA27.esp","indb27.esp",2049,"FULL",0,"Steel Beta","鋼貝塔"]]'))},
+            fn_a: {'sha256': _f0(self.fp(fn_a)), 'entries': entries_ind}})
+        for plg_name in (FN, fn_a):
+            _t1([FM, 'IndA27', 'IndB27'], ['IndA27.esp', 'IndB27.esp', plg_name])
             h_ind, st_ind = self._src_recs()
-            ae(({}, 2), (h_ind, st_ind["rejected"]["receipt plugin does not match fill"]), plg_name)
-        self.mod("LocGbkQ27", {"LocGbkQ27.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("LGQ"), _fu(1)]))], localized=True),
-            "Strings/LocGbkQ27_english.strings": ts.strings_file([(1, "X" * 6)]).replace(b"X" * 6, "铁剑??".encode("gbk")),
-            "PeerGbkQ27.esp": plugin_bytes([group("APPA", record("APPA", 0x800, [_ed("PGQ"), _fu("Alembic"), sub("DESC", U32(1))]))], localized=True),
-            "Strings/PeerGbkQ27_english.dlstrings": ts.strings_file([(1, "X" * 10)], "dlstrings").replace(b"X" * 10, "铁剑工具??".encode("gbk")),
-            "BaseW27Loc.esm": plugin_bytes([group("WRLD", record("WRLD", 0x800, [_ed("WL"), _fu("Old")])
-                                                  + group(U32(0x800), record("CELL", 0x801, [_ed("CL"), _fu("Hello"), sub("DATA", b"\x01\0")]), 1))]),
-            "LocPar27.esp": plugin_bytes([group("WRLD", record("WRLD", 0x00000800, [_ed("WL"), _fu(1)]))], masters=["BaseW27Loc.esm"], localized=True),
-            "Strings/LocPar27_english.strings": ts.strings_file([(1, "X" * 6)]).replace(b"X" * 6, "秘境??".encode("cp950"))})
-        self._drop_fill()
-        self.profile(["LocGbkQ27"], ["BaseW27Loc.esm", "LocPar27.esp", "LocGbkQ27.esp", "PeerGbkQ27.esp"])
-        b_lq27 = tr.build_cht_fill(self.ctx, {"Alembic": "蒸餾器", "Hello": "哈囉"}, self.base / "r27_lq" / tr.FILL_NAME)
-        ae(([], []), (b_lq27['resource_files'], b_lq27['files']))
+            ae(({}, 2), (h_ind, sub2(st_ind, 'rejected', 'receipt plugin does not match fill')), plg_name)
+        self.mod('LocGbkQ27',
+            mk('LocGbkQ27.esp Strings/LocGbkQ27_english.strings PeerGbkQ27.esp Strings/PeerGbkQ27_english.dlstrings BaseW27Loc.esm LocPar27.esp Strings/LocPar27_english.strings', _plg('[[["G","WEAP",[["WEAP",2048,[["E","LGQ"],["F",1]]]]]],{"localized":true}]'), _sf([(1, 'X' * 6)]).replace(b'X' * 6, b'\xcc\xfa\xbd\xa3??'), _plg('[[["G","APPA",[["APPA",2048,[["E","PGQ"],["F","Alembic"],["DESC","\\u0001B\\u0001\\u0000\\u0000\\u0000"]]]]]],{"localized":true}]'), _sf([(1, 'X' * 10)], 'dlstrings').replace(b'X' * 10, b'\xcc\xfa\xbd\xa3\xb9\xa4\xbe\xdf??'), _plg('[[["G","WRLD",[["WRLD",2048,[["E","WL"],["F","Old"]]],["G","\\u0001B\\u0000\\b\\u0000\\u0000",[["CELL",2049,[["E","CL"],["F","Hello"],["'
+            'DATA","\\u0001B\\u0001\\u0000"]]]],1]]]],{}]'), _plg('[[["G","WRLD",[["WRLD",2048,[["E","WL"],["F",1]]]]]],{"masters":["BaseW27Loc.esm"],"localized":true}]'), _sf([(1, 'X' * 6)]).replace(b'X' * 6, b'\xaf\xb5\xb9\xd2??')))
+        _t0()
+        _t1(['LocGbkQ27'], _jl('["BaseW27Loc.esm","LocPar27.esp","LocGbkQ27.esp","PeerGbkQ27.esp"]'))
+        _eq([], [], (b_lq27 := self.fill(_jl('{"Alembic":"蒸餾器","Hello":"哈囉"}'), 'r27_lq'))['resource_files'], b_lq27['files'])
         self._ok_fin(False)
-        with po(modops, "_is_link", se=lambda p: Path(p).name == modops.CHT_FILL_RECEIPT):
-            with self.assertRaises(modops.ModopsError): modops._owned_receipt(self.base, modops.CHT_FILL_RECEIPT, "modops.cht-fill-receipt.v1", tr.FILL_MOD, strict=True)
+        with po(modops, '_is_link', se=lambda p: Path(p).name == _f3):
+            self.assertRaises(modops.ModopsError, modops._owned_receipt, self.base, _f3, 'modops.cht-fill-receipt.v1', FM, strict=True)
         out27, park27 = self.cache_sandbox(27)
-        with po(modops, "_swap_fill_dir", se=lambda o, p, _pv: (shutil.rmtree(o, ignore_errors=True), shutil.copytree(p, o))[1]), po(mt,
-            "sync_hand_dictionary"), po(tr, "cht_pipeline", wraps=tr.cht_pipeline) as spy27:
+        with po(modops, '_swap_fill_dir', se=lambda o, p, _pv: (_f5(o, ignore_errors=True), _f22(p, o))[1]), po(mt, 'sync_hand_dictionary'), po(tr,
+            'cht_pipeline', wraps=tr.cht_pipeline) as spy27:
             self._gen()
-            at(self._gen()["cached"])
+            at(self._gen()['cached'])
+
             def check_bad27(bad_plugins, add_file=None, rename_fill=None):
+
                 def poison(root, rep_root):
-                    rec = rjson(root / modops.CHT_FILL_RECEIPT)
-                    sf_p = rep_root / "cht-fill-summary.json"
+                    rec = rjson(root / _f3)
+                    sf_p = rep_root / 'cht-fill-summary.json'
                     sf = rjson(sf_p)
                     if rename_fill:
-                        src = root / tr.FILL_NAME
+                        src = root / FN
                         src.rename(root / rename_fill)
-                        rec["outputs"][rename_fill] = rec["outputs"].pop(tr.FILL_NAME)
-                        sf["fill"]["files"][0]["path"] = str(out27 / rename_fill)
+                        rec['outputs'][rename_fill] = rec['outputs'].pop(FN)
+                        sub2(sf, 'fill', 'files')[0]['path'] = str(out27 / rename_fill)
                     if add_file:
-                        (p_add := root / add_file).parent.mkdir(parents=True, exist_ok=True)
-                        put(p_add, b"rogue")
-                        rec["outputs"][add_file] = modops.sha256(p_add)
-                        if not add_file.endswith((".esp", ".esm", ".esl")): sf["fill"]["resource_files"].append({"relative": add_file, "sha256": modops.sha256(p_add)})
-                    rec["plugins"] = list(bad_plugins)
+                        md((p_add := (root / add_file)).parent)
+                        put(p_add, b'rogue')
+                        rec['outputs'][add_file] = _f0(p_add)
+                        if not add_file.endswith(_jt('[".esp",".esm",".esl"]')):
+                            sub2(sf, 'fill', 'resource_files').append({'relative': add_file, 'sha256': _f0(p_add)})
+                    rec['plugins'] = list(bad_plugins)
                     wjson(sf_p, sf)
-                    rec["report_outputs"]["cht-fill-summary.json"] = modops.sha256(sf_p)
-                    wjson(root / modops.CHT_FILL_RECEIPT, rec)
+                    rec['report_outputs']['cht-fill-summary.json'] = _f0(sf_p)
+                    wjson(root / _f3, rec)
                 self.assert_poison_rebuilt(27, spy27, out27, park27, poison, (bad_plugins, add_file, rename_fill))
-            check_bad27(["ModOps - CHT Fill - Rogue.esp"], rename_fill="ModOps - CHT Fill - Rogue.esp")
-            check_bad27([tr.FILL_NAME], add_file="sub/Rogue.esp")
-            check_bad27([tr.FILL_NAME], add_file="SKSE/Plugins/Rogue.dll")
-            check_bad27([tr.FILL_NAME], add_file="ModOps - CHT Fill.bsa")
-        self.mod("FontUi27", {"Interface/fontconfig.txt": 'fontlib "Interface\\UI.swf"\n', "Interface/UI.swf": swf(b"FWS", define_font("A"))})
-        self.mod("FontLow27", {"SKSE/Plugins/fonts/A.ttf": ttf(include_f12=False, starts=(0x41, 0xFFFF), ends=(0x42, 0xFFFF))})
-        self.mod("FontHigh27", {"SKSE/Plugins/fonts/A.ttf": ttf(include_f12=False, starts=(0x41, 0xFFFF), ends=(0x41, 0xFFFF))})
-        self.profile(["FontHigh27", "FontLow27", "FontUi27"], [])
-        sets27 = fs.extract_profile_font_glyphs(self._scan())
-        at(('A' in sets27['smf']) and ('B' not in sets27['smf']))
+            check_bad27(['ModOps - CHT Fill - Rogue.esp'], rename_fill='ModOps - CHT Fill - Rogue.esp')
+            check_bad27([FN], add_file='sub/Rogue.esp')
+            check_bad27([FN], add_file='SKSE/Plugins/Rogue.dll')
+            check_bad27([FN], add_file='ModOps - CHT Fill.bsa')
+        self.mod('FontUi27', {'Interface/fontconfig.txt': 'fontlib "Interface\\UI.swf"\n', 'Interface/UI.swf': swf(b'FWS', define_font('A'))})
+        _0('FontLow27', 'SKSE/Plugins/fonts/A.ttf', ttf(include_f12=False, starts=(65, 65535), ends=(66, 65535)))
+        _0('FontHigh27', 'SKSE/Plugins/fonts/A.ttf', ttf(include_f12=False, starts=(65, 65535), ends=(65, 65535)))
+        _t1(_jl('["FontHigh27","FontLow27","FontUi27"]'), [])
+        at('A' in (sets27 := fs.extract_profile_font_glyphs(self._scan()))['smf'] and 'B' not in sets27['smf'])
+
     def test_round28_r27_adversarial_regressions(self):
-        self.mod("BaseM28", {"BaseM28.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("M0"), _fu("Base Edge")])),
-            group("WRLD", record("WRLD", 0x802, [_ed("W2"), _fu("Base Wild")])
-                  + group(U32(0x802), record("CELL", 0x801, [_ed("C1"), _fu("Orig Cell"), sub("DATA", b"\x01\0")]), 1))])})
-        self.mod("SubM28", {"SubM28.esp": plugin_bytes([group("WRLD", record("WRLD", 0x802, [_ed("W2"), _fu("Base Wild")])
-                  + group(U32(0x802), record("CELL", 0x801, [_ed("C1"), _fu("Untranslated Cell"), sub("DATA", b"\x01\0")]), 1))], masters=["BaseM28.esp"])})
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([group("WRLD", record("WRLD", 0x802, [_ed("W2"), _fu("鍛造世界")])
-                  + group(U32(0x802), record("CELL", 0x801, [_ed("C1"), _fu("鍛造冒充"), sub("DATA", b"\x01\0")])
-                          + group(U32(0x801), record("WEAP", 0x800, [_ed("M0"), _fu("基礎鋒刃")]), 6), 1))], masters=["BaseM28.esp", "SubM28.esp"])})
-        self.profile([tr.FILL_MOD, "BaseM28", "SubM28"], ["BaseM28.esp", "SubM28.esp", tr.FILL_NAME])
-        sc_w28 = self._scan()
-        at((('basem28.esp', 2049) not in sc_w28.fill_source_positions) and (('basem28.esp', 2050) not in sc_w28.fill_source_positions))
-        self.assert_refused(self.final(), "UNVERIFIED_FILL_OVERRIDE")
-        self.mod("BaseD28", {"BaseD28.esp": plugin_bytes([group("DIAL", record("DIAL", 0x810, [_ed("D1"), _fu("Topic One")])
-                  + record("DIAL", 0x820, [_ed("D2"), _fu("Topic Two")])
-                  + group(U32(0x820), record("INFO", 0x821, [_ed("I2"), sub("NAM1", z("Info Two"))]), 7))])})
-        self.mod("SubD28", {"SubD28.esp": plugin_bytes([group("DIAL", record("DIAL", 0x810, [_ed("D1"), _fu("Untranslated Topic One")])),
-        ], masters=["BaseD28.esp"])})
-        self._drop_fill()
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([group("DIAL", record("DIAL", 0x810, [_ed("D1"), _fu("鍛造話題")])
-                  + group(U32(0x810), record("INFO", 0x821, [_ed("I2"), sub("NAM1", z("資訊二"))]), 7))], masters=["BaseD28.esp", "SubD28.esp"])})
-        self.profile([tr.FILL_MOD, "BaseD28", "SubD28"], ["BaseD28.esp", "SubD28.esp", tr.FILL_NAME])
-        self.assertNotIn(("based28.esp", 0x810), self._scan().fill_source_positions)
+        _t2 = self.final
+        _t1 = self.fm1
+        _t0 = self._drop_fill
+        (_0 := self.m1)('BaseM28', 'BaseM28.esp',
+            _plg('[[["G","WEAP",[["WEAP",2048,[["E","M0"],["F","Base Edge"]]]]],["G","WRLD",[["WRLD",2050,[["E","W2"],["F","Base Wild"]]],["G","\\u0001B\\'
+            'u0002\\b\\u0000\\u0000",[["CELL",2049,[["E","C1"],["F","Orig Cell"],["DATA","\\u0001B\\u0001\\u0000"]]]],1]]]],{}]'))
+        _0('SubM28', 'SubM28.esp',
+            _plg('[[["G","WRLD",[["WRLD",2050,[["E","W2"],["F","Base Wild"]]],["G","\\u0001B\\u0002\\b\\u0000\\u0000",[["CELL",2049,[["E","C1"],["F","Untr'
+            'anslated Cell"],["DATA","\\u0001B\\u0001\\u0000"]]]],1]]]],{"masters":["BaseM28.esp"]}]'))
+        _t1(FN,
+            _plg('[[["G","WRLD",[["WRLD",2050,[["E","W2"],["F","鍛造世界"]]],["G","\\u0001B\\u0002\\b\\u0000\\u0000",[["CELL",2049,[["E","C1"],["F","鍛造冒充"],["'
+            'DATA","\\u0001B\\u0001\\u0000"]]],["G","\\u0001B\\u0001\\b\\u0000\\u0000",[["WEAP",2048,[["E","M0"],["F","基礎鋒刃"]]]],6]],1]]]],{"masters"'
+            ':["BaseM28.esp","SubM28.esp"]}]'))
+        self.profile([FM, 'BaseM28', 'SubM28'], ['BaseM28.esp', 'SubM28.esp', FN])
+        at(('basem28.esp', 2049) not in (sc_w28 := self._scan()).fill_source_positions and ('basem28.esp', 2050) not in sc_w28.fill_source_positions)
+        self.ref('UNVERIFIED_FILL_OVERRIDE')
+        _0('BaseD28', 'BaseD28.esp',
+            _plg('[[["G","DIAL",[["DIAL",2064,[["E","D1"],["F","Topic One"]]],["DIAL",2080,[["E","D2"],["F","Topic Two"]]],["G","\\u0001B \\b\\u0000\\u000'
+            '0",[["INFO",2081,[["E","I2"],["Z","NAM1","Info Two"]]]],7]]]],{}]'))
+        _0('SubD28', 'SubD28.esp', _plg('[[["G","DIAL",[["DIAL",2064,[["E","D1"],["F","Untranslated Topic One"]]]]]],{"masters":["BaseD28.esp"]}]'))
+        _t0()
+        _t1(FN,
+            _plg('[[["G","DIAL",[["DIAL",2064,[["E","D1"],["F","鍛造話題"]]],["G","\\u0001B\\u0010\\b\\u0000\\u0000",[["INFO",2081,[["E","I2"],["Z","NAM1","資訊'
+            '二"]]]],7]]]],{"masters":["BaseD28.esp","SubD28.esp"]}]'))
+        self.profile([FM, 'BaseD28', 'SubD28'], ['BaseD28.esp', 'SubD28.esp', FN])
+        af(('based28.esp', 2064) in self._scan().fill_source_positions)
         self._ok_fin(False)
-        self._drop_fill()
+        _t0()
         out28, park28 = self.cache_sandbox(28)
-        with po(modops, "_swap_fill_dir", se=lambda o, p, _pv: (shutil.rmtree(o, ignore_errors=True), shutil.copytree(p, o))[1]), po(mt,
-            "sync_hand_dictionary"), po(tr, "cht_pipeline", wraps=tr.cht_pipeline) as spy28:
+        with po(modops, '_swap_fill_dir', se=lambda o, p, _pv: (_f5(o, ignore_errors=True), _f22(p, o))[1]), po(mt, 'sync_hand_dictionary'), po(tr,
+            'cht_pipeline', wraps=tr.cht_pipeline) as spy28:
             self._gen()
+
             def assert_cache_rejected(mutator):
+
                 def apply_mut(root, rep_root):
-                    rec = rjson(root / modops.CHT_FILL_RECEIPT)
-                    sf_p = rep_root / "cht-fill-summary.json"
+                    rec = rjson(root / _f3)
+                    sf_p = rep_root / 'cht-fill-summary.json'
                     sf = rjson(sf_p)
                     mutator(root, rec, sf)
                     wjson(sf_p, sf)
-                    rec["report_outputs"]["cht-fill-summary.json"] = modops.sha256(sf_p)
-                    wjson(root / modops.CHT_FILL_RECEIPT, rec)
+                    rec['report_outputs']['cht-fill-summary.json'] = _f0(sf_p)
+                    wjson(root / _f3, rec)
                 self.assert_poison_rebuilt(28, spy28, out28, park28, apply_mut, mutator.__name__)
+
             def mut_empty(root, rec, sf):
-                (root / tr.FILL_NAME).unlink()
-                (root / tr.SOURCE_RECEIPT_NAME).unlink()
-                rec["outputs"], rec["plugins"], sf["fill"]["files"], sf["fill"]["resource_files"] = {}, [], [], []
+                (root / FN).unlink()
+                (root / _f4).unlink()
+                rec['outputs'], rec['plugins'], sf['fill']['files'], sf['fill']['resource_files'] = _jt('[{},[],[],[]]')
+
             def mut_cross_ext(root, rec, sf):
-                (p_x := root / "Strings/rogue.pex").parent.mkdir(parents=True, exist_ok=True)
-                put(p_x, b"rogue")
-                rec["outputs"]["Strings/rogue.pex"] = modops.sha256(p_x)
-                sf["fill"]["resource_files"].append({"relative": "Strings/rogue.pex", "sha256": modops.sha256(p_x)})
+                md((p_x := (root / 'Strings/rogue.pex')).parent)
+                put(p_x, b'rogue')
+                rec['outputs']['Strings/rogue.pex'] = _f0(p_x)
+                sub2(sf, 'fill', 'resource_files').append({'relative': 'Strings/rogue.pex', 'sha256': _f0(p_x)})
+
             def mut_stale_sr(root, rec, sf):
-                (p_f := root / tr.FILL_NAME).write_bytes(plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("E28"), _fu("假譯")]))], masters=["TinyEsp28.esp"]))
-                rec["outputs"][tr.FILL_NAME] = modops.sha256(p_f)
+                (p_f := (root / FN)).write_bytes(_plg('[[["G","WEAP",[["WEAP",2048,[["E","E28"],["F","假譯"]]]]]],{"masters":["TinyEsp28.esp"]}]'))
+                rec['outputs'][FN] = _f0(p_f)
             assert_cache_rejected(mut_empty)
             assert_cache_rejected(mut_cross_ext)
             assert_cache_rejected(mut_stale_sr)
-        (lnk_rec := self.base / "lnk.json").write_text('{"schema":"s","mod":"m"}', "utf-8")
-        with po(modops, "_is_link", se=lambda p: Path(p) == lnk_rec):
-            ae({}, modops._owned_receipt(self.base, "lnk.json", "s", "m", strict=False))
-        self._drop_fill()
-        self.mod("BaseW28", {"BaseW28.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("BW"), _fu("Misty Vale")]))])})
-        self.mod(tr.CONFLICT_PATCH_MOD, {f"{tr.CONFLICT_PATCH_MOD}.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("BW"), _fu("Misty Vale")]))], masters=["BaseW28.esp"])})
-        cp_fill = f"{Path(tr.FILL_NAME).stem} - {tr.CONFLICT_PATCH_MOD}{Path(tr.FILL_NAME).suffix}"
-        self.mod(tr.FILL_MOD, {cp_fill: plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("BW"), _fu("迷霧谷")]))], masters=["BaseW28.esp", f"{tr.CONFLICT_PATCH_MOD}.esp"])})
-        wjson(self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME, {"schema": tr.SOURCE_RECEIPT_SCHEMA,
-            "fills": {cp_fill: {"sha256": modops.sha256(self.mo2 / "mods" / tr.FILL_MOD / cp_fill), "entries": [["BaseW28.esp", "basew28.esp", 0x800, "FULL",
-            0, "Misty Vale", "迷霧谷"]]}}})
-        self.assert_refused(self.final([tr.FILL_MOD, "BaseW28", tr.CONFLICT_PATCH_MOD], ["BaseW28.esp", f"{tr.CONFLICT_PATCH_MOD}.esp", cp_fill]), "UNVERIFIED_FILL_OVERRIDE")
-        self.mod("KrMod28", {"KrMod28.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("K0"), sub("FULL", "한글검".encode("utf-8") + b"\0")]))])})
-        self.mod("OtherKr28", {"OtherKr28.esp": plugin_bytes([group("WEAP", record("WEAP", 0x801, [_ed("O1"), _fu("鐵盾")]))])})
-        for masters, recs in ((["KrMod28.esp", "OtherKr28.esp"], [record("WEAP", 0x800, [_ed("K0")]), record("WEAP", 0x01000801, [_ed("O1")])]), (["KrMod28.esp"], [record("WEAP", 0x800, [_ed("K0")])])):
-            self._drop_fill()
-            self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([group("WEAP", b"".join(recs))], masters=masters)})
-            self.assert_refused(self.final([tr.FILL_MOD, *(Path(m).stem for m in masters)], [*masters, tr.FILL_NAME]), "UNVERIFIED_FILL_OVERRIDE")
-        self._drop_fill()
-        self.mod("DelLoc28", {"DelLoc28.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("DL"), _fu(1)]))], localized=True), "Strings/DelLoc28_english.strings": ts.strings_file([(1, "Iron Sword")])})
-        self.mod(tr.FILL_MOD, {"Strings/DelLoc28_english.strings": ts.strings_file([(2, "假譯")])})
-        self.assert_refused(self.final([tr.FILL_MOD, "DelLoc28"], ["DelLoc28.esp"]), "UNVERIFIED_FILL_OVERRIDE")
-        self._drop_fill()
-        self.mod("Owner28", {"Owner28.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("W0"), _fu("Worship Aedra")]))]),
-            "LocD28.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("L0"), _fu(1)]))], localized=True),
-            "Strings/LocD28_english.strings": ts.strings_file([(1, "Banish Daedra")]),
-            "Interface/Translations/L28_english.txt": b"\xff\xfe" + "$D1\tBanish Daedra\r\n".encode("utf-16-le"),
-            "MCM/Config/L28/config.json": json.dumps({"pages": [{"content": [{"text": "Banish Daedra"}]}]}).encode("utf-8"),
-            "SKSE/Plugins/CommunityShaders/Translations/en.json": '{"a": "Banish Daedra"}\n'})
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("W0"), _fu("崇拜艾德拉")]))], masters=["Owner28.esp"]),
-            "Strings/LocD28_english.strings": ts.strings_file([(1, "驅逐外來神祇")]), "Interface/Translations/L28_english.txt": b"\xff\xfe" + "$D1\t驅逐外來神祇\r\n".encode("utf-16-le"),
-            "MCM/Config/L28/config.json": json.dumps({"pages": [{"content": [{"text": "驅逐外來神祇"}]}]}).encode("utf-8"),
-            "SKSE/Plugins/CommunityShaders/Translations/zh_TW.json": '{"a": "驅逐外來神祇"}\n'})
-        fin_ot28 = self.final([tr.FILL_MOD, "Owner28"], ["Owner28.esp", "LocD28.esp", tr.FILL_NAME])
-        at(
-            ((False, 5)) == ((fin_ot28["ok"], fin_ot28["counts"]["taiwan_unify_left"]))
-            and (any("UNVERIFIED_FILL_OVERRIDE" in p for p in fin_ot28["gate_problems"]))
-        )
-        for raw, exp in ((b"DON\xb4T TOUCH IT", "DON'T TOUCH IT"), (b"I\xb4M READY", "I'M READY"),
-            (b"DON\xb4T SAY IT\xb4S OVER.", "DON'T SAY IT'S OVER."), (b"Don\xb4t say it\xb4s over.", "Don't say it's over."),
-            (b"Turn 45\xb0W toward the shrine.", "Turn 45°W toward the shrine."), (b"Temperature dropped to 32\xb0K.", "Temperature dropped to 32°K."),
-            (b"The \x8cIL of Magnus", "The ŒIL of Magnus"), (b"The FU\xdfBALL match", "The FUßBALL match"),
-            (b"The hammer of \xde\xf3r", "The hammer of Þór"), (b"\xde\xd3RR", "ÞÓRR"),
-            ("HORS-D’ŒUVRE".encode("cp1252"), "HORS-D'ŒUVRE"), ("CŒUR D’OR".encode("cp1252"), "CŒUR D'OR"), (b"\xabBonjour\xbb\x85", "«Bonjour»..."),
-            ("ЁМАЁ".encode("cp1251"), "ЁМАЁ"), ("祂當".encode("cp950"), "祂當"), ("例證".encode("cp950"), "例證"),
-            ("聲Mod".encode("cp950"), "聲Mod"), ("蓋mod".encode("cp950"), "蓋mod"), ("權NPC".encode("cp950"), "權NPC"), ("懸OK".encode("cp950"), "懸OK")):
+        (lnk_rec := (self.base / 'lnk.json')).write_text('{"schema":"s","mod":"m"}', 'utf-8')
+        with po(modops, '_is_link', se=lambda p: Path(p) == lnk_rec):
+            ae({}, modops._owned_receipt(self.base, 'lnk.json', 's', 'm', strict=False))
+        _t0()
+        _0('BaseW28', 'BaseW28.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","BW"],["F","Misty Vale"]]]]]],{}]'))
+        _0(_f1, f'{_f1}.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","BW"],["F","Misty Vale"]]]]]],{"masters":["BaseW28.esp"]}]'))
+        _t1((cp_fill := f'{Path(FN).stem} - {_f1}{Path(FN).suffix}'), _ef('WEAP', 'BW', '迷霧谷', ['BaseW28.esp', f'{_f1}.esp']))
+        wjson(self.srp(), {'schema': _f28, 'fills': {cp_fill: {'sha256': _f0(self.fp(cp_fill)),
+            'entries': _jl('[["BaseW28.esp","basew28.esp",2048,"FULL",0,"Misty Vale","迷霧谷"]]')}}})
+        self.assert_refused(_t2([FM, 'BaseW28', _f1], ['BaseW28.esp', f'{_f1}.esp', cp_fill]), 'UNVERIFIED_FILL_OVERRIDE')
+        _0('KrMod28', 'KrMod28.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","K0"],["Z","FULL","한글검"]]]]]],{}]'))
+        _0('OtherKr28', 'OtherKr28.esp', _plg('[[["G","WEAP",[["WEAP",2049,[["E","O1"],["F","鐵盾"]]]]]],{}]'))
+        for masters, recs in ((['KrMod28.esp', 'OtherKr28.esp'], [record('WEAP', 2048, [_ed('K0')]), record('WEAP', 16779265, [_ed('O1')])]),
+            (['KrMod28.esp'], [record('WEAP', 2048, [_ed('K0')])])):
+            _t0()
+            _t1(FN, _pg('WEAP', b''.join(recs), masters))
+            self.assert_refused(_t2([FM, *(Path(m).stem for m in masters)], [*masters, FN]), 'UNVERIFIED_FILL_OVERRIDE')
+        _t0()
+        self.mod('DelLoc28', {'DelLoc28.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","DL"],["F",1]]]]]],{"localized":true}]'),
+            'Strings/DelLoc28_english.strings': _sf([(1, 'Iron Sword')])})
+        _t1('Strings/DelLoc28_english.strings', _sf([(2, '假譯')]))
+        self.assert_refused(_t2([FM, 'DelLoc28'], ['DelLoc28.esp']), 'UNVERIFIED_FILL_OVERRIDE')
+        _t0()
+        self.mod('Owner28',
+            mk('Owner28.esp LocD28.esp Strings/LocD28_english.strings Interface/Translations/L28_english.txt MCM/Config/L28/config.json SKSE/Plugins/Com'
+            'munityShaders/Translations/en.json', _plg('[[["G","WEAP",[["WEAP",2048,[["E","W0"],["F","Worship Aedra"]]]]]],{}]'), _plg('[[["G","WEAP",[["WEAP",2048,[["E","L0"],["F",1]]]]]],{"localized":true}]'), _sf([(1, 'Banish Daedra')]), b'\xff\xfe$\x00D\x001\x00\t\x00B\x00a\x00n\x00i\x00s\x00h\x00 \x00D\x00a\x00e\x00d\x00r\x00a\x00\r\x00\n\x00', b'{"pages": [{"content": [{"text": "Banish Daedra"}]}]}', '{"a": "Banish Daedra"}\n'))
+        self.fm({FN: _plg('[[["G","WEAP",[["WEAP",2048,[["E","W0"],["F","崇拜艾德拉"]]]]]],{"masters":["Owner28.esp"]}]'),
+            'Strings/LocD28_english.strings': _sf([(1, '驅逐外來神祇')]),
+            'Interface/Translations/L28_english.txt': b'\xff\xfe$\x00D\x001\x00\t\x00E\x9a\x10\x90\x16Y\x86O^yGy\r\x00\n\x00',
+            'MCM/Config/L28/config.json': b'{"pages": [{"content": [{"text": "\\u9a45\\u9010\\u5916\\u4f86\\u795e\\u7947"}]}]}',
+            'SKSE/Plugins/CommunityShaders/Translations/zh_TW.json': '{"a": "驅逐外來神祇"}\n'})
+        at((False, 5) == ((fin_ot28 := _t2([FM, 'Owner28'], ['Owner28.esp', 'LocD28.esp', FN]))['ok'], sub2(fin_ot28, 'counts', 'taiwan_unify_left'))
+            and any(('UNVERIFIED_FILL_OVERRIDE' in p for p in fin_ot28['gate_problems'])))
+        for raw, exp in _bx('["\\u0001T",["\\u0001T","\\u0001BDON´T TOUCH IT","DON\'T TOUCH IT"],["\\u0001T","\\u0001BI´M READY","I\'M READY"],["\\u0001T","\\u0001BD'
+            'ON´T SAY IT´S OVER.","DON\'T SAY IT\'S OVER."],["\\u0001T","\\u0001BDon´t say it´s over.","Don\'t say it\'s over."],["\\u0001T","\\u0001'
+            'BTurn 45°W toward the shrine.","Turn 45°W toward the shrine."],["\\u0001T","\\u0001BTemperature dropped to 32°K.","Temperature dropped t'
+            'o 32°K."],["\\u0001T","\\u0001BThe \x8cIL of Magnus","The ŒIL of Magnus"],["\\u0001T","\\u0001BThe FUßBALL match","The FUßBALL match"],['
+            '"\\u0001T","\\u0001BThe hammer of Þór","The hammer of Þór"],["\\u0001T","\\u0001BÞÓRR","ÞÓRR"],["\\u0001T","\\u0001BHORS-D\x92\x8cUVRE",'
+            '"HORS-D\'ŒUVRE"],["\\u0001T","\\u0001BC\x8cUR D\x92OR","CŒUR D\'OR"],["\\u0001T","\\u0001B«Bonjour»\x85","«Bonjour»..."],["\\u0001T","\\'
+            'u0001B¨ÌÀ¨","ЁМАЁ"],["\\u0001T","\\u0001BÍ¢·í","祂當"],["\\u0001T","\\u0001B¨ÒÃÒ","例證"],["\\u0001T","\\u0001BÁnMod","聲Mod"],["\\u0001T","'
+            '\\u0001B»\\\\mod","蓋mod"],["\\u0001T","\\u0001BÅvNPC","權NPC"],["\\u0001T","\\u0001BÄaOK","懸OK"]]'):
             self._ok_raw(exp, raw)
-        for keep in ("TrueHUD尋", "UI悲", "I悲劇", "佳績", "享騎", "佩館"):
-            ae((keep, keep, False), (tr.decode_text(keep.encode("cp950")), tr.repair_mojibake_text(keep), tr.is_mojibake_text(keep)), keep)
-        for s in ("马厩", "边框", "借单", "常规", "重置", "屏幕", "严制"): self._ok_enc(s, "gbk")
-        for s in ("有bug的mod", "這mod有bug", "此mod的esp", "是skse的bug", "從a到b", "按e或r"):
-            self._ok_enc(s, "cp950")
-            self._ok_enc(s, "gbk")
-        self.reset(overwrite=False)
-        self.solo("Ambig28", {"Ambig28.esp": plugin_bytes([weaps((0x800, "A0", "歡mod".encode("cp950") + b"\0"), (0x801, "A1", "礦mod".encode("cp950") + b"\0"))])}, ["Ambig28.esp"])
-        res_amb = self.fill({}, "r28_amb")
-        at(([]) == (res_amb["files"]) and (self.final()["counts"]["mojibake_left"]) >= (2))
-        self.solo("VigSib28", {
-            "Vigilant.esm": plugin_bytes([group("ACTI", record("ACTI", 0x3F2EB4, [_ed("VA"), _fu(1), sub("RNAM", z("Activate"))]))], localized=True),
-            "Strings/Vigilant_english.strings": ts.strings_file([(1, "???")]), "Interface/Translations/BadEnc28_english.txt": b"$A\tHello\r\n"}, ["Vigilant.esm"])
-        res_vs = self.fill({"Activate": "啟動", "Hello": "哈囉"}, "r28_vs")
-        ae(('啟動', []), (texts(Path(res_vs['files'][0]['path']))['ACTI', 4140724, 'RNAM', 0], res_vs['skipped']['records']))
+        for keep in _jl('["TrueHUD尋","UI悲","I悲劇","佳績","享騎","佩館"]'):
+            ae((keep, keep, False), (_dec(keep.encode('cp950')), _f6(keep), _f11(keep)), keep)
+        for s in _jl('["马厩","边框","借单","常规","重置","屏幕","严制"]'):
+            self._ok_enc(s, 'gbk')
+        for s in _jl('["有bug的mod","這mod有bug","此mod的esp","是skse的bug","從a到b","按e或r"]'):
+            self._ok_enc(s, 'cp950')
+            self._ok_enc(s, 'gbk')
+        self.rst()
+        self.solo('Ambig28',
+            {'Ambig28.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","A0"],["FULL","\\u0001BÅwmod\\u0000"]]],["WEAP",2049,[["E","A1"],["FULL","\\u0001BÄqmod\\u0000"]]]]]],'
+            '{}]')}, ['Ambig28.esp'])
+        at([] == self.fill({}, 'r28_amb')['files'] and sub2(_t2(), 'counts', 'mojibake_left') >= 2)
+        self.solo('VigSib28', {'Vigilant.esm': _plg('[[["G","ACTI",[["ACTI",4140724,[["E","VA"],["F",1],["Z","RNAM","Activate"]]]]]],{"localized":true}]'),
+            'Strings/Vigilant_english.strings': _sf([(1, '???')]), 'Interface/Translations/BadEnc28_english.txt': b'$A\tHello\r\n'}, ['Vigilant.esm'])
+        _eq('啟動', [], _ftx(sub2((res_vs := self.fill(_jl('{"Activate":"啟動","Hello":"哈囉"}'), 'r28_vs')), 'files', 0))[_jt('["ACTI",4140724,"RNAM",0]')],
+            sub2(res_vs, 'skipped', 'records'))
+
     def test_round29_r28_adversarial_regressions(self):
+        _t0 = self._drop_fill
         from test_finalscan_v140 import define_font, swf
-        self._drop_fill()
+        _t0()
         md(self.ctx.profile_dir)
-        put(self.ctx.profile_dir / mt.LEARNED_FILE, '{"entries": {}}')
-        self.mod("ModA29", {"ModA29.esp": plugin_bytes([weaps((0x800, "A0", b"Dovahkiin\x92s Sword\0"), (0x801, "A1", "铁剑".encode("gbk") + b"\0"), (0x802, "A2", "Don抯 touch".encode("utf-8") + b"\0"), (0x803, "A3", "筑波劍".encode("gbk") + b"\0"))]),
-            "LocA29.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("L0"), _fu(1)]))], localized=True),
-            "Strings/LocA29_english.strings": ts.strings_file([(1, "X" * 18)]).replace(b"X" * 18, b"Dovahkiin\x92s Shield")})
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([weaps((0x800, "A0", "完全偽造零"), (0x801, "A1", "完全偽造一"), (0x802, "A2", "完全偽造二"), (0x803, "A3", "筑波劍"))], masters=["ModA29.esp"]),
-            "Strings/LocA29_english.strings": ts.strings_file([(1, "完全偽造盾")])})
-        self.assert_refused(self.final([tr.FILL_MOD, "ModA29"], ["ModA29.esp", "LocA29.esp", tr.FILL_NAME]), "UNVERIFIED_FILL_OVERRIDE: 4")
-        ain(("moda29.esp", 0x803, "FULL", 0), self._val_tgts()["plugin_text"])
-        self.learn({"Dovahkiin's Sword": "龍裔之劍", "Don's touch": "別碰", "Dovahkiin's Shield": "龍裔之盾"})
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([weaps((0x800, "A0", "龍裔之劍"), (0x801, "A1", "鐵劍"), (0x802, "A2", "別碰"), (0x803, "A3", "筑波劍"))], masters=["ModA29.esp"]), "Strings/LocA29_english.strings": ts.strings_file([(1, "龍裔之盾")]),
-        })
+        put(self.lp(), '{"entries": {}}')
+        self.mod('ModA29',
+            {'ModA29.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","A0"],["FULL","\\u0001BDovahkiin\x92s Sword\\u0000"]]],["WEAP",2049,[["E","A1"],["FULL","\\u0001BÌú½£'
+            '\\u0000"]]],["WEAP",2050,[["E","A2"],["FULL","\\u0001BDonæ\x8a¯ touch\\u0000"]]],["WEAP",2051,[["E","A3"],["FULL","\\u0001BÖþ²¨\x84¦\\u0'
+            '000"]]]]]],{}]'), 'LocA29.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","L0"],["F",1]]]]]],{"localized":true}]'), 'Strings/LocA29_english.strings': _sf([(1, 'X' * 18)]).replace(b'X' * 18, b'Dovahkiin\x92s Shield')})
+        self.fm({FN: _plg('[[["G","WEAP",[["WEAP",2048,[["E","A0"],["Z","FULL","完全偽造零"]]],["WEAP",2049,[["E","A1"],["Z","FULL","完全偽造一"]]],["WEAP",2050,[["E","A2"],'
+            '["Z","FULL","完全偽造二"]]],["WEAP",2051,[["E","A3"],["Z","FULL","筑波劍"]]]]]],{"masters":["ModA29.esp"]}]'), 'Strings/LocA29_english.strings': _sf([(1, '完全偽造盾')])})
+        self.assert_refused(self.final([FM, 'ModA29'], ['ModA29.esp', 'LocA29.esp', FN]), 'UNVERIFIED_FILL_OVERRIDE: 4')
+        ain(_jt('["moda29.esp",2051,"FULL",0]'), self._val_tgts()['plugin_text'])
+        self.learn(_jl('{"Dovahkiin\'s Sword":"龍裔之劍","Don\'s touch":"別碰","Dovahkiin\'s Shield":"龍裔之盾"}'))
+        self.fm({FN: _plg('[[["G","WEAP",[["WEAP",2048,[["E","A0"],["Z","FULL","龍裔之劍"]]],["WEAP",2049,[["E","A1"],["Z","FULL","鐵劍"]]],["WEAP",2050,[["E","A2"],["Z"'
+            ',"FULL","別碰"]]],["WEAP",2051,[["E","A3"],["Z","FULL","筑波劍"]]]]]],{"masters":["ModA29.esp"]}]'), 'Strings/LocA29_english.strings': _sf([(1, '龍裔之盾')])})
         self._ok_fin(True)
-        self._drop_fill()
-        self.mod("Fonts29", {"Interface/fontconfig.txt": 'fontlib "Interface\\UI.swf"\nfontlib "Interface\\SkyrimBooks.swf"\n',
-            "Interface/UI.swf": swf(b"FWS", define_font("書龍鐵劍盾")), "Interface/SkyrimBooks.swf": swf(b"FWS", define_font("書"))})
-        self.mod("Base29", {"Base29.esp": plugin_bytes([weaps((0x800, "W0", "鐵劍"), (0x801, "W1", "Iron Shield")),
-            group("BOOK", record("BOOK", 0x802, [_ed("B2"), _fu("Book"), sub("DESC", z("龍"))]))])})
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([
-            group("WEAP", record("WEAP", 0x801, [_ed("W1"), _fu("鐵盾")]) + record("WEAP", 0x801, [_ed("W1")])),
-            group("BOOK", record("WEAP", 0x802, [_ed("B2"), _fu("書"), sub("DESC", z("龍"))])),
-            group("STAT", record("WEAP", 0x800, [_ed("W0"), sub("FULL", "한글검".encode("utf-8") + b"\0")]))], masters=["Base29.esp"])})
-        self.profile([tr.FILL_MOD, "Base29", "Fonts29"], ["Base29.esp", tr.FILL_NAME])
-        self.learn({"Iron Shield": "鐵盾", "Book": "書"})
+        _t0()
+        self.mod('Fonts29', {'Interface/fontconfig.txt': 'fontlib "Interface\\UI.swf"\nfontlib "Interface\\SkyrimBooks.swf"\n',
+            'Interface/UI.swf': swf(b'FWS', define_font('書龍鐵劍盾')), 'Interface/SkyrimBooks.swf': swf(b'FWS', define_font('書'))})
+        self.m1('Base29', 'Base29.esp',
+            _plg('[[["G","WEAP",[["WEAP",2048,[["E","W0"],["Z","FULL","鐵劍"]]],["WEAP",2049,[["E","W1"],["Z","FULL","Iron Shield"]]]]],["G","BOOK",[["BOOK"'
+            ',2050,[["E","B2"],["F","Book"],["Z","DESC","龍"]]]]]],{}]'))
+        self.fm1(FN,
+            _plg('[[["G","WEAP",[["WEAP",2049,[["E","W1"],["F","鐵盾"]]],["WEAP",2049,[["E","W1"]]]]],["G","BOOK",[["WEAP",2050,[["E","B2"],["F","書"],["Z","'
+            'DESC","龍"]]]]],["G","STAT",[["WEAP",2048,[["E","W0"],["FULL","\\u0001Bí\x95\x9cê¸\x80ê²\x80\\u0000"]]]]]],{"masters":["Base29.esp"]}]'))
+        self.profile([FM, 'Base29', 'Fonts29'], ['Base29.esp', FN])
+        self.learn(_jl('{"Iron Shield":"鐵盾","Book":"書"}'))
         sc_g29 = self._scan()
-        f_rec29 = next(p["record"] for p in sc_g29.parsed if tr._is_generated_fill(p))
-        at(bool(f_rec29["dups"]) and f_rec29["bad_groups"] and sc_g29.fill_source_positions == {})
-        self.assert_refused(fs.verify_final_winners(self.ctx, scan=None, allowlist_path=self.base / "none.json"), "UNVERIFIED_FILL_OVERRIDE", korean_left=1)
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([group("WEAP", record("WEAP", 0x802, [_ed("B2"), _fu("書"), sub("DESC", z("龍"))]))], masters=["Base29.esp"])})
-        sc_rt29 = self._scan()
-        ae(({}, False), (sc_rt29.fill_source_positions, next(p["record"]["bad_groups"] for p in sc_rt29.parsed if tr._is_generated_fill(p))))
-        at(any("UNVERIFIED_FILL_OVERRIDE" in p for p in fs.verify_final_winners(self.ctx, scan=None, allowlist_path=self.base / "none.json")["gate_problems"]))
-        self._drop_fill()
-        put(self.ctx.profile_dir / mt.LEARNED_FILE, '{"entries": {}}')
-        self.mod("ResSrc29", {"MCM/Config/Demo29/config.json": '{"pages": [{"content": [{"text": "Untranslated MCM"}]}]}',
-            "MCM/Config/Bad29/config.json": '{"pages": [{"content": [{"text": "Untranslated 2"}]}]}',
-            "SKSE/Plugins/CommunityShaders/Themes/Dark29.json": '{"name": "Untranslated Theme", "description": "한글설명"}',
-            "SKSE/Plugins/CommunityShaders/Themes/Key29.json": '{"name": "Untranslated Name"}', "Interface/tweenoptions/demo29.json": '{"menuName": "Untranslated Tween"}',
-            "Interface/Translations/Demo29_english.txt": b"\xff\xfe" + "$D1\tUntranslated Txt\r\n".encode("utf-16-le")})
-        self.mod(tr.FILL_MOD, {"MCM/Config/Demo29/config.json": '{"pages": []}', "MCM/Config/Bad29/config.json": '{corrupt_json',
-            "SKSE/Plugins/CommunityShaders/Themes/Dark29.json": '{"name": "$SpoofKey", "description": ""}',
-            "SKSE/Plugins/CommunityShaders/Themes/Key29.json": '{"description": "翻譯"}', "Interface/tweenoptions/demo29.json": '{corrupt_tween',
-            "Interface/Translations/Demo29_english.txt": b"\xff\xfe"})
-        self.assert_refused(self.final([tr.FILL_MOD, "ResSrc29"], []), "UNVERIFIED_FILL_OVERRIDE: 9")
-        self._drop_fill()
-        self.solo("AmbSib29", {
-            "AmbSib29.esp": plugin_bytes([group("ACTI", record("ACTI", 0x800, [_ed("AS"), _fu(1), sub("RNAM", z("Activate"))]))], localized=True),
-            "Strings/AmbSib29_english.strings": ts.strings_file([(1, "X" * 6)]).replace(b"X" * 6, "歡mods".encode("cp950")),
-            "AmbIn29.esp": plugin_bytes([group("WEAP", record("WEAP", 0x801, [_ed("AI"), sub("FULL", "歡mods".encode("cp950") + b"\0")]))]),
-        }, ["AmbSib29.esp", "AmbIn29.esp"])
+        at(bool((f_rec29 := next((p['record'] for p in sc_g29.parsed if tr._is_generated_fill(p))))['dups']) and f_rec29['bad_groups']
+            and (sc_g29.fill_source_positions == {}))
+        self.assert_refused(_f2(self.ctx, scan=None, allowlist_path=self.base / 'none.json'), 'UNVERIFIED_FILL_OVERRIDE', korean_left=1)
+        self.fm1(FN, _plg('[[["G","WEAP",[["WEAP",2050,[["E","B2"],["F","書"],["Z","DESC","龍"]]]]]],{"masters":["Base29.esp"]}]'))
+        _eq({}, False, (sc_rt29 := self._scan()).fill_source_positions, next((sub2(p, 'record',
+            'bad_groups') for p in sc_rt29.parsed if tr._is_generated_fill(p))))
+        at(any(('UNVERIFIED_FILL_OVERRIDE' in p for p in _f2(self.ctx, scan=None, allowlist_path=self.base / 'none.json')['gate_problems'])))
+        _t0()
+        put(self.lp(), '{"entries": {}}')
+        self.mod('ResSrc29',
+            mk('MCM/Config/Demo29/config.json MCM/Config/Bad29/config.json SKSE/Plugins/CommunityShaders/Themes/Dark29.json SKSE/Plugins/CommunityShader'
+            's/Themes/Key29.json Interface/tweenoptions/demo29.json Interface/Translations/Demo29_english.txt', '{"pages": [{"content": [{"text": "Untranslated MCM"}]}]}', '{"pages": [{"content": [{"text": "Untranslated 2"}]}]}', '{"name": "Untranslated Theme", "description": "한글설명"}', '{"name": "Untranslated Name"}', '{"menuName": "Untranslated Tween"}', b'\xff\xfe' + b'$\x00D\x001\x00\t\x00U\x00n\x00t\x00r\x00a\x00n\x00s\x00l\x00a\x00t\x00e\x00d\x00 \x00T\x00x\x00t\x00\r\x00\n\x00'))
+        self.fm(mk('MCM/Config/Demo29/config.json MCM/Config/Bad29/config.json SKSE/Plugins/CommunityShaders/Themes/Dark29.json SKSE/Plugins/CommunityShader'
+            's/Themes/Key29.json Interface/tweenoptions/demo29.json Interface/Translations/Demo29_english.txt', '{"pages": []}', '{corrupt_json', '{"name": "$SpoofKey", "description": ""}', '{"description": "翻譯"}', '{corrupt_tween', b'\xff\xfe'))
+        self.assert_refused(self.final([FM, 'ResSrc29'], []), 'UNVERIFIED_FILL_OVERRIDE: 9')
+        _t0()
+        self.solo('AmbSib29', {'AmbSib29.esp': _plg('[[["G","ACTI",[["ACTI",2048,[["E","AS"],["F",1],["Z","RNAM","Activate"]]]]]],{"localized":true}]'),
+            'Strings/AmbSib29_english.strings': _sf([(1, 'X' * 6)]).replace(b'X' * 6, b'\xc5wmods'),
+            'AmbIn29.esp': _plg('[[["G","WEAP",[["WEAP",2049,[["E","AI"],["FULL","\\u0001BÅwmods\\u0000"]]]]]],{}]')}, ['AmbSib29.esp', 'AmbIn29.esp'])
         sc_a29 = self._scan()
-        af(any(t[1] == "Åwmods" for t in sc_a29.occurrences.get(("ambin29.esp", 0x801, "FULL", 0), ())))
-        b_a29 = tr.build_cht_fill(self.ctx, {"Activate": "啟動"}, self.base / "r29_amb" / tr.FILL_NAME, scan=sc_a29)
-        at(([]) == (b_a29["files"]) and (any("corrupted localized text" in r["reason"] for r in b_a29["skipped"]["records"])))
-        for raw, exp in ((b"You\xb4re welcome.", "You're welcome."), (b"We\xb4ve arrived.", "We've arrived."), (b"WE\xb4LL SEE.", "WE'LL SEE."), (b"I\xb4LL GO.", "I'LL GO.")):
+        af(any((t[1] == 'Åwmods' for t in sc_a29.occurrences.get(_jt('["ambin29.esp",2049,"FULL",0]'), ()))))
+        at([] == (b_a29 := _bcf(self.ctx, {'Activate': '啟動'}, self.base / 'r29_amb' / FN, scan=sc_a29))['files']
+            and any(('corrupted localized text' in r['reason'] for r in sub2(b_a29, 'skipped', 'records'))))
+        for raw, exp in _bx('["\\u0001T",["\\u0001T","\\u0001BYou´re welcome.","You\'re welcome."],["\\u0001T","\\u0001BWe´ve arrived.","We\'ve arrived."],["\\u0001T'
+            '","\\u0001BWE´LL SEE.","WE\'LL SEE."],["\\u0001T","\\u0001BI´LL GO.","I\'LL GO."]]'):
             self._ok_raw(exp, raw)
-        ae(("WE'LL SEE.", "I'LL GO.", "DON'T TOUCH", "YOU're", "Don's touch"), (
-            tr.repair_mojibake_text("WE尊L SEE."), tr.repair_mojibake_text("I尊L GO."), tr.repair_mojibake_text("DON幅 TOUCH"),
-            tr.repair_mojibake_text("YOU愉e"), tr.repair_mojibake_text("Don抯 touch")))
-        for keep in ("HUD幅", "DLC幅", "MOD幅", "TrueHUD尋", "UI悲", "I悲劇"): ae((keep, False), (tr.repair_mojibake_text(keep), tr.is_mojibake_text(keep)), keep)
-        at(tr._ambig_cp950("可悲".encode("cp950")))
-        t_rep0 = time.process_time()
-        af(tr.is_mojibake_text("繁體中文長文本測試" * 18700))
-        ae((('A' * 50 + '幅') * 8000, "DON'T " * 20000),
-            (tr.repair_mojibake_text(('A' * 50 + '幅') * 8000), tr.repair_mojibake_text('DON幅 ' * 20000)))
-        self.assertLess(time.process_time() - t_rep0, 1.0)
-        self.mod("Laun29", {"Laun29.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("L0"), sub("FULL", "鐵劍??".encode("cp950"))])
-                                                      + record("WEAP", 0x801, [_ed("L1"), sub("FULL", "歡mod".encode("cp950"))]))]),
-            "LocLaun29.esp": plugin_bytes([weaps((0x800, "LL0", U32(1)), (0x801, "LL1", U32(2)))], localized=True),
-            "Strings/LocLaun29_english.strings": ts.strings_file([(1, "X" * 6), (2, "YYY")]).replace(b"X" * 6, "鐵劍??".encode("cp950")).replace(b"YYY", b"1\x962")})
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([weaps((0x800, "L0", "鐵劍??"), (0x801, "L1", "Åwmod"))], masters=["Laun29.esp"]),
-            "Strings/LocLaun29_english.strings": ts.strings_file([(1, "鐵劍??"), (2, "1\u20132")])})
-        fin_l29 = self.final([tr.FILL_MOD, "Laun29"], ["Laun29.esp", "LocLaun29.esp", tr.FILL_NAME])
-        at(
-            not (fin_l29["ok"]) and (3) == (fin_l29["counts"]["mojibake_left"])
-            and ("UNVERIFIED_FILL_OVERRIDE: 3") in ("\n".join(fin_l29["gate_problems"]))
-        )
-        self._drop_fill()
-        self.mod("Sc29", {"Sc29.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("S0"), _fu("Iron Sword")]))])})
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("S0"), _fu("未驗證假譯")]))], masters=["Sc29.esp"])})
-        self.profile([tr.FILL_MOD, "Sc29"], ["Sc29.esp", tr.FILL_NAME])
-        self.assert_refused(fs.verify_final_winners(self.ctx, scan=self._scan(), allowlist_path=self.base / "none.json", glyphs=None), "UNVERIFIED_FILL_OVERRIDE")
-        sc_ql = SimpleNamespace(parsed=[], winners={"interface/translations/quicklootie_english.txt": ("M", SimpleNamespace(name="QuickLootIE_english.txt", read_bytes=lambda: b"\xff\xfe\x00"))}, providers={})
-        ae([], tr._resource_fills(sc_ql, {}))
-        (rc_d := self.base / "rc29").mkdir(exist_ok=True)
-        fp29 = rc_d / tr.FILL_NAME
-        put(fp29, plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("W"), _fu("鐵劍")]))], masters=["A.esp"]))
-        wjson(rc_d / tr.SOURCE_RECEIPT_NAME, {"schema": tr.SOURCE_RECEIPT_SCHEMA, "fills": {tr.FILL_NAME.lower(): {"sha256": tr.hash_file(fp29),
-            "entries": [["A.esp", "a.esp", 0x800, "FULL", 0, "Iron Sword", "鐵劍"]]}}})
-        sc_rc29 = SimpleNamespace(parsed=[{"name": "A.esp", "mod": "A", "path": rc_d / "A.esp", "record": {"masters": [], "records": {("a.esp", 0x800)}, "rtypes": {}, "parents": {}}},
-                                          {"name": tr.FILL_NAME, "mod": tr.FILL_MOD, "path": fp29, "record": tr.read_plugin_text(fp29, all_groups=True)}])
-        ain(("a.esp", "a.esp", 0x800, "FULL", 0), tr._read_source_receipts(sc_rc29)[0])
-        ae(("ЁКАЛ", "例證", "灰刃"), (tr.decode_text("ЁКАЛ".encode("cp1251")), tr.decode_text("例證".encode("cp950")), tr.decode_text("灰刃".encode("gbk"))))
+        ae(_jt('["WE\'LL SEE.","I\'LL GO.","DON\'T TOUCH","YOU\'re","Don\'s touch"]'),
+            ((_0 := _f6)('WE尊L SEE.'), _0('I尊L GO.'), _0('DON幅 TOUCH'), _0('YOU愉e'), _0('Don抯 touch')))
+        for keep in _jl('["HUD幅","DLC幅","MOD幅","TrueHUD尋","UI悲","I悲劇"]'):
+            ae((keep, False), (_0(keep), _f11(keep)), keep)
+        at(tr._ambig_cp950(b'\xa5i\xb4d'))
+        t_rep0 = _pt()
+        af(_f11('繁體中文長文本測試' * 18700))
+        _eq(('A' * 50 + '幅') * 8000, "DON'T " * 20000, _0(('A' * 50 + '幅') * 8000), _0('DON幅 ' * 20000))
+        at(_pt() - t_rep0 < 1.0)
+        self.mod('Laun29',
+            {'Laun29.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","L0"],["FULL","\\u0001BÅK¼C??"]]],["WEAP",2049,[["E","L1"],["FULL","\\u0001BÅwmod"]]]]]],{}]'), 'LocLaun29.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","LL0"],["FULL","\\u0001B\\u0001\\u0000\\u0000\\u0000"]]],["WEAP",2049,[["E","LL1"],["FULL","\\u0001B\\'
+            'u0002\\u0000\\u0000\\u0000"]]]]]],{"localized":true}]'), 'Strings/LocLaun29_english.strings': _sf([(1, 'X' * 6), (2, 'YYY')]).replace(b'X' * 6, b'\xc5K\xbcC??').replace(b'YYY', b'1\x962')})
+        self.fm({FN: _plg('[[["G","WEAP",[["WEAP",2048,[["E","L0"],["Z","FULL","鐵劍??"]]],["WEAP",2049,[["E","L1"],["Z","FULL","Åwmod"]]]]]],{"masters":["Laun29.esp'
+            '"]}]'), 'Strings/LocLaun29_english.strings': _sf(_bx('[["\\u0001T",1,"鐵劍??"],["\\u0001T",2,"1–2"]]'))})
+        at(not (fin_l29 := self.final([FM, 'Laun29'], ['Laun29.esp', 'LocLaun29.esp', FN]))['ok'] and 3 == sub2(fin_l29, 'counts', 'mojibake_left')
+            and ('UNVERIFIED_FILL_OVERRIDE: 3' in '\n'.join(fin_l29['gate_problems'])))
+        _t0()
+        self.m1('Sc29', 'Sc29.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","S0"],["F","Iron Sword"]]]]]],{}]'))
+        self.fm1(FN, _plg('[[["G","WEAP",[["WEAP",2048,[["E","S0"],["F","未驗證假譯"]]]]]],{"masters":["Sc29.esp"]}]'))
+        self.profile([FM, 'Sc29'], ['Sc29.esp', FN])
+        self.rufo(self._scan())
+        ae([], tr._resource_fills(SimpleNamespace(parsed=[], winners={'interface/translations/quicklootie_english.txt': ('M',
+            SimpleNamespace(name='QuickLootIE_english.txt', read_bytes=lambda: b'\xff\xfe\x00'))}, providers={}), {}))
+        (rc_d := (self.base / 'rc29')).mkdir(exist_ok=True)
+        put((fp29 := (rc_d / FN)), _plg('[[["G","WEAP",[["WEAP",2048,[["E","W"],["F","鐵劍"]]]]]],{"masters":["A.esp"]}]'))
+        wjson(rc_d / _f4, {'schema': _f28, 'fills': {FN.lower(): {'sha256': tr.hash_file(fp29),
+            'entries': _jl('[["A.esp","a.esp",2048,"FULL",0,"Iron Sword","鐵劍"]]')}}})
+        ain(_jt('["a.esp","a.esp",2048,"FULL",0]'), _f13(SimpleNamespace(parsed=[mk('name mod path record', 'A.esp', 'A', rc_d / 'A.esp',
+            mk('masters records rtypes parents', [], {('a.esp', 2048)}, {}, {})), mk('name mod path record', FN, FM, fp29,
+            _rpt(fp29, all_groups=True))]))[0])
+        ae(_jt('["ЁКАЛ","例證","灰刃"]'), (_dec(b'\xa8\xca\xc0\xcb'), _dec(b'\xa8\xd2\xc3\xd2'), _dec(b'\xbb\xd2\xc8\xd0')))
+
     def test_round30_r29_adversarial_regressions(self):
-        self.mod("LocF30", {"LocF30.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("W0"), _fu("Iron Sword")]))])})
-        fill_loc = self.mo2 / "mods" / tr.FILL_MOD / tr.FILL_NAME
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("W0"), _fu(999)]))], masters=["LocF30.esp"], localized=True)})
-        wjson(self.mo2 / "mods" / tr.FILL_MOD / tr.SOURCE_RECEIPT_NAME, {"schema": tr.SOURCE_RECEIPT_SCHEMA,
-            "fills": {tr.FILL_NAME: {"sha256": tr.hash_file(fill_loc), "entries": [["LocF30.esp", "locf30.esp", 0x800, "FULL", 0, "Iron Sword", "鐵劍"]]}}})
-        self.profile([tr.FILL_MOD, "LocF30"], ["LocF30.esp", tr.FILL_NAME])
-        sc_lf = self._scan()
-        ae(({}, {}), (sc_lf.fill_source_positions, tr._read_source_receipts(sc_lf)[0]))
-        self.assert_refused(self.final(), "UNVERIFIED_FILL_OVERRIDE")
-        self._drop_fill()
-        self.mod("SkseAl30", {"SKSE/Plugins/CommunityShaders/Themes/Dark30.json": '{"name": "한글"}\n'})
-        self.mod(tr.FILL_MOD, {"SKSE/Plugins/CommunityShaders/Themes/Dark30.json": '{"name": "DALC"}\n'})
-        self.profile([tr.FILL_MOD, "SkseAl30"], [])
-        self.assert_refused(fs.verify_final_winners(self.ctx, scan=None, glyphs=None), "UNVERIFIED_FILL_OVERRIDE: 1")
-        self._drop_fill()
-        self.solo("Vmad30", {"TrueHUD30.esp": plugin_bytes([
-                group("QUST", record("QUST", 0x800, [_ed("Q0"), sub("VMAD", vmad("True HUD")), _fu("True HUD Quest")])),
-                group("GMST", record("GMST", 0x801, [_ed("sText30"), sub("DATA", z("Hello World"))]))]),
-            "MCM/Config/TrueHUD30/config.json": '{"modName": "True HUD", "displayName": "真實介面"}'}, ["TrueHUD30.esp"])
-        d_vm = {"True HUD Quest": "真實任務", "Hello World": "哈囉世界"}
-        self.learn(d_vm)
-        self.install(self.fill(d_vm, "r30_vm_ok"), ["Vmad30"], ["TrueHUD30.esp"])
+        _t1 = self.fm
+        _t0 = self._drop_fill
+        self.m1('LocF30', 'LocF30.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","W0"],["F","Iron Sword"]]]]]],{}]'))
+        fill_loc = self.fp(FN)
+        self.fm1(FN, _plg('[[["G","WEAP",[["WEAP",2048,[["E","W0"],["F",999]]]]]],{"masters":["LocF30.esp"],"localized":true}]'))
+        wjson(self.srp(), {'schema': _f28, 'fills': {FN: {'sha256': tr.hash_file(fill_loc),
+            'entries': _jl('[["LocF30.esp","locf30.esp",2048,"FULL",0,"Iron Sword","鐵劍"]]')}}})
+        self.profile([FM, 'LocF30'], ['LocF30.esp', FN])
+        _eq({}, {}, (sc_lf := self._scan()).fill_source_positions, _f13(sc_lf)[0])
+        self.ref('UNVERIFIED_FILL_OVERRIDE')
+        _t0()
+        self.m1('SkseAl30', 'SKSE/Plugins/CommunityShaders/Themes/Dark30.json', '{"name": "한글"}\n')
+        self.fm1('SKSE/Plugins/CommunityShaders/Themes/Dark30.json', '{"name": "DALC"}\n')
+        self.profile([FM, 'SkseAl30'], [])
+        self.assert_refused(_f2(self.ctx, scan=None, glyphs=None), 'UNVERIFIED_FILL_OVERRIDE: 1')
+        _t0()
+        self.solo('Vmad30', {'TrueHUD30.esp': plugin_bytes([group('QUST', record('QUST', 2048,
+            [_ed('Q0'), sub('VMAD', vmad('True HUD')), _fu('True HUD Quest')])), group('GMST',
+            record('GMST', 2049, [_ed('sText30'), _sz('DATA', 'Hello World')]))]),
+            'MCM/Config/TrueHUD30/config.json': '{"modName": "True HUD", "displayName": "真實介面"}'}, ['TrueHUD30.esp'])
+        self.learn((d_vm := _jl('{"True HUD Quest":"真實任務","Hello World":"哈囉世界"}')))
+        self.install(self.fill(d_vm, 'r30_vm_ok'), ['Vmad30'], ['TrueHUD30.esp'])
         self._ok_fin(True)
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([group("QUST", record("QUST", 0x800, [_ed("Q0"), sub("VMAD", vmad("한글 해킹")), _fu("真實任務")])),
-                group("GMST", record("GMST", 0x801, [_ed("sText30"), sub("DATA", z("textures/hack.dds"))]))], masters=["TrueHUD30.esp"])})
-        self.assert_refused(self.final(), "UNVERIFIED_FILL_OVERRIDE: 2", korean_left=1)
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([group("QUST", record("QUST", 0x800, [_ed("Q0"), sub("VMAD", vmad("SpoofMod")), _fu("真實任務")])),
-                group("GMST", record("GMST", 0x801, [_ed("sText30"), sub("DATA", z("textures/hack.dds"))]))], masters=["TrueHUD30.esp"]),
-            "MCM/Config/Spoof30/config.json": '{"modName": "SpoofMod"}'})
-        self.assert_refused(self.final(), "UNVERIFIED_FILL_OVERRIDE")
-        ae("AAAA WE尊É", tr.repair_mojibake_text("AAAA WE尊É"))
-        t0_mj = time.process_time()
-        at(("a" * 100000 + "é") == (tr.repair_mojibake_text("a" * 100000 + "é")) and (time.process_time() - t0_mj) < (0.25))
-        self._drop_fill()
-        self.mod("Dup30", {"Interface/Translations/Dup30_english.txt": b"\xff\xfe" + "$D1\tUntranslated\r\n".encode("utf-16-le"),
-            "MCM/Config/Dup30/config.json": '{"pages": [{"content": [{"text": "Untranslated"}]}]}'})
-        self.learn({"Untranslated": "啟動"})
-        for txt_body, mcm_body in (("$D1\t한글 해킹\r\n$D1\t啟動\r\n", '{"pages": [{"content": [{"text": "한글 해킹", "text": "啟動"}]}]}'),
-            ("$D1\t啟動\r\n$D1\t한글 해킹\r\n", '{"pages": [{"content": [{"text": "啟動", "text": "한글 해킹"}]}]}')):
-            self.mod(tr.FILL_MOD, {"Interface/Translations/Dup30_english.txt": b"\xff\xfe" + txt_body.encode("utf-16-le"), "MCM/Config/Dup30/config.json": mcm_body})
-            fin_dup = self.final([tr.FILL_MOD, "Dup30"], [])
-            at(
-                not (fin_dup["ok"]) and (2) == (fin_dup["counts"]["korean_left"])
-                and (any("UNVERIFIED_FILL_OVERRIDE" in p for p in fin_dup["gate_problems"]))
-            )
-        self.mod("Dup30", {"Interface/Translations/Dup30_english.txt": b"\xff\xfe" + "$D1\tUntranslated\r\n$D1\tUntranslated\r\n".encode("utf-16-le"), "MCM/Config/Dup30/config.json": '{"pages": [{"content": [{"text": "Untranslated"}]}]}'})
-        self.mod(tr.FILL_MOD, {"Interface/Translations/Dup30_english.txt": b"\xff\xfe" + "$D1\t啟動\r\n$D1\t啟動\r\n".encode("utf-16-le"), "MCM/Config/Dup30/config.json": '{"pages": [{"content": [{"text": "啟動"}]}]}'})
+        self.fm1(FN, plugin_bytes([group('QUST', record('QUST', 2048, [_ed('Q0'), sub('VMAD', vmad('한글 해킹')), _fu('真實任務')])),
+            group('GMST', record('GMST', 2049, [_ed('sText30'), _sz('DATA', 'textures/hack.dds')]))], masters=['TrueHUD30.esp']))
+        self.ref('UNVERIFIED_FILL_OVERRIDE: 2', korean_left=1)
+        _t1({FN: plugin_bytes([group('QUST', record('QUST', 2048, [_ed('Q0'), sub('VMAD', vmad('SpoofMod')), _fu('真實任務')])),
+            group('GMST', record('GMST', 2049, [_ed('sText30'), _sz('DATA', 'textures/hack.dds')]))], masters=['TrueHUD30.esp']),
+            'MCM/Config/Spoof30/config.json': '{"modName": "SpoofMod"}'})
+        self.ref('UNVERIFIED_FILL_OVERRIDE')
+        ae('AAAA WE尊É', _f6('AAAA WE尊É'))
+        t0_mj = _pt()
+        at('a' * 100000 + 'é' == _f6('a' * 100000 + 'é') and _pt() - t0_mj < 0.25)
+        _t0()
+        self.mod('Dup30',
+            {'Interface/Translations/Dup30_english.txt': b'\xff\xfe$\x00D\x001\x00\t\x00U\x00n\x00t\x00r\x00a\x00n\x00s\x00l\x00a\x00t\x00e\x00d\x00\r\x00\n\x00',
+            'MCM/Config/Dup30/config.json': '{"pages": [{"content": [{"text": "Untranslated"}]}]}'})
+        self.learn({'Untranslated': '啟動'})
+        for txt_body, mcm_body in _jl('[["$D1\\t한글 해킹\\r\\n$D1\\t啟動\\r\\n","{\\"pages\\": [{\\"content\\": [{\\"text\\": \\"한글 해킹\\", \\"text\\": \\"啟動\\"}]}]}"],["$D1\\t啟動\\r'
+            '\\n$D1\\t한글 해킹\\r\\n","{\\"pages\\": [{\\"content\\": [{\\"text\\": \\"啟動\\", \\"text\\": \\"한글 해킹\\"}]}]}"]]'):
+            _t1({'Interface/Translations/Dup30_english.txt': b'\xff\xfe' + txt_body.encode('utf-16-le'), 'MCM/Config/Dup30/config.json': mcm_body})
+            at(not (fin_dup := self.final([FM, 'Dup30'], []))['ok'] and 2 == sub2(fin_dup, 'counts', 'korean_left')
+                and any(('UNVERIFIED_FILL_OVERRIDE' in p for p in fin_dup['gate_problems'])))
+        self.mod('Dup30', {'Interface/Translations/Dup30_english.txt': b'\xff\xfe' + '$D1\tUntranslated\r\n$D1\tUntranslated\r\n'.encode('utf-16-le'),
+            'MCM/Config/Dup30/config.json': '{"pages": [{"content": [{"text": "Untranslated"}]}]}'})
+        _t1({'Interface/Translations/Dup30_english.txt': b'\xff\xfe$\x00D\x001\x00\t\x00_U\xd5R\r\x00\n\x00$\x00D\x001\x00\t\x00_U\xd5R\r\x00\n\x00',
+            'MCM/Config/Dup30/config.json': '{"pages": [{"content": [{"text": "啟動"}]}]}'})
         self._ok_fin(True)
-        for keep_cp in ("HUD幅", "DLC幅", "MOD幅", "I幅"):
-            raw_cp = keep_cp.encode("cp950")
-            ae((keep_cp, True), (tr.decode_text(raw_cp), tr._ambig_cp950(raw_cp)), keep_cp)
-        at(tr._ambig_cp950(b"It\xb4s " + "歡mod".encode("cp950")))
-        for raw_c, exp_c in ((b"DON\xb4T", "DON'T"), (b"don\xb4t", "don't"), (b"Don\xb4t", "Don't"), (b"I\xb4m", "I'm"), (b"I\xb4LL", "I'LL")):
-            ae(exp_c, tr.decode_text(raw_c), raw_c)
-        self._drop_fill()
-        self.mod("Dol30", {"Interface/Translations/Dol30_english.txt": b"\xff\xfe" + "$OrigKey\t已註冊\r\n$KeepMe\t保留\r\n$TweenKey\t選單\r\n".encode("utf-16-le"),
-            "SKSE/Plugins/CommunityShaders/Themes/T30.json": '{"name": "$OrigKey", "displayName": "$KeepMe", "description": "Hello"}\n',
-            "Interface/tweenoptions/d30.json": '{"menuName": "$TweenKey", "top": "Up"}\n'})
-        self.learn({"Hello": "哈囉", "Up": "上"})
-        self.mod(tr.FILL_MOD, {"SKSE/Plugins/CommunityShaders/Themes/T30.json": '{"name": "$HijackedKey", "displayName": "", "description": "哈囉"}\n',
-            "Interface/tweenoptions/d30.json": '{"menuName": "", "top": "上"}\n'})
-        self.assert_refused(self.final([tr.FILL_MOD, "Dol30"], []), "UNVERIFIED_FILL_OVERRIDE: 3")
-        self.mod(tr.FILL_MOD, {"SKSE/Plugins/CommunityShaders/Themes/T30.json": '{"name": "$OrigKey", "displayName": "$KeepMe", "description": "哈囉"}\n', "Interface/tweenoptions/d30.json": '{"menuName": "$TweenKey", "top": "上"}\n'})
+        for keep_cp in _jl('["HUD幅","DLC幅","MOD幅","I幅"]'):
+            ae((keep_cp, True), (_dec((raw_cp := keep_cp.encode('cp950'))), tr._ambig_cp950(raw_cp)), keep_cp)
+        at(tr._ambig_cp950(b'It\xb4s \xc5wmod'))
+        for raw_c, exp_c in _bx('["\\u0001T",["\\u0001T","\\u0001BDON´T","DON\'T"],["\\u0001T","\\u0001Bdon´t","don\'t"],["\\u0001T","\\u0001BDon´t","Don\'t"],["\\u0001T'
+            '","\\u0001BI´m","I\'m"],["\\u0001T","\\u0001BI´LL","I\'LL"]]'):
+            ae(exp_c, _dec(raw_c), raw_c)
+        _t0()
+        self.mod('Dol30',
+            {'Interface/Translations/Dol30_english.txt': b'\xff\xfe' + '$OrigKey\t已註冊\r\n$KeepMe\t保留\r\n$TweenKey\t選單\r\n'.encode('utf-16-le'),
+            'SKSE/Plugins/CommunityShaders/Themes/T30.json': '{"name": "$OrigKey", "displayName": "$KeepMe", "description": "Hello"}\n',
+            'Interface/tweenoptions/d30.json': '{"menuName": "$TweenKey", "top": "Up"}\n'})
+        self.learn(_jl('{"Hello":"哈囉","Up":"上"}'))
+        _t1(_jl('{"SKSE/Plugins/CommunityShaders/Themes/T30.json":"{\\"name\\": \\"$HijackedKey\\", \\"displayName\\": \\"\\", \\"description\\": \\"哈囉\\'
+            '"}\\n","Interface/tweenoptions/d30.json":"{\\"menuName\\": \\"\\", \\"top\\": \\"上\\"}\\n"}'))
+        self.assert_refused(self.final([FM, 'Dol30'], []), 'UNVERIFIED_FILL_OVERRIDE: 3')
+        _t1(_jl('{"SKSE/Plugins/CommunityShaders/Themes/T30.json":"{\\"name\\": \\"$OrigKey\\", \\"displayName\\": \\"$KeepMe\\", \\"description\\": \\"哈'
+            '囉\\"}\\n","Interface/tweenoptions/d30.json":"{\\"menuName\\": \\"$TweenKey\\", \\"top\\": \\"上\\"}\\n"}'))
         self._ok_fin(True)
-        gp = self.base / "grup30.esp"
-        put(gp, plugin_bytes([group(b"DIAL", record("DIAL", 0x800, [_ed("D0")]) + group(U32(0x800), record("INFO", 0x801, []), 7)),
-            group(b"CELL", record("CELL", 0x802, []) + group(U32(0x802), group(U32(0x802), record("REFR", 0x803, []), 8), 6))]))
-        af(tr.read_plugin_text(gp, all_groups=True)["bad_groups"])
-        for bad_body in (group(b"WEAP", group(b"WEAP", record("WEAP", 0x800, []), 2)), group(b"DIAL", record("INFO", 0x801, [])), group(b"WRLD", record("CELL", 0x802, [])),
-            group(b"CELL", group(U32(0x802), group(U32(0x999), record("REFR", 0x803, []), 8), 6))):
+        put((gp := (self.base / 'grup30.esp')),
+            _plg('[[["G","\\u0001BDIAL",[["DIAL",2048,[["E","D0"]]],["G","\\u0001B\\u0000\\b\\u0000\\u0000",[["INFO",2049,[]]],7]]],["G","\\u0001BCELL",[['
+            '"CELL",2050,[]],["G","\\u0001B\\u0002\\b\\u0000\\u0000",[["G","\\u0001B\\u0002\\b\\u0000\\u0000",[["REFR",2051,[]]],8]],6]]]],{}]'))
+        af(_rpt(gp, all_groups=True)['bad_groups'])
+        for bad_body in (group(b'WEAP', group(b'WEAP', record('WEAP', 2048, []), 2)), group(b'DIAL', record('INFO', 2049, [])),
+            group(b'WRLD', record('CELL', 2050, [])), group(b'CELL', group(b'\x02\x08\x00\x00', group(b'\x99\t\x00\x00', record('REFR', 2051, []), 8), 6))):
             put(gp, plugin_bytes([bad_body]))
-            at(tr.read_plugin_text(gp, all_groups=True)["bad_groups"])
-        self._drop_fill()
-        self.solo("Hint30", {"Hint30.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("H0"), sub("FULL", "筑波劍".encode("gbk") + b"\0")]))]),
-            "Interface/Translations/Hint30_chinese.txt": b"\xff\xfe" + "$K1\tあいう\r\n".encode("utf-16-le")}, ["Hint30.esp"])
-        put(self.ctx.profile_dir / mt.LEARNED_FILE, '{"entries": {}}')
-        self.install(self.fill({}, "r30_h"), ["Hint30"], ["Hint30.esp"])
-        fin_h30 = fs.verify_final_winners(self.ctx, scan=self._scan(), allowlist_path=self.base / "none.json", glyphs=None)
-        at(fin_h30["ok"])
-        self.assert_refused(fs.verify_final_winners(self.ctx, language="chinese", allowlist_path=self.base / "none.json", glyphs=None), "KANA_LEFT", japanese_left=1)
-        sc_r30 = SimpleNamespace(parsed=[{"name": "Loc30.esp", "record": {"localized": True}}], providers={}, winners={
-            "strings/loc30_english.strings": ("M30", SimpleNamespace(name="Loc30_english.strings", read_bytes=lambda: b"BAD")),
-            "interface/translations/loc30_english.txt": ("M30", SimpleNamespace(name="Loc30_english.txt", read_bytes=lambda: (_ for _ in ()).throw(OSError("io"))))})
-        ae([], tr._resource_fills(sc_r30, {}))
-        self.mod("AmbCopy30A", {"Copy30.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("C0"), _fu("Iron Sword")]))])})
-        self.mod("AmbCopy30B", {"Copy30.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("C0"), sub("FULL", "歡mods".encode("cp950") + b"\0")]))])})
-        self.profile(["AmbCopy30B", "AmbCopy30A"], ["Copy30.esp"])
-        cp30 = tr.plugin_copies(self._scan())["copy30.esp"]
-        ae({}, tr._decoded_copy(self._scan(), next(c for c in cp30 if c["mod"] == "AmbCopy30B"))["texts"])
-        self._drop_fill()
-        self.solo("Str30", {"Str30.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("S0"), _fu(1)]))], localized=True),
-            "Strings/Str30_english.strings": ts.strings_file([(1, "Iron Sword"), (2, "Unused Line")])}, ["Str30.esp"])
-        self.learn({"Iron Sword": "鐵劍", "Unused Line": "未使用行"})
-        self.install(self.fill({"Iron Sword": "鐵劍", "Unused Line": "未使用行"}, "r30_str_ok"), ["Str30"], ["Str30.esp"])
+            at(_rpt(gp, all_groups=True)['bad_groups'])
+        _t0()
+        self.solo('Hint30', {'Hint30.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","H0"],["FULL","\\u0001BÖþ²¨\x84¦\\u0000"]]]]]],{}]'),
+            'Interface/Translations/Hint30_chinese.txt': b'\xff\xfe$\x00K\x001\x00\t\x00B0D0F0\r\x00\n\x00'}, ['Hint30.esp'])
+        put(self.lp(), '{"entries": {}}')
+        self.install(self.fill({}, 'r30_h'), ['Hint30'], ['Hint30.esp'])
+        at(self.vfw(self._scan())['ok'])
+        self.assert_refused(self.vfw(language='chinese'), 'KANA_LEFT', japanese_left=1)
+        ae([], tr._resource_fills(SimpleNamespace(parsed=_jl('[{"name":"Loc30.esp","record":{"localized":true}}]'), providers={},
+            winners={'strings/loc30_english.strings': ('M30', SimpleNamespace(name='Loc30_english.strings', read_bytes=lambda: b'BAD')),
+            'interface/translations/loc30_english.txt': ('M30', SimpleNamespace(name='Loc30_english.txt',
+            read_bytes=lambda: (_ for _ in ()).throw(OSError('io'))))}), {}))
+        self.m1('AmbCopy30A', 'Copy30.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","C0"],["F","Iron Sword"]]]]]],{}]'))
+        self.m1('AmbCopy30B', 'Copy30.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","C0"],["FULL","\\u0001BÅwmods\\u0000"]]]]]],{}]'))
+        self.profile(['AmbCopy30B', 'AmbCopy30A'], ['Copy30.esp'])
+        cp30 = tr.plugin_copies(self._scan())['copy30.esp']
+        ae({}, tr._decoded_copy(self._scan(), next((c for c in cp30 if c['mod'] == 'AmbCopy30B')))['texts'])
+        _t0()
+        self.solo('Str30', {'Str30.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","S0"],["F",1]]]]]],{"localized":true}]'),
+            'Strings/Str30_english.strings': _sf(_bx('[["\\u0001T",1,"Iron Sword"],["\\u0001T",2,"Unused Line"]]'))}, ['Str30.esp'])
+        self.learn(_jl('{"Iron Sword":"鐵劍","Unused Line":"未使用行"}'))
+        self.install(self.fill(_jl('{"Iron Sword":"鐵劍","Unused Line":"未使用行"}'), 'r30_str_ok'), ['Str30'], ['Str30.esp'])
         self._ok_fin(True)
-        for blob in (b"\x00\x01", ts.strings_file([(1, "鐵劍")]), ts.strings_file([(1, "鐵劍"), (2, "Unused Line"), (99, "한글 해킹")]), ts.strings_file([(1, "鐵劍"), (2, "未驗證偷改")])):
-            self.mod(tr.FILL_MOD, {"Strings/Str30_english.strings": blob})
-            fin_st = self.final([tr.FILL_MOD, "Str30"], ["Str30.esp"])
-            self.assert_refused(fin_st, "UNVERIFIED_FILL_OVERRIDE")
-            if b"\xed\x95\x9c" in blob: self.assertGreaterEqual(fin_st["counts"]["korean_left"], 1)
+        for blob in (b'\x00\x01', _sf([(1, '鐵劍')]), _sf(_bx('[["\\u0001T",1,"鐵劍"],["\\u0001T",2,"Unused Line"],["\\u0001T",99,"한글 해킹"]]')),
+            _sf(_bx('[["\\u0001T",1,"鐵劍"],["\\u0001T",2,"未驗證偷改"]]'))):
+            self.fm1('Strings/Str30_english.strings', blob)
+            self.assert_refused((fin_st := self.final([FM, 'Str30'], ['Str30.esp'])), 'UNVERIFIED_FILL_OVERRIDE')
+            if b'\xed\x95\x9c' in blob:
+                at(sub2(fin_st, 'counts', 'korean_left') >= 1)
+
     def test_round31_r30_adversarial_regressions(self):
-        self.reset(overwrite=False)
-        mcm_dup_in = b'{"pages":[{"content":[{"text":"Alpha","text":"Beta"},{"text":"Alpha"}]}]}'
-        self.solo("Dup31", {"Interface/Translations/Dup31_english.txt": ("\ufeff$DUP\tFirst\r\n$DUP\tSecond\r\n").encode("utf-16-le"), "MCM/Config/Dup31/config.json": mcm_dup_in,
-        }, [])
-        sc1 = self._scan()
-        at({"First", "Second", "Alpha", "Beta"} <= {g["text"] for g in sc1.gaps})
-        d_dup = {"First": "第一", "Second": "第二", "Alpha": "阿爾法", "Beta": "貝塔"}
-        res1 = self.fill(d_dup, "r31_dup_ok")
-        mcm_r = next(r for r in res1["resource_files"] if r["relative"].casefold() == "mcm/config/dup31/config.json")
-        ae(2, mcm_r["strings"])
-        mcm_out = Path(mcm_r["path"]).read_text("utf-8")
-        ae((1, 1), (mcm_out.count("貝塔"), mcm_out.count("阿爾法")))
-        tx_ok = Path(next(r["path"] for r in res1["resource_files"] if r["relative"].casefold() == "interface/translations/dup31_english.txt")).read_bytes()
-        self.install(res1, ["Dup31"], [])
-        self.learn(d_dup)
+        _t4 = self.assert_refused
+        _t3 = self.final
+        _t2 = self.learn
+        _t1 = self.fill
+        _t0 = self.solo
+        (_0 := self.rst)()
+        _t0('Dup31', {'Interface/Translations/Dup31_english.txt': '\ufeff$DUP\tFirst\r\n$DUP\tSecond\r\n'.encode('utf-16-le'),
+            'MCM/Config/Dup31/config.json': b'{"pages":[{"content":[{"text":"Alpha","text":"Beta"},{"text":"Alpha"}]}]}'}, [])
+        at({'First', 'Second', 'Alpha', 'Beta'} <= plks(self._scan().gaps, 'text'))
+        res1 = _t1((d_dup := _jl('{"First":"第一","Second":"第二","Alpha":"阿爾法","Beta":"貝塔"}')), 'r31_dup_ok')
+        ae(2, (mcm_r := next((r for r in res1['resource_files'] if r['relative'].casefold() == 'mcm/config/dup31/config.json')))['strings'])
+        _eq(1, 1, (mcm_out := _pfp(mcm_r).read_text('utf-8')).count('貝塔'), mcm_out.count('阿爾法'))
+        tx_ok = rbytes(next((r['path'] for r in res1['resource_files'] if r['relative'].casefold() == 'interface/translations/dup31_english.txt')))
+        self.install(res1, ['Dup31'], [])
+        _t2(d_dup)
         self._ok_fin(True)
-        self.reset(overwrite=False)
-        self.mod(tr.FILL_MOD, {"Interface/Translations/Dup31_english.txt": ("\ufeff$DUP\t第一竄改\r\n$DUP\t第二\r\n").encode("utf-16-le"),
-            "MCM/Config/Dup31/config.json": mcm_out.encode("utf-8")})
-        self.assert_refused(self.final([tr.FILL_MOD, "Dup31"], []), "UNVERIFIED_FILL_OVERRIDE")
-        self.reset(overwrite=False)
-        self.mod(tr.FILL_MOD, {"Interface/Translations/Dup31_english.txt": tx_ok,
-            "MCM/Config/Dup31/config.json": '{"pages":[{"content":[{"text":"貝塔","text":"竄改"},{"text":"阿爾法"}]}]}'.encode("utf-8")})
-        self.assert_refused(self.final([tr.FILL_MOD, "Dup31"], []), "UNVERIFIED_FILL_OVERRIDE")
-        for raw in (b"\xe4\xb8", b"Test \xe4\xb8", b"\xaa\xbb", b"1\x962 " + "歡mod".encode("cp950"), b"\xe2\x80"): at(tr._raw_untrusted(raw), repr(raw))
-        af(tr._raw_untrusted(b"\xa1\x4b\xa1\x4b"))
-        self.reset(overwrite=False)
-        self.solo("Raw31", {"Raw31.esp": plugin_bytes([weaps((0x800, "RW0", b"Test \xe4\xb8\0"), (0x801, "RW1", "Iron Sword"))]),
-            "RawLoc31.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("RL0"), _fu(1)]))], localized=True),
-            "Strings/RawLoc31_english.strings": raw_strings([(1, b"\xaa\xbb")])}, ["Raw31.esp", "RawLoc31.esp"])
-        self.assert_refused(self.final(), mojibake_left=2)
-        res_raw = self.fill({"Iron Sword": "鐵劍"}, "r31_raw_launder", mods=["Raw31"], plugins=["Raw31.esp", "RawLoc31.esp"])
-        fill_esp = Path(res_raw["files"][0]["path"]).name
-        self.learn({"Iron Sword": "鐵劍"})
-        self.mod(tr.FILL_MOD, {fill_esp: plugin_bytes([weaps((0x800, "RW0", tr.decode_text(b"Test \xe4\xb8").encode("utf-8") + b"\0"), (0x801, "RW1", "鐵劍".encode("utf-8") + b"\0"))], masters=["Raw31.esp"]),
-            "Strings/RawLoc31_english.strings": raw_strings([(1, tr.decode_text(b"\xaa\xbb").encode("utf-8"))])})
-        self.assert_refused(self.final([tr.FILL_MOD, "Raw31"], ["Raw31.esp", "RawLoc31.esp", fill_esp]), "UNVERIFIED_FILL_OVERRIDE", "MOJIBAKE_LEFT")
-        self.reset(overwrite=False)
-        orig_pex = mk_pex(["pdgaxp_playerscript", "PDGAXP Initialised!"])
-        self.solo("Pex31", {"Scripts/pdgaxp_playerscript.pex": orig_pex}, [])
-        d_pex = {"PDGAXP Initialised!": "PDGAXP 已初始化！"}
-        res_pex = self.fill(d_pex, "r31_pex_ok")
-        pex_r = next(r for r in res_pex["resource_files"] if r["relative"].casefold() == "scripts/pdgaxp_playerscript.pex")
-        good_pex = Path(pex_r["path"]).read_bytes()
-        self.install(res_pex, ["Pex31"], [])
-        self.learn(d_pex)
+        _0()
+        self.fm({'Interface/Translations/Dup31_english.txt': b'\xff\xfe$\x00D\x00U\x00P\x00\t\x00,{\x00N\xc4z9e\r\x00\n\x00$\x00D\x00U\x00P\x00\t\x00,{\x8cN\r\x00\n\x00',
+            'MCM/Config/Dup31/config.json': mcm_out.encode()})
+        _t4(_t3([FM, 'Dup31'], []), 'UNVERIFIED_FILL_OVERRIDE')
+        _0()
+        self.fm({'Interface/Translations/Dup31_english.txt': tx_ok,
+            'MCM/Config/Dup31/config.json': '{"pages":[{"content":[{"text":"貝塔","text":"竄改"},{"text":"阿爾法"}]}]}'.encode()})
+        _t4(_t3([FM, 'Dup31'], []), 'UNVERIFIED_FILL_OVERRIDE')
+        for raw in _bx('["\\u0001T","\\u0001Bä¸","\\u0001BTest ä¸","\\u0001Bª»","\\u0001B1\x962 Åwmod","\\u0001Bâ\x80"]'):
+            at(_ru(raw), repr(raw))
+        af(_ru(b'\xa1K\xa1K'))
+        _0()
+        _t0('Raw31',
+            {'Raw31.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","RW0"],["FULL","\\u0001BTest ä¸\\u0000"]]],["WEAP",2049,[["E","RW1"],["Z","FULL","Iron Sword"]]]]]],{}'
+            ']'), 'RawLoc31.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","RL0"],["F",1]]]]]],{"localized":true}]'), 'Strings/RawLoc31_english.strings': raw_strings([(1, b'\xaa\xbb')])}, ['Raw31.esp', 'RawLoc31.esp'])
+        self.ref(mojibake_left=2)
+        fill_esp = _pfn(sub2(_t1({'Iron Sword': '鐵劍'}, 'r31_raw_launder', mods=['Raw31'], plugins=['Raw31.esp', 'RawLoc31.esp']), 'files', 0))
+        _t2({'Iron Sword': '鐵劍'})
+        self.fm({fill_esp: _pw((2048, 'RW0', z(_dec(b'Test \xe4\xb8'))), (2049, 'RW1', b'\xe9\x90\xb5\xe5\x8a\x8d\x00'), masters=['Raw31.esp']),
+            'Strings/RawLoc31_english.strings': raw_strings([(1, _dec(b'\xaa\xbb').encode())])})
+        _t4(_t3([FM, 'Raw31'], ['Raw31.esp', 'RawLoc31.esp', fill_esp]), 'UNVERIFIED_FILL_OVERRIDE', 'MOJIBAKE_LEFT')
+        _0()
+        _t0('Pex31', {'Scripts/pdgaxp_playerscript.pex': (orig_pex := mk_pex(['pdgaxp_playerscript', 'PDGAXP Initialised!']))}, [])
+        res_pex = _t1((d_pex := {'PDGAXP Initialised!': 'PDGAXP 已初始化！'}), 'r31_pex_ok')
+        good_pex = rbytes(next((r for r in res_pex['resource_files'] if r['relative'].casefold() == 'scripts/pdgaxp_playerscript.pex'))['path'])
+        self.install(res_pex, ['Pex31'], [])
+        _t2(d_pex)
         self._ok_fin(True)
-        for pfiles in ({"Scripts/pdgaxp_playerscript.pex": mk_pex(["pdgaxp_playerscript", "未驗證偷改"])},
-            {"Scripts/pdgaxp_playerscript.pex": good_pex, "Scripts/evil.pex": mk_pex(["evil", "Bad"])},
-            {"Scripts/pdgaxp_playerscript.pex": good_pex, "Scripts/sub/evil.pex": mk_pex(["evil", "Nested"])}, {"Scripts/pdgaxp_playerscript.pex": orig_pex}):
-            self.reset(overwrite=False)
-            self.mod(tr.FILL_MOD, pfiles)
-            self.assert_refused(self.final([tr.FILL_MOD, "Pex31"], []), "UNVERIFIED_FILL_OVERRIDE", msg=pfiles.keys())
-        self.reset(overwrite=False)
-        q1_esp = plugin_bytes([group("QUST", record("QUST", 0x800, [_ed("Q1"), sub("VMAD", vmad(mod_name="$VM_KEY", pages=("General",)))]) +
-            record("QUST", 0x802, [_ed("Q3"), sub("VMAD", vmad(mod_name="", pages=("General",)))]) +
-            record("QUST", 0x803, [_ed("Q4"), sub("VMAD", vmad(mod_name="Plain Opt", pages=("General",)))]))])
-        q2_esp = plugin_bytes([group("QUST", record("QUST", 0x801, [_ed("Q2"), sub("VMAD", vmad(mod_name="M", pages=("A",))), sub("VMAD", vmad(mod_name="M", pages=("B",)))]))])
-        dial_esp = plugin_bytes([group("DIAL", group(U32(0x999999), record("INFO", 0x800, [sub("NAM1", z("Orphan"))]), group_type=7))])
-        self.mod("Vmad31", {"Vmad31.esp": q1_esp, "Vmad2_31.esp": q2_esp, "OrphanDial31.esp": dial_esp,
-            "Interface/Translations/Vmad31_english.txt": "\ufeff$OTHER\tOk\r\n".encode("utf-16-le")})
-        p_vmad = self.mo2 / 'mods/Vmad31/Vmad31.esp'
-        rt_v = tr.read_plugin_text(p_vmad, all_groups=True)
-        af(rt_v["bad_groups"])
-        vm_vals = {x[1]: x[5] for x in rt_v["texts"] if x[3:5] == ("VMAD", 0)}
-        ae({0x800: b"$VM_KEY", 0x802: b"", 0x803: b"Plain Opt"}, vm_vals)
-        at(
-            (tr.read_plugin_text(self.mo2 / 'mods/Vmad31/Vmad2_31.esp', all_groups=True)['bad_groups'])
-            and (tr.read_plugin_text(self.mo2 / 'mods/Vmad31/OrphanDial31.esp', all_groups=True)['bad_groups'])
-        )
-        self.profile(["Vmad31"], ["Vmad31.esp"])
-        res_v = self.fill({"Plain Opt": "一般選項", "Ok": "好"}, "r31_vmad", mods=["Vmad31"], plugins=["Vmad31.esp"])
-        self.learn({"Plain Opt": "一般選項", "Ok": "好"})
-        st_vm_rk = self.final()
-        at((not (st_vm_rk['ok'])) and ('$VM_KEY' in st_vm_rk['raw_key_samples']))
-        f_vm_esp = Path(res_v["files"][0]["path"]).name
-        for bad_mn in ("$MissingUpstreamKey", ""):
-            self.mod(tr.FILL_MOD, {f_vm_esp: plugin_bytes([group("QUST", record("QUST", 0x803, [_ed("Q4"), sub("VMAD", vmad(mod_name=bad_mn, pages=("General",)))]))], masters=["Vmad31.esp"])})
-            self.assert_refused(self.final([tr.FILL_MOD, "Vmad31"], ["Vmad31.esp", f_vm_esp]), "UNVERIFIED_FILL_OVERRIDE", msg=repr(bad_mn))
-        at(
-            (tr._gmst_text(b'sMsg', b'foo.esp is cool\x00', False, allow_asset=True))
-            and (tr._gmst_text(b'sMsg', b'See readme.txt now\x00', False, allow_asset=True))
-            and (not (tr._gmst_text(b'sMsg', b'Skyrim.esm\x00', False) or tr._gmst_text(b'sMsg', b'readme.txt\x00', False)))
-        )
-        gmst_dir = self.base / "gmst31"
-        md(gmst_dir)
-        (p_bef := gmst_dir / "bef.esp").write_bytes(plugin_bytes([group("GMST", record("GMST", 0x800, [sub("DATA", z("Before Edid Text")), _ed("sTestBefore")]))]))
-        ain(b"Before Edid Text", [t[5] for t in tr.read_plugin_text(p_bef)["texts"]])
-        bad_weap = _ed("W1") + _fu("Keep Preceding") + b"\x01"
-        (p_trunc := gmst_dir / "trunc.esp").write_bytes(plugin_bytes([group("WEAP", b"WEAP" + U32(len(bad_weap)) + struct.pack("<IIII", 0, 0x800, 0, 0) + bad_weap)]))
-        rt_tr = tr.read_plugin_text(p_trunc)
-        at((rt_tr['errors']) and (b'Keep Preceding' in [t[5] for t in rt_tr['texts']]))
-        for fn, subs in (("d2.esp", [_ed("sG"), sub("DATA", z("A")), sub("DATA", z("B"))]), ("e0.esp", [sub("DATA", z("A"))]),
-            ("e2.esp", [_ed("sG"), _ed("sG"), sub("DATA", z("A"))])):
-            (pg := gmst_dir / fn).write_bytes(plugin_bytes([group("GMST", record("GMST", 0x800, subs))]))
-            at(tr.read_plugin_text(pg, all_groups=True)["bad_groups"], fn)
-        at((not (tr.is_translation_key('$한글') or tr.is_translation_key('$500 Gold'))) and (tr.is_translation_key('$VALID_KEY')))
-        self.reset(overwrite=False)
-        self.solo("P21", {"MCM/Config/P21/config.json": b'{"pages":[{"content":[{"text":"$500 Gold"}]}]}',
-            "SKSE/Plugins/CommunityShaders/Themes/t.json": b'{"displayname":"$500 Gold"}', "Interface/TweenOptions/P21.json": b'{"menuName":"$500 Gold"}',
-            "Interface/Translations/P21_english.txt": "\ufeff$GOOD_K\t$한글\r\n$GOLD_K\t$500 Gold\r\n".encode("utf-16-le")}, [])
-        self.assert_refused(self.final(), english_left=4, korean_left=1)
-        self.reset(overwrite=False)
-        self.solo("CS31", {"SKSE/Plugins/CommunityShaders/Translations/en.json": json.dumps({"language": "English", "locale": "en_US", "greeting": "Good Morning"}).encode("utf-8")}, [])
-        d_cs = {"Good Morning": "早安"}
-        res_cs = self.fill(d_cs, "r31_cs_ok", mods=["CS31"], plugins=[])
-        self.learn(d_cs)
+        for pfiles in ({'Scripts/pdgaxp_playerscript.pex': mk_pex(['pdgaxp_playerscript', '未驗證偷改'])},
+            {'Scripts/pdgaxp_playerscript.pex': good_pex, 'Scripts/evil.pex': mk_pex(['evil', 'Bad'])},
+            {'Scripts/pdgaxp_playerscript.pex': good_pex, 'Scripts/sub/evil.pex': mk_pex(['evil', 'Nested'])},
+            {'Scripts/pdgaxp_playerscript.pex': orig_pex}):
+            _0()
+            self.fm(pfiles)
+            _t4(_t3([FM, 'Pex31'], []), 'UNVERIFIED_FILL_OVERRIDE', msg=pfiles.keys())
+        _0()
+        self.mod('Vmad31', mk('Vmad31.esp Vmad2_31.esp OrphanDial31.esp Interface/Translations/Vmad31_english.txt',
+            _pg('QUST', record('QUST', 2048, [_ed('Q1'), sub('VMAD', vmad(mod_name='$VM_KEY', pages=('General',)))]) + record('QUST', 2050,
+            [_ed('Q3'), sub('VMAD', vmad(mod_name='', pages=('General',)))]) + record('QUST', 2051,
+            [_ed('Q4'), sub('VMAD', vmad(mod_name='Plain Opt', pages=('General',)))])),
+            _p1('QUST', 2049, [_ed('Q2'), sub('VMAD', vmad(mod_name='M', pages=('A',))), sub('VMAD', vmad(mod_name='M', pages=('B',)))]),
+            _plg('[[["G","DIAL",[["G","\\u0001B\x99\x99\x99\\u0000",[["INFO",2048,[["Z","NAM1","Orphan"]]]],7]]]],{}]'),
+            b'\xff\xfe$\x00O\x00T\x00H\x00E\x00R\x00\t\x00O\x00k\x00\r\x00\n\x00'))
+        af((rt_v := _rpt(self.mo2 / 'mods/Vmad31/Vmad31.esp', all_groups=True))['bad_groups'])
+        ae({2048: b'$VM_KEY', 2050: b'', 2051: b'Plain Opt'}, {x[1]: x[5] for x in rt_v['texts'] if x[3:5] == ('VMAD', 0)})
+        at(_rpt(self.mo2 / 'mods/Vmad31/Vmad2_31.esp', all_groups=True)['bad_groups']
+            and _rpt(self.mo2 / 'mods/Vmad31/OrphanDial31.esp', all_groups=True)['bad_groups'])
+        self.profile(['Vmad31'], ['Vmad31.esp'])
+        res_v = _t1(_jl('{"Plain Opt":"一般選項","Ok":"好"}'), 'r31_vmad', mods=['Vmad31'], plugins=['Vmad31.esp'])
+        _t2(_jl('{"Plain Opt":"一般選項","Ok":"好"}'))
+        at(not (st_vm_rk := _t3())['ok'] and '$VM_KEY' in st_vm_rk['raw_key_samples'])
+        f_vm_esp = _pfn(sub2(res_v, 'files', 0))
+        for bad_mn in ('$MissingUpstreamKey', ''):
+            self.fm1(f_vm_esp, _p1('QUST', 2051, [_ed('Q4'), sub('VMAD', vmad(mod_name=bad_mn, pages=('General',)))], 'Vmad31.esp'))
+            _t4(_t3([FM, 'Vmad31'], ['Vmad31.esp', f_vm_esp]), 'UNVERIFIED_FILL_OVERRIDE', msg=repr(bad_mn))
+        at(_f24(b'sMsg', b'foo.esp is cool\x00', False, allow_asset=True) and _f24(b'sMsg', b'See readme.txt now\x00', False, allow_asset=True)
+            and (not (_f24(b'sMsg', b'Skyrim.esm\x00', False) or _f24(b'sMsg', b'readme.txt\x00', False))))
+        md((gmst_dir := (self.base / 'gmst31')))
+        (p_bef := (gmst_dir / 'bef.esp')).write_bytes(_plg('[[["G","GMST",[["GMST",2048,[["Z","DATA","Before Edid Text"],["E","sTestBefore"]]]]]],{}]'))
+        ain(b'Before Edid Text', [t[5] for t in _rpt(p_bef)['texts']])
+        (p_trunc := (gmst_dir / 'trunc.esp')).write_bytes(_pg('WEAP',
+            b'WEAP' + U32(len((bad_weap := (_ed('W1') + _fu('Keep Preceding') + b'\x01')))) + b'\x00\x00\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00' + bad_weap))
+        at((rt_tr := _rpt(p_trunc))['errors'] and b'Keep Preceding' in [t[5] for t in rt_tr['texts']])
+        for fn, subs in (('d2.esp', [_ed('sG'), _sz('DATA', 'A'), _sz('DATA', 'B')]), ('e0.esp', [_sz('DATA', 'A')]),
+            ('e2.esp', [_ed('sG'), _ed('sG'), _sz('DATA', 'A')])):
+            (pg := (gmst_dir / fn)).write_bytes(_p1('GMST', 2048, subs))
+            at(_rpt(pg, all_groups=True)['bad_groups'], fn)
+        at(not (_f15('$한글') or _f15('$500 Gold')) and _f15('$VALID_KEY'))
+        _0()
+        _t0('P21',
+            mk('MCM/Config/P21/config.json SKSE/Plugins/CommunityShaders/Themes/t.json Interface/TweenOptions/P21.json Interface/Translations/P21_englis'
+            'h.txt', b'{"pages":[{"content":[{"text":"$500 Gold"}]}]}', b'{"displayname":"$500 Gold"}', b'{"menuName":"$500 Gold"}', '\ufeff$GOOD_K\t$한글\r\n$GOLD_K\t$500 Gold\r\n'.encode('utf-16-le')), [])
+        self.ref(english_left=4, korean_left=1)
+        _0()
+        _t0('CS31', {'SKSE/Plugins/CommunityShaders/Translations/en.json': b'{"language": "English", "locale": "en_US", "greeting": "Good Morning"}'}, [])
+        res_cs = _t1((d_cs := {'Good Morning': '早安'}), 'r31_cs_ok', mods=['CS31'], plugins=[])
+        _t2(d_cs)
         self._ok_fin(True)
-        for cs_bad in ('{"language": "English", "locale": "zh_TW", "greeting": "早安"}', '{"language": "繁體中文", "locale": "en_US", "greeting": "早安"}',
-            '{"locale": "zh_TW", "language": "繁體中文", "greeting": "早安"}', '{"language": "繁體中文", "language": "繁體中文", "locale": "zh_TW", "greeting": "早安"}'):
-            self.mod(tr.FILL_MOD, {"SKSE/Plugins/CommunityShaders/Translations/zh_tw.json": cs_bad.encode("utf-8")})
-            self.assert_refused(self.final(), "UNVERIFIED_FILL_OVERRIDE", msg=cs_bad)
-        at(
-            (tr._clean_repaired_text('100%') and tr._clean_repaired_text('HUD'))
-            and (not (tr._clean_repaired_text('hello') or tr._clean_repaired_text('ààà') or tr._clean_repaired_text('Don愒')))
-            and (tr._clean_target_ok(('OTHER', '100%'), '100%', {}, 'plugin_text')) and (tr._clean_target_ok(('EN', 'HUD'), 'HUD', {}, 'plugin_text'))
-        )
-        self.reset(overwrite=False)
-        loc_esp_b = plugin_bytes([group("ENCH", record("ENCH", 0x800, [_ed("LP0"), _fu(1)]))], localized=True)
-        inl_base_b = plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("IH0"), _fu("HUD")]))])
-        inl_corrupt_b = plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("IH0"), sub("FULL", b"HUD\xe4\xb8\0")]))], masters=["InlineBase31.esp"])
-        self.mod("HealBase31", {"InlineBase31.esp": inl_base_b})
-        self.mod("Heal31", {"LocPct31.esp": loc_esp_b, "Strings/LocPct31_english.strings": ts.strings_file([(1, "100% ààà")]), "InlineCorrupt31.esp": inl_corrupt_b})
-        self.profile(["Heal31", "HealBase31"], ["InlineBase31.esp", "InlineCorrupt31.esp", "LocPct31.esp"])
-        rep_str_data, rep_str_map = tr.repair_corrupted_strings(raw_strings([(1, b"\xe4\xb8")]), "strings", {}, {}, {1: b"100%"})
-        ae(('100%', {1: b'100%'}), (rep_str_map[1], tr.parse_strings(rep_str_data, 'strings')))
+        for cs_bad in _jl('["{\\"language\\": \\"English\\", \\"locale\\": \\"zh_TW\\", \\"greeting\\": \\"早安\\"}","{\\"language\\": \\"繁體中文\\", \\"locale\\": \\"e'
+            'n_US\\", \\"greeting\\": \\"早安\\"}","{\\"locale\\": \\"zh_TW\\", \\"language\\": \\"繁體中文\\", \\"greeting\\": \\"早安\\"}","{\\"language\\"'
+            ': \\"繁體中文\\", \\"language\\": \\"繁體中文\\", \\"locale\\": \\"zh_TW\\", \\"greeting\\": \\"早安\\"}"]'):
+            self.fm1('SKSE/Plugins/CommunityShaders/Translations/zh_tw.json', cs_bad.encode())
+            self.ref('UNVERIFIED_FILL_OVERRIDE', msg=cs_bad)
+        at((_f19('100%') and _f19('HUD')) and (not (_f19('hello') or _f19('ààà') or _f19('Don愒')))
+            and tr._clean_target_ok(('OTHER', '100%'), '100%', {}, 'plugin_text') and tr._clean_target_ok(('EN', 'HUD'), 'HUD', {}, 'plugin_text'))
+        _0()
+        self.m1('HealBase31', 'InlineBase31.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","IH0"],["F","HUD"]]]]]],{}]'))
+        self.mod('Heal31', {'LocPct31.esp': _plg('[[["G","ENCH",[["ENCH",2048,[["E","LP0"],["F",1]]]]]],{"localized":true}]'),
+            'Strings/LocPct31_english.strings': _sf([(1, '100% ààà')]),
+            'InlineCorrupt31.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","IH0"],["FULL","\\u0001BHUDä¸\\u0000"]]]]]],{"masters":["InlineBase31.esp"]}]')})
+        self.profile(['Heal31', 'HealBase31'], _jl('["InlineBase31.esp","InlineCorrupt31.esp","LocPct31.esp"]'))
+        rep_str_data, rep_str_map = _f10(raw_strings([(1, b'\xe4\xb8')]), 'strings', {}, {}, {1: b'100%'})
+        _eq('100%', {1: b'100%'}, rep_str_map[1], _f7(rep_str_data, 'strings'))
         sc_h = self._scan()
-        loc_p = next(p for p in sc_h.parsed if p["name"] == "LocPct31.esp")
-        f_one = tr._fill_one(loc_p, [], sc_h.record_winners, localized_lookup=lambda *a: ("100% ààà".encode("utf-8"), "STRINGS"), repair_lookup=lambda *a: "100%", force=[("locpct31.esp", 0x800)])
-        ae((1, ('100% ààà', '100%')), (f_one['records'], f_one['validated_targets']['locpct31.esp', 2048, 'FULL', 0]))
-        self.profile(["Heal31", "HealBase31"], ["InlineBase31.esp", "InlineCorrupt31.esp"])
-        res_inl = self.fill({"unrelated": "無關"}, "r31_inl_heal", mods=["Heal31", "HealBase31"], plugins=["InlineBase31.esp", "InlineCorrupt31.esp"])
+        _eq(1, ('100% ààà', '100%'), (f_one := tr._fill_one(next((p for p in sc_h.parsed if p['name'] == 'LocPct31.esp')), [], sc_h.record_winners,
+            localized_lookup=lambda *a: (b'100% \xc3\xa0\xc3\xa0\xc3\xa0', 'STRINGS'), repair_lookup=lambda *a: '100%',
+            force=[('locpct31.esp', 2048)]))['records'], sub2(f_one, 'validated_targets', _jt('["locpct31.esp",2048,"FULL",0]')))
+        self.profile(['Heal31', 'HealBase31'], ['InlineBase31.esp', 'InlineCorrupt31.esp'])
+        res_inl = _t1({'unrelated': '無關'}, 'r31_inl_heal', mods=['Heal31', 'HealBase31'], plugins=['InlineBase31.esp', 'InlineCorrupt31.esp'])
         self._ok_fin(True)
-        for raw_p3, exp_p3 in ((b"<Alias=A>\xb4s sword and <Alias=B>\xb4s shield", "<Alias=A>'s sword and <Alias=B>'s shield"),
-            (b"Ale \xb4n Tale and Mead \xb4n Bread", "Ale 'n Tale and Mead 'n Bread"), (b"WE\xb4RE GONE, \xb4CAUSE WE\xb4RE RICH", "WE'RE GONE, 'CAUSE WE'RE RICH")):
-            at((exp_p3) == (tr.decode_text(raw_p3)) and not (tr._raw_untrusted(raw_p3, exp_p3)))
-        ae("AAAA HUD幅é", tr.repair_mojibake_text("AAAA HUD幅é"))
-        t0 = time.process_time()
-        at((("A" * 50 + "幅") * 8000) == (tr.repair_mojibake_text(("A" * 50 + "幅") * 8000)) and (time.process_time() - t0) < (0.5))
-        t1 = time.process_time()
-        at((tr._CE_VALUE.fullmatch('</x>' * 10000 + '<') is None) and (time.process_time() - t1 < 0.2))
-        self.reset(overwrite=False)
-        self.solo("FillHdr31", {"FillHdr31.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("FH0"), _fu("Iron Sword")]))])}, ["FillHdr31.esp"])
-        put(self.ctx.profile_dir / "loadorder.txt", "FillHdr31.esp\n")
-        self.learn({"Iron Sword": "鐵劍"})
+        for raw_p3, exp_p3 in _bx('["\\u0001T",["\\u0001T","\\u0001B<Alias=A>´s sword and <Alias=B>´s shield","<Alias=A>\'s sword and <Alias=B>\'s shield"],["\\u0001T","\\'
+            'u0001BAle ´n Tale and Mead ´n Bread","Ale \'n Tale and Mead \'n Bread"],["\\u0001T","\\u0001BWE´RE GONE, ´CAUSE WE´RE RICH","WE\'RE GONE'
+            ', \'CAUSE WE\'RE RICH"]]'):
+            at(exp_p3 == _dec(raw_p3) and (not _ru(raw_p3, exp_p3)))
+        ae('AAAA HUD幅é', _f6('AAAA HUD幅é'))
+        t0 = _pt()
+        at(('A' * 50 + '幅') * 8000 == _f6(('A' * 50 + '幅') * 8000) and _pt() - t0 < 0.5)
+        t1 = _pt()
+        at(tr._CE_VALUE.fullmatch('</x>' * 10000 + '<') is None and _pt() - t1 < 0.2)
+        _0()
+        _t0('FillHdr31', {'FillHdr31.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","FH0"],["F","Iron Sword"]]]]]],{}]')}, ['FillHdr31.esp'])
+        put(self.pf('loadorder.txt'), 'FillHdr31.esp\n')
+        _t2({'Iron Sword': '鐵劍'})
         orig_hdr = tr.plugin_header
+
         def bad_loc_hdr(path):
             h = orig_hdr(path)
-            return {**h, "localized": True} if Path(path).name.casefold().startswith(Path(tr.FILL_NAME).stem.casefold()) else h
-        with po(tr, "plugin_header", se=bad_loc_hdr):
-            with self.assertRaisesRegex(modops.ModopsError, "invalid flags or inactive masters"): self._gen()
+            return {**h, 'localized': True} if Path(path).name.casefold().startswith(Path(FN).stem.casefold()) else h
+        with po(tr, 'plugin_header', se=bad_loc_hdr):
+            with self.assertRaisesRegex(modops.ModopsError, 'invalid flags or inactive masters'):
+                self._gen()
+
     def test_round32_r31_adversarial_regressions(self):
-        def run_fs(scan=None): return fs.verify_final_winners(self.ctx, scan=scan, allowlist_path=self.base / "none.json", glyphs=None)
-        for raw in (b"Iron Sword \xe5\x81", b" - \xe5\xb7\xb2\xe5\x8f\xaf\xe4\xbd\xbf\xe7", b"Test \xe5\x81", b"Test \xe9\xad"):
-            at(tr._raw_untrusted(raw), repr(raw))
-            self.assertIsNone(tr._repair_string(1, raw, {}, {}, {}))
-        af((tr._raw_untrusted('鐵劍'.encode('utf-8'))) or (tr._raw_untrusted('鐵劍'.encode('cp950'))))
-        self.reset(overwrite=False)
-        self.solo("Trunc32", {"Trunc32.esp": plugin_bytes([weaps((0x800, "TR0", b"Iron Sword \xe5\x81\0"), (0x801, "TR1", "Steel Sword"))]),
-            "TruncLoc32.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("TL0"), _fu(1)]))], localized=True),
-            "Strings/TruncLoc32_english.strings": raw_strings([(1, b"Test \xe9\xad")])}, ["Trunc32.esp", "TruncLoc32.esp"])
-        self.assert_refused(run_fs(), mojibake_left=2)
-        b_tr = self.fill({"Steel Sword": "鋼劍"}, "r32_trunc")
-        at(not (any(b"Iron Sword" in Path(f["path"]).read_bytes() for f in b_tr["files"])) and ([]) == (b_tr["resource_files"]))
-        f_tr_esp = Path(b_tr["files"][0]["path"]).name
-        self.learn({"Steel Sword": "鋼劍"})
-        self.mod(tr.FILL_MOD, {
-            f_tr_esp: plugin_bytes([weaps((0x800, "TR0", tr.decode_text(b"Iron Sword \xe5\x81").encode("utf-8") + b"\0"), (0x801, "TR1", "鋼劍".encode("utf-8") + b"\0"))], masters=["Trunc32.esp"]),
-            "Strings/TruncLoc32_english.strings": ts.strings_file([(1, "Test 欖")])})
-        self.profile([tr.FILL_MOD, "Trunc32"], ["Trunc32.esp", "TruncLoc32.esp", f_tr_esp])
-        self.assert_refused(run_fs(), "UNVERIFIED_FILL_OVERRIDE")
-        self.reset(overwrite=False)
-        self.solo("NonFillZh32", {"SKSE/Plugins/CommunityShaders/Translations/zh_tw.json": json.dumps({"language": "English", "locale": "en_US", "k": "早安"}).encode("utf-8")}, [])
-        at(run_fs()["ok"])
-        self.reset(overwrite=False)
-        self.solo("Json32", {
-            "MCM/Config/Json32/config.json": json.dumps({"pages": [{"content": [{"text": "Alpha", "x": 1}, {"text": ["keep"]}, {"options": ["OptA", {"text": "KeepObj"}]}]}]}).encode("utf-8"),
-            "SKSE/Plugins/CommunityShaders/Themes/t32.json": json.dumps({"displayname": "Beta", "flag": True, "description": ["KeepList"]}).encode("utf-8"),
-            "Interface/TweenOptions/T32.json": json.dumps({"menuName": "Gamma", "nested": {"language": "en"}}).encode("utf-8"),
-            "SKSE/Plugins/CommunityShaders/Translations/en.json": json.dumps({"language": "English", "locale": "en_US", "k": "Delta"}).encode("utf-8")}, [])
-        d_json = {"Alpha": "阿爾法", "OptA": "選項甲", "Beta": "貝塔", "Gamma": "伽瑪", "Delta": "德爾塔"}
-        res_j = self.fill(d_json, "r32_json_ok", mods=["Json32"], plugins=[])
-        self.learn(d_json)
-        at(run_fs()["ok"])
-        fill_dir = self.mo2 / "mods" / tr.FILL_MOD
-        j_rels = {"mcm": "MCM/Config/Json32/config.json", "theme": "SKSE/Plugins/CommunityShaders/Themes/t32.json", "tween": "Interface/tweenoptions/T32.json",
-            "cs": "SKSE/Plugins/CommunityShaders/Translations/zh_TW.json"}
+        _t2 = self.solo
+        _t1 = self.fm1
+        _t0 = self.fill
+        _s0 = self.profile
+        _s1 = self.learn
+        for raw in (b'Iron Sword \xe5\x81', b' - \xe5\xb7\xb2\xe5\x8f\xaf\xe4\xbd\xbf\xe7', b'Test \xe5\x81', b'Test \xe9\xad'):
+            at(_ru(raw), repr(raw))
+            at(_f12(1, raw, {}, {}, {}) is None)
+        af(_ru(b'\xe9\x90\xb5\xe5\x8a\x8d') or _ru(b'\xc5K\xbcC'))
+        (_1 := self.rst)()
+        _t2('Trunc32',
+            {'Trunc32.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","TR0"],["FULL","\\u0001BIron Sword å\x81\\u0000"]]],["WEAP",2049,[["E","TR1"],["Z","FULL","Steel Sword'
+            '"]]]]]],{}]'), 'TruncLoc32.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","TL0"],["F",1]]]]]],{"localized":true}]'), 'Strings/TruncLoc32_english.strings': raw_strings([(1, b'Test \xe9\xad')])}, ['Trunc32.esp', 'TruncLoc32.esp'])
+        (_0 := self.assert_refused)(self.vfw(), mojibake_left=2)
+        b_tr = _t0({'Steel Sword': '鋼劍'}, 'r32_trunc')
+        at(not any((b'Iron Sword' in rbytes(f['path']) for f in b_tr['files'])) and [] == b_tr['resource_files'])
+        _s1({'Steel Sword': '鋼劍'})
+        self.fm({(f_tr_esp := _pfn(sub2(b_tr, 'files', 0))): _pw((2048, 'TR0', z(_dec(b'Iron Sword \xe5\x81'))),
+            (2049, 'TR1', b'\xe9\x8b\xbc\xe5\x8a\x8d\x00'), masters=['Trunc32.esp']), 'Strings/TruncLoc32_english.strings': _sf([(1, 'Test 欖')])})
+        _s0([FM, 'Trunc32'], ['Trunc32.esp', 'TruncLoc32.esp', f_tr_esp])
+        _0(self.vfw(), 'UNVERIFIED_FILL_OVERRIDE')
+        _1()
+        _t2('NonFillZh32', {'SKSE/Plugins/CommunityShaders/Translations/zh_tw.json': b'{"language": "English", "locale": "en_US", "k": "\\u65e9\\u5b89"}'},
+            [])
+        at(self.vfw()['ok'])
+        _1()
+        _t2('Json32',
+            mk('MCM/Config/Json32/config.json SKSE/Plugins/CommunityShaders/Themes/t32.json Interface/TweenOptions/T32.json SKSE/Plugins/CommunityShader'
+            's/Translations/en.json', b'{"pages": [{"content": [{"text": "Alpha", "x": 1}, {"text": ["keep"]}, {"options": ["OptA", {"text": "KeepObj"}]}]}]}', b'{"displayname": "Beta", "flag": true, "description": ["KeepList"]}', b'{"menuName": "Gamma", "nested": {"language": "en"}}', b'{"language": "English", "locale": "en_US", "k": "Delta"}'), [])
+        res_j = _t0((d_json := _jl('{"Alpha":"阿爾法","OptA":"選項甲","Beta":"貝塔","Gamma":"伽瑪","Delta":"德爾塔"}')), 'r32_json_ok', mods=['Json32'], plugins=[])
+        _s1(d_json)
+        at(self.vfw()['ok'])
+        fill_dir = self.fp()
+        j_rels = _jl('{"mcm":"MCM/Config/Json32/config.json","theme":"SKSE/Plugins/CommunityShaders/Themes/t32.json","tween":"Interface/tweenoptions/T32.json"'
+            ',"cs":"SKSE/Plugins/CommunityShaders/Translations/zh_TW.json"}')
         j_good = {k: rbytes(fill_dir / rel) for k, rel in j_rels.items()}
-        tampers = [("mcm", '{"pages":[{"content":[{"text":"阿爾法","x":1,"x":2},{"text":["keep"]},{"options":["選項甲",{"text":"KeepObj"}]}]}]}', 0),
-            ("mcm", '{"pages":[{"content":[{"text":"阿爾法","x":"1"},{"text":["keep"]},{"options":["選項甲",{"text":"KeepObj"}]}]}]}', 0),
-            ("mcm", '{"pages":[{"content":[{"x":1,"text":"阿爾法"},{"text":["keep"]},{"options":["選項甲",{"text":"KeepObj"}]}]}]}', 0),
-            ("mcm", '{"pages":[{"content":[{"text":"阿爾法","x":1},{"text":["한글"]},{"options":["選項甲",{"text":"KeepObj"}]}]}]}', 1),
-            ("mcm", '{"pages":[{"content":[{"text":"阿爾法","x":1},{"text":["keep"]},{"options":["選項甲",{"text":"한글"}]}]}]}', 1),
-            ("theme", '{"displayname":"貝塔","flag":true,"flag":false,"description":["KeepList"]}', 0),
-            ("theme", '{"displayname":"貝塔","flag":true,"description":["KeepList"],"evil":"한글"}', 1), ("theme", '{"displayname":"貝塔","flag":true,"description":["한글"]}', 1),
-            ("tween", '{"menuName":"伽瑪","nested":{"language":"ko"}}', 0), ("cs", '{"language":"繁體中文","language":"繁體中文","locale":"zh_TW","k":"德爾塔"}', 0)]
-        for slot, payload, min_ko in tampers:
-            for k, rel in j_rels.items(): put(fill_dir / rel, payload.encode("utf-8") if k == slot else j_good[k])
-            st = run_fs()
-            self.assert_refused(st, "UNVERIFIED_FILL_OVERRIDE", msg=(slot, payload))
-            if min_ko: self.assertGreaterEqual(st["counts"]["korean_left"], min_ko, (slot, payload))
-        for k, rel in j_rels.items(): put(fill_dir / rel, j_good[k])
-        orphan_theme = fill_dir / "SKSE/Plugins/CommunityShaders/Themes/orphan32.json"
-        put(orphan_theme, '{"x":"한글","x":"ok"}'.encode("utf-8"))
-        self.assert_refused(run_fs(), korean_left=1)
+        for slot, payload, min_ko in _bx('[["\\u0001T","mcm","{\\"pages\\":[{\\"content\\":[{\\"text\\":\\"阿爾法\\",\\"x\\":1,\\"x\\":2},{\\"text\\":[\\"keep\\"]},{\\"options\\":['
+            '\\"選項甲\\",{\\"text\\":\\"KeepObj\\"}]}]}]}",0],["\\u0001T","mcm","{\\"pages\\":[{\\"content\\":[{\\"text\\":\\"阿爾法\\",\\"x\\":\\"1\\"},{'
+            '\\"text\\":[\\"keep\\"]},{\\"options\\":[\\"選項甲\\",{\\"text\\":\\"KeepObj\\"}]}]}]}",0],["\\u0001T","mcm","{\\"pages\\":[{\\"content\\":'
+            '[{\\"x\\":1,\\"text\\":\\"阿爾法\\"},{\\"text\\":[\\"keep\\"]},{\\"options\\":[\\"選項甲\\",{\\"text\\":\\"KeepObj\\"}]}]}]}",0],["\\u0001T","'
+            'mcm","{\\"pages\\":[{\\"content\\":[{\\"text\\":\\"阿爾法\\",\\"x\\":1},{\\"text\\":[\\"한글\\"]},{\\"options\\":[\\"選項甲\\",{\\"text\\":\\"Ke'
+            'epObj\\"}]}]}]}",1],["\\u0001T","mcm","{\\"pages\\":[{\\"content\\":[{\\"text\\":\\"阿爾法\\",\\"x\\":1},{\\"text\\":[\\"keep\\"]},{\\"opti'
+            'ons\\":[\\"選項甲\\",{\\"text\\":\\"한글\\"}]}]}]}",1],["\\u0001T","theme","{\\"displayname\\":\\"貝塔\\",\\"flag\\":true,\\"flag\\":false,\\"d'
+            'escription\\":[\\"KeepList\\"]}",0],["\\u0001T","theme","{\\"displayname\\":\\"貝塔\\",\\"flag\\":true,\\"description\\":[\\"KeepList\\"],'
+            '\\"evil\\":\\"한글\\"}",1],["\\u0001T","theme","{\\"displayname\\":\\"貝塔\\",\\"flag\\":true,\\"description\\":[\\"한글\\"]}",1],["\\u0001T",'
+            '"tween","{\\"menuName\\":\\"伽瑪\\",\\"nested\\":{\\"language\\":\\"ko\\"}}",0],["\\u0001T","cs","{\\"language\\":\\"繁體中文\\",\\"language\\'
+            '":\\"繁體中文\\",\\"locale\\":\\"zh_TW\\",\\"k\\":\\"德爾塔\\"}",0]]'):
+            for k, rel in j_rels.items():
+                put(fill_dir / rel, payload.encode() if k == slot else j_good[k])
+            _0((st := self.vfw()), 'UNVERIFIED_FILL_OVERRIDE', msg=(slot, payload))
+            if min_ko:
+                at(sub2(st, 'counts', 'korean_left') >= min_ko, (slot, payload))
+        for k, rel in j_rels.items():
+            put(fill_dir / rel, j_good[k])
+        put((orphan_theme := (fill_dir / 'SKSE/Plugins/CommunityShaders/Themes/orphan32.json')), b'{"x":"\xed\x95\x9c\xea\xb8\x80","x":"ok"}')
+        _0(self.vfw(), korean_left=1)
         orphan_theme.unlink()
-        cs_en_tamper = fill_dir / "SKSE/Plugins/CommunityShaders/Translations/en.json"
-        put(cs_en_tamper, '{"language":"English","locale":"en_US","k":"德爾塔"}'.encode("utf-8"))
-        self.assert_refused(run_fs(), "UNVERIFIED_FILL_OVERRIDE")
+        put((cs_en_tamper := (fill_dir / 'SKSE/Plugins/CommunityShaders/Translations/en.json')),
+            b'{"language":"English","locale":"en_US","k":"\xe5\xbe\xb7\xe7\x88\xbe\xe5\xa1\x94"}')
+        _0(self.vfw(), 'UNVERIFIED_FILL_OVERRIDE')
         cs_en_tamper.unlink()
-        self.reset(overwrite=False)
-        v4_ok = vmad(mod_name="$500 Gold", pages=("General",), version=4)
-        self.mod("Vmad32", {"Vmad32.esp": plugin_bytes([group("QUST", record("QUST", 0x800, [_ed("TH0"), sub("VMAD", v4_ok)]))])})
-        rt_v4 = tr.read_plugin_text(self.mo2 / "mods/Vmad32/Vmad32.esp", all_groups=True)
-        at(not (rt_v4["bad_groups"]) and ([b"$500 Gold"]) == ([t[5] for t in rt_v4["texts"] if t[3:5] == ("VMAD", 0)]))
-        self.profile(["Vmad32"], ["Vmad32.esp"])
-        d_vm = {"$500 Gold": "500 金幣"}
-        res_v32 = self.fill(d_vm, "r32_vmad4", mods=["Vmad32"], plugins=["Vmad32.esp"])
-        self.learn(d_vm)
-        at(run_fs()["ok"])
-        fill_vm = Path(res_v32["files"][0]["path"]).name
-        self.mod(tr.FILL_MOD, {fill_vm: plugin_bytes([group("QUST", record("QUST", 0x800, [_ed("TH0")]))], masters=["Vmad32.esp"])})
-        self.profile([tr.FILL_MOD, "Vmad32"], ["Vmad32.esp", fill_vm])
-        self.assert_refused(run_fs(), "UNVERIFIED_FILL_OVERRIDE")
-        two_scripts_trunc = struct.pack("<hhH", 5, 2, 2) + wstr("S1") + b"\x00\x00\x00" + wstr("S2")
-        bad_dir = self.base / "vmad32_bad"
-        md(bad_dir)
+        _1()
+        self.m1('Vmad32', 'Vmad32.esp', _p1('QUST', 2048, [_ed('TH0'), sub('VMAD', (v4_ok := vmad(mod_name='$500 Gold', pages=('General',), version=4)))]))
+        at(not (rt_v4 := _rpt(self.mo2 / 'mods/Vmad32/Vmad32.esp', all_groups=True))['bad_groups']
+            and [b'$500 Gold'] == [t[5] for t in rt_v4['texts'] if t[3:5] == ('VMAD', 0)])
+        _s0(['Vmad32'], ['Vmad32.esp'])
+        res_v32 = _t0((d_vm := {'$500 Gold': '500 金幣'}), 'r32_vmad4', mods=['Vmad32'], plugins=['Vmad32.esp'])
+        _s1(d_vm)
+        at(self.vfw()['ok'])
+        _t1((fill_vm := _pfn(sub2(res_v32, 'files', 0))), _plg('[[["G","QUST",[["QUST",2048,[["E","TH0"]]]]]],{"masters":["Vmad32.esp"]}]'))
+        _s0([FM, 'Vmad32'], ['Vmad32.esp', fill_vm])
+        _0(self.vfw(), 'UNVERIFIED_FILL_OVERRIDE')
+        two_scripts_trunc = b'\x05\x00\x02\x00\x02\x00' + wstr('S1') + b'\x00\x00\x00' + wstr('S2')
+        md((bad_dir := (self.base / 'vmad32_bad')))
         for idx_b, raw_vm in enumerate((vmad(version=3), v4_ok[:10], two_scripts_trunc)):
-            (pb := bad_dir / f"b{idx_b}.esp").write_bytes(plugin_bytes([group("QUST", record("QUST", 0x800, [_ed("B0"), sub("VMAD", raw_vm)]))]))
-            at(tr.read_plugin_text(pb, all_groups=True)["bad_groups"], idx_b)
-        at((tr._gmst_text(b'SHelloMsg', b'Yes/No/Cancel\x00', False)) and (tr._gmst_text(b'sMsg', b'On\\Off\x00', False)))
-        for asset in (b"Meshes/actors/a.nif\0", b"hud.swf\0", b"C:\\Users\\a.txt\0"): af(tr._gmst_text(b"sPath", asset, False), asset)
-        gm_dir = self.base / "gm32"
-        md(gm_dir)
-        for fn, subs in (("g_nodata.esp", [_ed("sEmpty")]), ("g_fspeed.esp", [_ed("fSpeed"), sub("DATA", z("NotS"))]),
-            ("g_intl.esp", [sub("EDID", b"sgfwlive\0"), sub("DATA", z("Live"))])):
-            (pg := gm_dir / fn).write_bytes(plugin_bytes([group("GMST", record("GMST", 0x800, subs))]))
-            at(tr.read_plugin_text(pg, all_groups=True)["bad_groups"], fn)
-        self.reset(overwrite=False)
-        self.solo("SubCnt32", {"W32.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("W0"), _fu("Iron Sword")]))]), "Dial32.esp": plugin_bytes([
-                group("DIAL", record("DIAL", 0x800, [_ed("D0"), _fu("Topic")]) +
-                      group(U32(0x800), record("INFO", 0x801, [_ed("I0"), sub("NAM1", z("Hello")), sub("NAM1", z("Goodbye"))]), group_type=7))]),
-        }, ["W32.esp", "Dial32.esp"])
-        d_sub = {"Iron Sword": "鐵劍", "Topic": "主題", "Hello": "你好", "Goodbye": "再見"}
-        res_sub = self.fill(d_sub, "r32_sub", mods=["SubCnt32"], plugins=["W32.esp", "Dial32.esp"])
-        self.learn(d_sub)
-        at(run_fs()["ok"])
-        f_w = next(Path(f["path"]).name for f in res_sub["files"] if f["source"] == "W32.esp")
-        f_d = next(Path(f["path"]).name for f in res_sub["files"] if f["source"] == "Dial32.esp")
-        self.mod(tr.FILL_MOD, {f_w: plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("W0"), _fu("鐵劍"), sub("FULL", b"\0")]))], masters=["W32.esp"])})
-        self.profile([tr.FILL_MOD, "SubCnt32"], ["W32.esp", "Dial32.esp", f_w])
-        self.assert_refused(run_fs(), "UNVERIFIED_FILL_OVERRIDE")
-        self.reset(overwrite=False)
-        self.learn(d_sub)
-        self.mod(tr.FILL_MOD, {f_d: plugin_bytes([group("DIAL", record("DIAL", 0x800, [_ed("D0"), _fu("主題")]) +
-                group(U32(0x800), record("INFO", 0x801, [_ed("I0"), sub("NAM1", z("你好")), sub("NAM1", z("再見")), sub("NAM1", b"\0")]), group_type=7))], masters=["Dial32.esp"]),
-        })
-        self.profile([tr.FILL_MOD, "SubCnt32"], ["W32.esp", "Dial32.esp", f_d])
-        self.assert_refused(run_fs(), "UNVERIFIED_FILL_OVERRIDE")
-        self.reset(overwrite=False)
-        self.mod("BsaBase32", {"BsaBase32.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("BB"), _fu("鐵劍")]))])})
-        self.mod(tr.FILL_MOD, {"ModOps - CHT Fill.bsa": bsa_file({"scripts/evil.pex": mk_pex(["evil", "한글 해킹"]), "scripts/sub/evil.pex": mk_pex(["subevil", "한글"])})})
-        self.profile([tr.FILL_MOD, "BsaBase32"], ["BsaBase32.esp"])
-        put(self.ctx.profile_dir / "Skyrim.ini", "[General]\nsLanguage=ENGLISH\n[Archive]\nsResourceArchiveList=ModOps - CHT Fill.bsa\n")
-        self.assert_refused(run_fs(), "UNVERIFIED_FILL_OVERRIDE", korean_left=2)
-        self.mod(tr.FILL_MOD, {"ModOps - CHT Fill.bsa": bsa_file({"meshes/dummy.nif": b"NIF"})})
-        self.assert_refused(run_fs(), "UNVERIFIED_FILL_OVERRIDE")
-        self.reset(overwrite=False)
-        put(self.ctx.profile_dir / "Skyrim.ini", "[General]\nsLanguage=ENGLISH\n")
-        self.mod(tr.FILL_MOD, {"Scripts/evil.pex": mk_pex(["evil", "한글 해킹"])})
-        self.profile([tr.FILL_MOD, "BsaBase32"], ["BsaBase32.esp"])
-        self.assert_refused(run_fs(scan=self._scan()), "UNVERIFIED_FILL_OVERRIDE", korean_left=1)
-        self.reset(overwrite=False)
-        self.solo("DupTx32", {"Interface/Translations/DupTx32_english.txt": "\ufeff$K\t已翻譯\r\n\ufeff$K\tUntranslated Tail\r\n".encode("utf-16-le")}, [])
-        sc_dtx = self._scan()
-        at(
-            ("Untranslated Tail") in ({g["text"] for g in sc_dtx.gaps})
-            and ([("interface/translations/duptx32_english.txt", "DupTx32", ["已翻譯", "Untranslated Tail"])]) == (list(mt._original_fill_txt_sources(sc_dtx)))
-        )
-        res_dtx = self.fill({"Untranslated Tail": "未翻譯尾端"}, "r32_dtx")
-        tx32_out = next(Path(r["path"]).read_bytes() for r in res_dtx["resource_files"] if r["relative"].casefold() == "interface/translations/duptx32_english.txt")
-        ae([("$k", "已翻譯"), ("$k", "未翻譯尾端")], tr._translation_txt_pairs(tx32_out))
-        self.install(res_dtx, ["DupTx32"], [])
-        self.learn({"Untranslated Tail": "未翻譯尾端"})
-        at(run_fs()["ok"])
-        ot_base = b"\xff\xfe" + "$K\tDaedra Lord\r\n$K\tHuman Lord\r\n".encode("utf-16-le")
-        ot_cur = b"\xff\xfe" + "$K\t魔族領主\r\n$K\t魔族平民\r\n".encode("utf-16-le")
-        ot_out, _ = tr.owner_term_txt(ot_base, ot_cur)
-        ae([("$k", "魔神領主"), ("$k", "魔族平民")], tr._translation_txt_pairs(ot_out))
-        for raw_p, exp_p in ((b"ROCK \xb4N ROLL", "ROCK 'N ROLL"), (b"O\xb4Neill", "O'Neill"), (b"\xb4Tis time", "'Tis time"),
-            (b"\xb4Cause of it", "'Cause of it"), (b"Alik\xb4r", "Alik'r"), (b"Rock\xb4n\xb4Roll", "Rock'n'Roll"), (b"ROCK\xb4N\xb4ROLL", "ROCK'N'ROLL")):
-            ae(exp_p, tr.decode_text(raw_p), raw_p)
-            af(tr._raw_untrusted(raw_p, exp_p), raw_p)
-        at((tr._clean_repaired_text('100% HUD') and tr._clean_repaired_text('100°C')) and (not (tr._clean_repaired_text('한글'))))
-        self.reset(overwrite=False)
-        wrld_base = plugin_bytes([group("WRLD", record("WRLD", 0x800, [_ed("W0"), _fu("WorldBase")]))])
-        wrld_win = plugin_bytes([group("WRLD", record("WRLD", 0x800, [_ed("W0"), _fu(1)]))], masters=["WrldBase32.esm"], localized=True)
-        wrld_child = plugin_bytes([group("WRLD", record("WRLD", 0x800, [_ed("W0"), _fu("WorldStub")])
-                                         + group(U32(0x800), record("CELL", 0x01000801, [_ed("C1"), _fu("Tavern")]), group_type=1))], masters=["WrldBase32.esm"])
-        inl100_base = plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("W1"), _fu("100%")]))])
-        inl100_bad = plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("W1"), sub("FULL", b"100%\xe4\xb8\0")]))], masters=["Inl100Base.esp"])
-        self.mod("WrldBase32", {"WrldBase32.esm": wrld_base, "Inl100Base.esp": inl100_base})
-        self.mod("WrldChild32", {"Child32.esp": wrld_child})
-        self.mod("WrldWin32", {"WrldWin32.esp": wrld_win, "Strings/WrldWin32_english.strings": ts.strings_file([(1, "100%")]), "Inl100Bad.esp": inl100_bad})
-        plgs32 = ["WrldBase32.esm", "Inl100Base.esp", "Inl100Bad.esp", "Child32.esp", "WrldWin32.esp"]
-        self.profile(["WrldWin32", "WrldChild32", "WrldBase32"], plgs32)
+            (pb := (bad_dir / f'b{idx_b}.esp')).write_bytes(_p1('QUST', 2048, [_ed('B0'), sub('VMAD', raw_vm)]))
+            at(_rpt(pb, all_groups=True)['bad_groups'], idx_b)
+        at(_f24(b'SHelloMsg', b'Yes/No/Cancel\x00', False) and _f24(b'sMsg', b'On\\Off\x00', False))
+        for asset in (b'Meshes/actors/a.nif\x00', b'hud.swf\x00', b'C:\\Users\\a.txt\x00'):
+            af(_f24(b'sPath', asset, False), asset)
+        md((gm_dir := (self.base / 'gm32')))
+        for fn, subs in (('g_nodata.esp', [_ed('sEmpty')]), ('g_fspeed.esp', [_ed('fSpeed'), _sz('DATA', 'NotS')]),
+            ('g_intl.esp', [sub('EDID', b'sgfwlive\x00'), _sz('DATA', 'Live')])):
+            (pg := (gm_dir / fn)).write_bytes(_p1('GMST', 2048, subs))
+            at(_rpt(pg, all_groups=True)['bad_groups'], fn)
+        _1()
+        _t2('SubCnt32', {'W32.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","W0"],["F","Iron Sword"]]]]]],{}]'),
+            'Dial32.esp': _plg('[[["G","DIAL",[["DIAL",2048,[["E","D0"],["F","Topic"]]],["G","\\u0001B\\u0000\\b\\u0000\\u0000",[["INFO",2049,[["E","I0"],["Z","NAM1","H'
+            'ello"],["Z","NAM1","Goodbye"]]]],7]]]],{}]')}, ['W32.esp', 'Dial32.esp'])
+        res_sub = _t0((d_sub := _jl('{"Iron Sword":"鐵劍","Topic":"主題","Hello":"你好","Goodbye":"再見"}')), 'r32_sub', mods=['SubCnt32'],
+            plugins=['W32.esp', 'Dial32.esp'])
+        _s1(d_sub)
+        at(self.vfw()['ok'])
+        f_w = next((_pfn(f) for f in res_sub['files'] if f['source'] == 'W32.esp'))
+        f_d = next((_pfn(f) for f in res_sub['files'] if f['source'] == 'Dial32.esp'))
+        _t1(f_w, _plg('[[["G","WEAP",[["WEAP",2048,[["E","W0"],["F","鐵劍"],["FULL","\\u0001B\\u0000"]]]]]],{"masters":["W32.esp"]}]'))
+        _s0([FM, 'SubCnt32'], ['W32.esp', 'Dial32.esp', f_w])
+        _0(self.vfw(), 'UNVERIFIED_FILL_OVERRIDE')
+        _1()
+        _s1(d_sub)
+        _t1(f_d,
+            _plg('[[["G","DIAL",[["DIAL",2048,[["E","D0"],["F","主題"]]],["G","\\u0001B\\u0000\\b\\u0000\\u0000",[["INFO",2049,[["E","I0"],["Z","NAM1","你好"]'
+            ',["Z","NAM1","再見"],["NAM1","\\u0001B\\u0000"]]]],7]]]],{"masters":["Dial32.esp"]}]'))
+        _s0([FM, 'SubCnt32'], ['W32.esp', 'Dial32.esp', f_d])
+        _0(self.vfw(), 'UNVERIFIED_FILL_OVERRIDE')
+        _1()
+        self.m1('BsaBase32', 'BsaBase32.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","BB"],["F","鐵劍"]]]]]],{}]'))
+        _t1('ModOps - CHT Fill.bsa', bsa_file({'scripts/evil.pex': mk_pex(['evil', '한글 해킹']), 'scripts/sub/evil.pex': mk_pex(['subevil', '한글'])}))
+        _s0([FM, 'BsaBase32'], ['BsaBase32.esp'])
+        put(self.pf('Skyrim.ini'), '[General]\nsLanguage=ENGLISH\n[Archive]\nsResourceArchiveList=ModOps - CHT Fill.bsa\n')
+        _0(self.vfw(), 'UNVERIFIED_FILL_OVERRIDE', korean_left=2)
+        _t1('ModOps - CHT Fill.bsa', bsa_file({'meshes/dummy.nif': b'NIF'}))
+        _0(self.vfw(), 'UNVERIFIED_FILL_OVERRIDE')
+        _1()
+        put(self.pf('Skyrim.ini'), '[General]\nsLanguage=ENGLISH\n')
+        _t1('Scripts/evil.pex', mk_pex(['evil', '한글 해킹']))
+        _s0([FM, 'BsaBase32'], ['BsaBase32.esp'])
+        _0(self.vfw(scan=self._scan()), 'UNVERIFIED_FILL_OVERRIDE', korean_left=1)
+        _1()
+        _t2('DupTx32', {'Interface/Translations/DupTx32_english.txt': '\ufeff$K\t已翻譯\r\n\ufeff$K\tUntranslated Tail\r\n'.encode('utf-16-le')}, [])
+        at('Untranslated Tail' in plks((sc_dtx := self._scan()).gaps, 'text')
+            and [_jt('["interface/translations/duptx32_english.txt","DupTx32",["已翻譯","Untranslated Tail"]]')] == list(mt._original_fill_txt_sources(sc_dtx)))
+        res_dtx = _t0({'Untranslated Tail': '未翻譯尾端'}, 'r32_dtx')
+        ae(_bx('[["\\u0001T","$k","已翻譯"],["\\u0001T","$k","未翻譯尾端"]]'),
+            tr._translation_txt_pairs(next((rbytes(r['path']) for r in res_dtx['resource_files'] if r['relative'].casefold() == 'interface/translations/duptx32_english.txt'))))
+        self.install(res_dtx, ['DupTx32'], [])
+        _s1({'Untranslated Tail': '未翻譯尾端'})
+        at(self.vfw()['ok'])
+        ot_out, _ = tr.owner_term_txt(b'\xff\xfe' + '$K\tDaedra Lord\r\n$K\tHuman Lord\r\n'.encode('utf-16-le'),
+            b'\xff\xfe$\x00K\x00\t\x00T\x9b\xcfe\x18\x98;N\r\x00\n\x00$\x00K\x00\t\x00T\x9b\xcfes^\x11l\r\x00\n\x00')
+        ae(_bx('[["\\u0001T","$k","魔神領主"],["\\u0001T","$k","魔族平民"]]'), tr._translation_txt_pairs(ot_out))
+        for raw_p, exp_p in _bx('["\\u0001T",["\\u0001T","\\u0001BROCK ´N ROLL","ROCK \'N ROLL"],["\\u0001T","\\u0001BO´Neill","O\'Neill"],["\\u0001T","\\u0001B´Tis time'
+            '","\'Tis time"],["\\u0001T","\\u0001B´Cause of it","\'Cause of it"],["\\u0001T","\\u0001BAlik´r","Alik\'r"],["\\u0001T","\\u0001BRock´n´'
+            'Roll","Rock\'n\'Roll"],["\\u0001T","\\u0001BROCK´N´ROLL","ROCK\'N\'ROLL"]]'):
+            ae(exp_p, _dec(raw_p), raw_p)
+            af(_ru(raw_p, exp_p), raw_p)
+        at((_f19('100% HUD') and _f19('100°C')) and (not _f19('한글')))
+        _1()
+        self.mod('WrldBase32', {'WrldBase32.esm': _plg('[[["G","WRLD",[["WRLD",2048,[["E","W0"],["F","WorldBase"]]]]]],{}]'),
+            'Inl100Base.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","W1"],["F","100%"]]]]]],{}]')})
+        self.m1('WrldChild32', 'Child32.esp',
+            _plg('[[["G","WRLD",[["WRLD",2048,[["E","W0"],["F","WorldStub"]]],["G","\\u0001B\\u0000\\b\\u0000\\u0000",[["CELL",16779265,[["E","C1"],["F","'
+            'Tavern"]]]],1]]]],{"masters":["WrldBase32.esm"]}]'))
+        self.mod('WrldWin32',
+            {'WrldWin32.esp': _plg('[[["G","WRLD",[["WRLD",2048,[["E","W0"],["F",1]]]]]],{"masters":["WrldBase32.esm"],"localized":true}]'),
+            'Strings/WrldWin32_english.strings': _sf([(1, '100%')]),
+            'Inl100Bad.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","W1"],["FULL","\\u0001B100%ä¸\\u0000"]]]]]],{"masters":["Inl100Base.esp"]}]')})
+        _s0(_jl('["WrldWin32","WrldChild32","WrldBase32"]'),
+            (plgs32 := _jl('["WrldBase32.esm","Inl100Base.esp","Inl100Bad.esp","Child32.esp","WrldWin32.esp"]')))
         sc_w32 = self._scan()
-        child_p = next(p for p in sc_w32.parsed if p["name"] == "Child32.esp")
-        cell_gap = next(g for g in sc_w32.gaps if g["plugin"] == "Child32.esp" and g["record"] == "CELL")
-        f_w32 = tr._fill_one(child_p, [(0, cell_gap, "酒館")], sc_w32.record_winners, load_order=sc_w32.load_order, localized_lookup=lambda *a: ("100% ààà".encode("utf-8"), "STRINGS"), repair_lookup=lambda *a: "100%")
-        ae((2, ("100% ààà", "100%")), (f_w32["records"], f_w32["validated_targets"][("wrldbase32.esm", 0x800, "FULL", 0)]))
-        res_w32 = self.fill({"Tavern": "酒館"}, "r32_inl100", mods=["WrldWin32", "WrldChild32", "WrldBase32"], plugins=plgs32)
-        self.learn({"Tavern": "酒館"})
-        at(run_fs()["ok"])
+        _eq(2, ('100% ààà', '100%'), (f_w32 := tr._fill_one(next((p for p in sc_w32.parsed if p['name'] == 'Child32.esp')),
+            [(0, next((g for g in sc_w32.gaps if g['plugin'] == 'Child32.esp' and g['record'] == 'CELL')), '酒館')], sc_w32.record_winners,
+            load_order=sc_w32.load_order, localized_lookup=lambda *a: (b'100% \xc3\xa0\xc3\xa0\xc3\xa0', 'STRINGS'),
+            repair_lookup=lambda *a: '100%'))['records'], sub2(f_w32, 'validated_targets', _jt('["wrldbase32.esm",2048,"FULL",0]')))
+        res_w32 = _t0({'Tavern': '酒館'}, 'r32_inl100', mods=_jl('["WrldWin32","WrldChild32","WrldBase32"]'), plugins=plgs32)
+        _s1({'Tavern': '酒館'})
+        at(self.vfw()['ok'])
+
     def test_round33_r32_adversarial_regressions(self):
+        _t1 = self.fill
+        _t0 = self.final
         import struct, time
-        t0 = time.process_time()
-        _ = tr.decode_text(b"a\xb4n\xb4a" * 5000 + b"\x80")
-        self.assertLess(time.process_time() - t0, 0.2)
-        for blob in (b"a\xb4n\xb4a" * 5000 + b"\x81", b"ROCK\xb4N\xb4ROLL " * 5000 + b"\x81", b"Rock \xb4n\xb4 Roll " * 5000 + b"\x81"):
-            t0 = time.process_time()
-            out = tr.decode_text(blob)
-            at((time.process_time() - t0 < 0.2) and ('�' in out))
-        for raw, exp in ((b'"\xb4Tis fine', '"\'Tis fine'), (b"the guards\xb4 shields", "the guards' shields"),
-            (b"Rock \xb4n\xb4 Roll", "Rock 'n' Roll"), (b"Ma\xb4dran", "Ma'dran"), (b"the knights\xb4 honor", "the knights' honor"), (b"DON\xb4T", "DON'T"),
-            ("DLC 就".encode("cp950"), "DLC 就"), ("DLC 悲".encode("cp950"), "DLC 悲")): self._ok_raw(exp, raw)
-        for bad in ("此工作".encode("utf-8")[:-1], "此工作".encode("utf-8")[:-1] + b"!", b"Test \xe9\xad "): at(tr._is_truncated_utf8(bad), bad)
-        for ok_b, exp in ((b"Touch\xe9", "Touché"), (b"Caf\xe9", "Café"), (b"Fu\xdf", "Fuß"), (b"Caf\xe9\x94", 'Café"')):
-            af(tr._is_truncated_utf8(ok_b), ok_b)
-            self.assertNotIn("\ufffd", tr.decode_text(ok_b), ok_b)
-            ae(exp, tr.decode_text(ok_b), ok_b)
-        self._drop_fill()
-        self.solo("Trunc33", {"Trunc33.esp": plugin_bytes([weaps((0x800, "T0", "此工作".encode("utf-8")[:-1] + b"\0"), (0x801, "T1", "測試".encode("utf-8")[:-1] + b"!\0"))])}, ["Trunc33.esp"])
-        sc_t = self._scan()
-        ae(0, sc_t.report["overall"]["CHT"])
-        fin_t = self.final()
-        at((False) == (fin_t["ok"]) and (fin_t["counts"]["mojibake_left"]) >= (2))
-        self._drop_fill()
-        self.solo("Multi33", {"Multi33.esp": plugin_bytes([
-                group("FACT", record("FACT", 0x800, [_ed("F0"), sub("MNAM", z("Soldier")), sub("MNAM", z("Officer")), sub("FNAM", z("Dame")), sub("FNAM", z("Lady"))])),
-                group("BPTD", record("BPTD", 0x801, [_ed("B0"), sub("BPTN", z("Head")), sub("BPTN", z("Torso"))]))]), "LocEmpty33.esp": plugin_bytes([weaps((0x802, "LE0", U32(0)), (0x803, "LE1", U32(1)))], localized=True),
-            "Strings/LocEmpty33_english.strings": ts.strings_file([(1, "Shield")])}, ["Multi33.esp", "LocEmpty33.esp"])
-        d3 = {"Soldier": "士兵", "Officer": "軍官", "Dame": "女士", "Lady": "夫人", "Head": "頭部", "Torso": "軀幹", "Shield": "盾牌"}
-        res3 = self.fill(d3, "r33_multi")
-        m_txt = next(texts(Path(f["path"])) for f in res3["files"] if f["source"] == "Multi33.esp")
-        loc_r = next(Path(r["path"]).read_bytes() for r in res3["resource_files"] if r["relative"].casefold().endswith("locempty33_english.strings"))
-        ae("盾牌", tr.decode_text(tr.parse_strings(loc_r, "strings")[1]))
-        ae({("FACT", 0x800, "MNAM", 0): "士兵", ("FACT", 0x800, "MNAM", 1): "軍官", ("FACT", 0x800, "FNAM", 0): "女士",
-                          ("FACT", 0x800, "FNAM", 1): "夫人", ("BPTD", 0x801, "BPTN", 0): "頭部", ("BPTD", 0x801, "BPTN", 1): "軀幹"}, m_txt)
+        t0 = _pt()
+        _ = _dec(b'a\xb4n\xb4a' * 5000 + b'\x80')
+        at(_pt() - t0 < 0.2)
+        for blob in (b'a\xb4n\xb4a' * 5000 + b'\x81', b'ROCK\xb4N\xb4ROLL ' * 5000 + b'\x81', b'Rock \xb4n\xb4 Roll ' * 5000 + b'\x81'):
+            t0 = _pt()
+            out = _dec(blob)
+            at(_pt() - t0 < 0.2 and '�' in out)
+        for raw, exp in _bx('["\\u0001T",["\\u0001T","\\u0001B\\"´Tis fine","\\"\'Tis fine"],["\\u0001T","\\u0001Bthe guards´ shields","the guards\' shields"],["\\u0'
+            '001T","\\u0001BRock ´n´ Roll","Rock \'n\' Roll"],["\\u0001T","\\u0001BMa´dran","Ma\'dran"],["\\u0001T","\\u0001Bthe knights´ honor","the'
+            ' knights\' honor"],["\\u0001T","\\u0001BDON´T","DON\'T"],["\\u0001T","\\u0001BDLC ´N","DLC 就"],["\\u0001T","\\u0001BDLC ´d","DLC 悲"]]'):
+            self._ok_raw(exp, raw)
+        for bad in (b'\xe6\xad\xa4\xe5\xb7\xa5\xe4\xbd\x9c'[:-1], b'\xe6\xad\xa4\xe5\xb7\xa5\xe4\xbd\x9c'[:-1] + b'!', b'Test \xe9\xad '):
+            at(_f16(bad), bad)
+        for ok_b, exp in _bx('["\\u0001T",["\\u0001T","\\u0001BTouché","Touché"],["\\u0001T","\\u0001BCafé","Café"],["\\u0001T","\\u0001BFuß","Fuß"],["\\u0001T","\\u0'
+            '001BCafé\x94","Café\\""]]'):
+            af(_f16(ok_b), ok_b)
+            af('�' in _dec(ok_b), ok_b)
+            ae(exp, _dec(ok_b), ok_b)
+        (_0 := self._drop_fill)()
+        self.solo('Trunc33',
+            {'Trunc33.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","T0"],["FULL","\\u0001Bæ\xad¤å·¥ä½\\u0000"]]],["WEAP",2049,[["E","T1"],["FULL","\\u0001Bæ¸¬è©!\\u0000"'
+            ']]]]]],{}]')}, ['Trunc33.esp'])
+        ae(0, sub2(self._scan().report, 'overall', 'CHT'))
+        at(False == (fin_t := _t0())['ok'] and sub2(fin_t, 'counts', 'mojibake_left') >= 2)
+        _0()
+        self.solo('Multi33',
+            {'Multi33.esp': _plg('[[["G","FACT",[["FACT",2048,[["E","F0"],["Z","MNAM","Soldier"],["Z","MNAM","Officer"],["Z","FNAM","Dame"],["Z","FNAM","Lady"]]]]],["G","'
+            'BPTD",[["BPTD",2049,[["E","B0"],["Z","BPTN","Head"],["Z","BPTN","Torso"]]]]]],{}]'), 'LocEmpty33.esp': _plg('[[["G","WEAP",[["WEAP",2050,[["E","LE0"],["FULL","\\u0001B\\u0000\\u0000\\u0000\\u0000"]]],["WEAP",2051,[["E","LE1"],["FULL","\\u0001B\\u0001\\u0000\\u0000\\u0000"]]]]]],{"localized":true}]'), 'Strings/LocEmpty33_english.strings': _sf([(1, 'Shield')])}, ['Multi33.esp', 'LocEmpty33.esp'])
+        res3 = _t1((d3 := _jl('{"Soldier":"士兵","Officer":"軍官","Dame":"女士","Lady":"夫人","Head":"頭部","Torso":"軀幹","Shield":"盾牌"}')), 'r33_multi')
+        m_txt = next((_ftx(f) for f in res3['files'] if f['source'] == 'Multi33.esp'))
+        _eq('盾牌', {_jt('["FACT",2048,"MNAM",0]'): '士兵', _jt('["FACT",2048,"MNAM",1]'): '軍官', _jt('["FACT",2048,"FNAM",0]'): '女士',
+            _jt('["FACT",2048,"FNAM",1]'): '夫人', _jt('["BPTD",2049,"BPTN",0]'): '頭部', _jt('["BPTD",2049,"BPTN",1]'): '軀幹'},
+            _dec(_f7(next((rbytes(r['path']) for r in res3['resource_files'] if r['relative'].casefold().endswith('locempty33_english.strings'))),
+            'strings')[1]), m_txt)
         self.learn(d3)
-        self.install(res3, ["Multi33"], ["Multi33.esp", "LocEmpty33.esp"])
+        self.install(res3, ['Multi33'], ['Multi33.esp', 'LocEmpty33.esp'])
         self._ok_fin(True)
-        (self.ctx.profile_dir / mt.LEARNED_FILE).unlink(missing_ok=True)
+        self.lp().unlink(missing_ok=True)
+
         def mk_vmad(scripts):
-            wstr = lambda s: struct.pack("<H", len(b := s.encode("utf-8"))) + b
-            out = bytearray(struct.pack("<HHH", 5, 2, len(scripts)))
+            wstr = lambda s: _pk('<H', len((b := s.encode()))) + b
+            out = bytearray(_pk('<HHH', 5, 2, len(scripts)))
             for sname, props in scripts:
-                out += wstr(sname) + b"\x00" + struct.pack("<H", len(props))
+                out += wstr(sname) + b'\x00' + _pk('<H', len(props))
                 for pname, val in props:
-                    if isinstance(val, list): out += wstr(pname) + b"\x0c\x01" + struct.pack("<I", len(val)) + b"".join(wstr(x) for x in val)
-                    else: out += wstr(pname) + b"\x02\x01" + wstr(val)
+                    if isinstance(val, list):
+                        out += wstr(pname) + b'\x0c\x01' + _pk('<I', len(val)) + b''.join((wstr(x) for x in val))
+                    else:
+                        out += wstr(pname) + b'\x02\x01' + wstr(val)
             return bytes(out)
-        self.mod("Up33", {"Up33.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("W0"), _fu("Iron Sword")])),
-            group("QUST", record("QUST", 0x801, [_ed("Q0"), sub("VMAD", mk_vmad([("QScript", [("ModName", "My Quest"), ("Pages", ["總覽", "設定"])])]))]))])})
-        self.learn({"Iron Sword": "鐵劍", "My Quest": "我的任務"})
-        for rogue_name in ("Rogue.esp", "ModOps - CHT Fill.esl"):
-            self._drop_fill()
-            self.mod(tr.FILL_MOD, {rogue_name: plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("W0"), _fu("鐵劍")]))], masters=["Up33.esp"])})
-            self.assert_refused(self.final([tr.FILL_MOD, "Up33"], ["Up33.esp", rogue_name]), "UNVERIFIED_FILL_OVERRIDE", msg=rogue_name)
-        for bad_vmad, need_kr in ((mk_vmad([("QScript", [("ModName", "我的任務"), ("Pages", ["總覽", "設定"]), ("sExtra", "入侵")])]), False), (mk_vmad([]), False),
-            (mk_vmad([("QScript", [("ModName", "我的任務"), ("Pages", ["한글", "設定"])])]), True)):
-            self._drop_fill()
-            self.mod(tr.FILL_MOD, {"ModOps - CHT Fill - Up33.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("W0"), _fu("鐵劍")])),
-                group("QUST", record("QUST", 0x801, [_ed("Q0"), sub("VMAD", bad_vmad)]))], masters=["Up33.esp"])})
-            fin_v = self.final([tr.FILL_MOD, "Up33"], ["Up33.esp", "ModOps - CHT Fill - Up33.esp"])
-            af(fin_v["ok"])
-            if need_kr: self.assertGreaterEqual(fin_v["counts"]["korean_left"], 1)
-        self._drop_fill()
-        self.profile(["Up33"], ["Up33.esp"])
-        res_v_ok = self.fill({"Iron Sword": "鐵劍", "My Quest": "我的任務"}, "r33_vmad_ok", mods=["Up33"], plugins=["Up33.esp"])
+        self.m1('Up33', 'Up33.esp', plugin_bytes([group('WEAP', _ref('WEAP', 2048, 'W0', 'Iron Sword')),
+            group('QUST',
+            record('QUST', 2049,
+            [_ed('Q0'), sub('VMAD', mk_vmad(_bx('[["\\u0001T","QScript",[["\\u0001T","ModName","My Quest"],["\\u0001T","Pages",["總覽","設定"]]]]]')))]))]))
+        self.learn(_jl('{"Iron Sword":"鐵劍","My Quest":"我的任務"}'))
+        for rogue_name in ('Rogue.esp', 'ModOps - CHT Fill.esl'):
+            _0()
+            self.fm1(rogue_name, _plg('[[["G","WEAP",[["WEAP",2048,[["E","W0"],["F","鐵劍"]]]]]],{"masters":["Up33.esp"]}]'))
+            self.assert_refused(_t0([FM, 'Up33'], ['Up33.esp', rogue_name]), 'UNVERIFIED_FILL_OVERRIDE', msg=rogue_name)
+        for bad_vmad, need_kr in ((mk_vmad(_bx('[["\\u0001T","QScript",[["\\u0001T","ModName","我的任務"],["\\u0001T","Pages",["總覽","設定"]],["\\u0001T","sExtra","入侵"]]]]')),
+            False), (mk_vmad([]), False), (mk_vmad(_bx('[["\\u0001T","QScript",[["\\u0001T","ModName","我的任務"],["\\u0001T","Pages",["한글","設定"]]]]]')),
+            True)):
+            _0()
+            self.fm1('ModOps - CHT Fill - Up33.esp', plugin_bytes([group('WEAP', _ref('WEAP', 2048, 'W0', '鐵劍')),
+                group('QUST', record('QUST', 2049, [_ed('Q0'), sub('VMAD', bad_vmad)]))], masters=['Up33.esp']))
+            af((fin_v := _t0([FM, 'Up33'], ['Up33.esp', 'ModOps - CHT Fill - Up33.esp']))['ok'])
+            if need_kr:
+                at(sub2(fin_v, 'counts', 'korean_left') >= 1)
+        _0()
+        self.profile(['Up33'], ['Up33.esp'])
+        res_v_ok = _t1(_jl('{"Iron Sword":"鐵劍","My Quest":"我的任務"}'), 'r33_vmad_ok', mods=['Up33'], plugins=['Up33.esp'])
         self._ok_fin(True)
-        self._drop_fill()
+        _0()
         self._drop_ow()
-        self.mod("Ui33", {"SKSE/Plugins/journeyman.ini": b"sTravelPackRemoveMessage=Travel pack removed.\n",
-            "MCM/Config/Ui33/config.json": b'{"pages": [{"content": [{"text": "Enable Feature"}]}]}',
-            "SKSE/Plugins/CommunityShaders/Themes/Wh12.json": b'{"DisplayName": "$MISSING_KEY_R33", "Name": "$PRESENT_KEY_R33"}',
-            "Interface/Translations/Wh12_english.txt": b"\xff\xfe" + "$PRESENT_KEY_R33\tPresented\r\n".encode("utf-16-le")})
-        self.mod(tr.FILL_MOD, {"SKSE/Plugins/journeyman.ini": b"sTravelPackRemoveMessage=Travel pack removed.\n",
-            "MCM/Config/Ui33/config.json": b"\xff\xfe" + '{"pages": [{"content": [{"text": "\u555f\u7528\u529f\u80fd"}]}]}'.encode("utf-16-le"),
-            "Interface/Translations/Wh12_english.txt": b"\xff\xfe" + "$PRESENT_KEY_R33\t\u5df2\u5448\u73fe\r\n".encode("utf-16-le")})
-        put(self.mo2 / "overwrite" / tr._CS_EN, b'{"CS_KEY": "CS Bloom"}')
-        put(self.mo2 / "mods" / tr.FILL_MOD / tr._CS_ZHTW, '{"CS_KEY": "\u507d\u9020\u4eae\u5149"}'.encode("utf-8"))
-        fin_u = self.final([tr.FILL_MOD, "Ui33"], [])
-        at(not (fin_u["ok"]) and (1) == (fin_u["counts"]["raw_keys"]))
-        at(
-            ('$MISSING_KEY_R33' in fin_u['raw_key_samples'] and '$PRESENT_KEY_R33' not in fin_u['raw_key_samples'])
-            and ('UNVERIFIED_FILL_OVERRIDE' in '\n'.join(fin_u['gate_problems']))
-        )
+        self.mod('Ui33',
+            mk('SKSE/Plugins/journeyman.ini MCM/Config/Ui33/config.json SKSE/Plugins/CommunityShaders/Themes/Wh12.json Interface/Translations/Wh12_engli'
+            'sh.txt', b'sTravelPackRemoveMessage=Travel pack removed.\n', b'{"pages": [{"content": [{"text": "Enable Feature"}]}]}', b'{"DisplayName": "$MISSING_KEY_R33", "Name": "$PRESENT_KEY_R33"}', b'\xff\xfe' + '$PRESENT_KEY_R33\tPresented\r\n'.encode('utf-16-le')))
+        self.fm({'SKSE/Plugins/journeyman.ini': b'sTravelPackRemoveMessage=Travel pack removed.\n',
+            'MCM/Config/Ui33/config.json': b'\xff\xfe' + '{"pages": [{"content": [{"text": "啟用功能"}]}]}'.encode('utf-16-le'),
+            'Interface/Translations/Wh12_english.txt': b'\xff\xfe' + b'$\x00P\x00R\x00E\x00S\x00E\x00N\x00T\x00_\x00K\x00E\x00Y\x00_\x00R\x003\x003\x00\t\x00\xf2]HT\xfes\r\x00\n\x00'})
+        _v0 = self.mo2 / 'overwrite'
+        put(_v0 / tr._CS_EN, b'{"CS_KEY": "CS Bloom"}')
+        put(self.fp(tr._CS_ZHTW), b'{"CS_KEY": "\xe5\x81\xbd\xe9\x80\xa0\xe4\xba\xae\xe5\x85\x89"}')
+        at(not (fin_u := _t0([FM, 'Ui33'], []))['ok'] and 1 == sub2(fin_u, 'counts', 'raw_keys')
+            and ('$MISSING_KEY_R33' in fin_u['raw_key_samples'] and '$PRESENT_KEY_R33' not in fin_u['raw_key_samples'])
+            and ('UNVERIFIED_FILL_OVERRIDE' in '\n'.join(fin_u['gate_problems'])))
         self._drop_ow()
-        for mod_name, files, ovw in (("IsoJ33", {"SKSE/Plugins/journeyman.ini": "sTravelPackRemoveMessage=\u65c5\u884c\u5305\u5df2\u79fb\u9664\u3002\n".encode("utf-8")}, None),
-            ("IsoM33", {"MCM/Config/IsoM33/config.json": '{"pages": [{"content": [{"text": "\u555f\u7528\u529f\u80fd"}]}]}'.encode("utf-8")}, None),
-            ("IsoC33", {}, (tr._CS_EN, b'{"CS_KEY": "CS Bloom"}', tr._CS_ZHTW, '{"CS_KEY": "\u507d\u9020\u4eae\u5149"}'.encode("utf-8")))):
-            self._drop_fill()
+        for mod_name, files, ovw in (_bx('["\\u0001T","IsoJ33",{"SKSE/Plugins/journeyman.ini":"\\u0001BsTravelPackRemoveMessage=æ\x97\x85è¡\x8cå\x8c\x85å·²ç§»é\x99¤ã\x80\x82\\n"},null]'), _bx('["\\u0001T","IsoM33",{"MCM/Config/IsoM33/config.json":"\\u0001B{\\"pages\\": [{\\"content\\": [{\\"text\\": \\"å\x95\x9fç\x94¨å\x8a\x9fè'
+            '\x83½\\"}]}]}"},null]'), ('IsoC33', {}, (tr._CS_EN, b'{"CS_KEY": "CS Bloom"}', tr._CS_ZHTW, b'{"CS_KEY": "\xe5\x81\xbd\xe9\x80\xa0\xe4\xba\xae\xe5\x85\x89"}'))):
+            _0()
             self._drop_ow()
             if files:
                 self.mod(mod_name, files)
-                self.mod(tr.FILL_MOD, files)
+                self.fm(files)
             if ovw:
-                (self.mo2 / "overwrite" / ovw[0]).parent.mkdir(parents=True, exist_ok=True)
-                (self.mo2 / "overwrite" / ovw[0]).write_bytes(ovw[1])
-                (self.mo2 / "mods" / tr.FILL_MOD / ovw[2]).parent.mkdir(parents=True, exist_ok=True)
-                (self.mo2 / "mods" / tr.FILL_MOD / ovw[2]).write_bytes(ovw[3])
-            self.assert_refused(self.final([tr.FILL_MOD, *(([mod_name]) if files else ())], []), "UNVERIFIED_FILL_OVERRIDE", msg=mod_name)
+                md((_v0 / ovw[0]).parent)
+                (_v0 / ovw[0]).write_bytes(ovw[1])
+                md(self.fp(ovw[2]).parent)
+                self.fp(ovw[2]).write_bytes(ovw[3])
+            self.assert_refused(_t0([FM, *([mod_name] if files else ())], []), 'UNVERIFIED_FILL_OVERRIDE', msg=mod_name)
         self._drop_ow()
-        ok_2d, leaks_2d = fs._check_fill_json('{"options": [["Keep", "Tamper"]]}', '{"options": [["Keep", "Orig"]]}', lambda k, il: k == "options" if il else False)
-        at(not ok_2d and "Tamper" in leaks_2d)
-        ae(
-            ((True, []), (False, ["한글"]), (False, ["sBad=Changed"]), (True, []),),
-            (fs._check_fill_json('{"A": "甲", "A": "乙"}', '{"A": "One", "A": "Two"}', lambda k, il: not il and k == "A", allow_orig_dups=True),
-             fs._check_fill_json('{"k": "한글"}', '{"k": "Broken', lambda *a: False),
-             fs._check_fill_ini("sBad=Changed\n", "sBad=Orig\n", lambda k, il: k == "sGood"),
-             fs._check_fill_ini("sGood=已譯\n", "sGood=Orig\n", lambda k, il: k == "sGood"),),
-        )
-        self._drop_fill()
-        at(tr.keep_source_reason("100% HUD") and tr.keep_source_reason("100°C"))
-        self.solo("Hud33", {"Hud33.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("H0"), _fu("100% HUD")]) + record("WEAP", 0x801, [_ed("H1"), _fu("100°C")]))])},
-                  ["Hud33.esp"])
-        res_hud = self.fill({}, "r33_hud", mods=["Hud33"], plugins=["Hud33.esp"])
+        ok_2d, leaks_2d = fs._check_fill_json('{"options": [["Keep", "Tamper"]]}', '{"options": [["Keep", "Orig"]]}', lambda k,
+            il: k == 'options' if il else False)
+        at(not ok_2d and 'Tamper' in leaks_2d)
+        _eq((True, []), _jt('[false,["한글"]]'), _jt('[false,["sBad=Changed"]]'), (True, []),
+            fs._check_fill_json('{"A": "甲", "A": "乙"}', '{"A": "One", "A": "Two"}', lambda k, il: not il and k == 'A', allow_orig_dups=True),
+            fs._check_fill_json('{"k": "한글"}', '{"k": "Broken', lambda *a: False), fs._check_fill_ini('sBad=Changed\n', 'sBad=Orig\n', lambda k,
+            il: k == 'sGood'), fs._check_fill_ini('sGood=已譯\n', 'sGood=Orig\n', lambda k, il: k == 'sGood'))
+        _0()
+        at(_f17('100% HUD') and _f17('100°C'))
+        self.solo('Hud33',
+            {'Hud33.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","H0"],["F","100% HUD"]]],["WEAP",2049,[["E","H1"],["F","100°C"]]]]]],{}]')},
+            ['Hud33.esp'])
+        res_hud = _t1({}, 'r33_hud', mods=['Hud33'], plugins=['Hud33.esp'])
         self._ok_fin(True)
-        self._drop_fill()
-        ae([("$k1", "Hello")], tr._translation_txt_pairs(b"\xff\xfe" + "; no tab comment\r\n\ufeff$K1\tHello\r\n".encode("utf-16-le")))
-        ql_pre = b"\xff\xfe" + "; comment\r\n\ufeff$qlie_SortRule_Enchanted\t已附魔\r\n".encode("utf-16-le")
-        ae(ql_pre, tr.add_missing_translation_keys(ql_pre, "QuickLootIE_english.txt"))
-        self.mod("QLBase33", {"Interface/Translations/QuickLootIE_english.txt": b"\xff\xfe" + "; en header\r\n$K1\tBanish Daedra\r\n".encode("utf-16-le")})
-        self.mod("QLCht33", {"Interface/Translations/QuickLootIE_english.txt": b"\xff\xfe" + "; cht header\r\n$K1\t放逐魔族\r\n".encode("utf-16-le")})
-        self.profile(["QLCht33", "QLBase33"], [])
-        res_ql = self.fill({"Enchanted Items": "附魔物品"}, "r33_ql")
-        ql_txt = Path(next(r["path"] for r in res_ql["resource_files"] if r["relative"].casefold().endswith("quicklootie_english.txt"))).read_text(encoding="utf-16")
-        at("$K1\t放逐魔神" in ql_txt and "$qlie_SortRule_Enchanted\t附魔物品" in ql_txt)
-        self.learn({"Enchanted Items": "附魔物品"})
-        self.install(res_ql, ["QLCht33", "QLBase33"], [])
+        _0()
+        _eq([('$k1', 'Hello')], (ql_pre := (b'\xff\xfe' + '; comment\r\n\ufeff$qlie_SortRule_Enchanted\t已附魔\r\n'.encode('utf-16-le'))),
+            tr._translation_txt_pairs(b'\xff\xfe' + '; no tab comment\r\n\ufeff$K1\tHello\r\n'.encode('utf-16-le')),
+            tr.add_missing_translation_keys(ql_pre, 'QuickLootIE_english.txt'))
+        self.m1('QLBase33', 'Interface/Translations/QuickLootIE_english.txt', b'\xff\xfe' + '; en header\r\n$K1\tBanish Daedra\r\n'.encode('utf-16-le'))
+        self.m1('QLCht33', 'Interface/Translations/QuickLootIE_english.txt', b'\xff\xfe' + '; cht header\r\n$K1\t放逐魔族\r\n'.encode('utf-16-le'))
+        self.profile(['QLCht33', 'QLBase33'], [])
+        res_ql = _t1({'Enchanted Items': '附魔物品'}, 'r33_ql')
+        at('$K1\t放逐魔神' in (ql_txt := Path(next((r['path'] for r in res_ql['resource_files'] if r['relative'].casefold().endswith('quicklootie_english.txt')))).read_text(encoding='utf-16'))
+            and '$qlie_SortRule_Enchanted\t附魔物品' in ql_txt)
+        self.learn({'Enchanted Items': '附魔物品'})
+        self.install(res_ql, ['QLCht33', 'QLBase33'], [])
         self._ok_fin(True)
-        (self.ctx.profile_dir / mt.LEARNED_FILE).unlink(missing_ok=True)
-        self._drop_fill()
-        self.profile(["QLCht33", "QLBase33"], [])
-        res_ql0 = self.fill({}, "r33_ql0")
-        ql_txt0 = Path(next(r["path"] for r in res_ql0["resource_files"] if r["relative"].casefold().endswith("quicklootie_english.txt"))).read_text(encoding="utf-16")
-        at(
-            ('$K1\t放逐魔神' in ql_txt0 and '$qlie_SortRule_Enchanted\tEnchanted Items' in ql_txt0)
-            and (('interface/translations/quicklootie_english.txt', '$k1', 0) in res_ql0['validated_targets']['translation_txt'])
-        )
+        self.lp().unlink(missing_ok=True)
+        _0()
+        self.profile(['QLCht33', 'QLBase33'], [])
+        res_ql0 = _t1({}, 'r33_ql0')
+        at(('$K1\t放逐魔神' in (ql_txt0 := Path(next((r['path'] for r in res_ql0['resource_files'] if r['relative'].casefold().endswith('quicklootie_english.txt')))).read_text(encoding='utf-16'))
+            and '$qlie_SortRule_Enchanted\tEnchanted Items' in ql_txt0)
+            and _jt('["interface/translations/quicklootie_english.txt","$k1",0]') in sub2(res_ql0, 'validated_targets', 'translation_txt'))
+
     def test_round34_r33_adversarial_regressions(self):
+        _t3 = self.fm1
+        _t2 = self.assert_refused
+        _t1 = self.m1
+        _t0 = self.fill
+        _s0 = self.solo
         import io
-        u16 = lambda s: b"\xff\xfe" + s.encode("utf-16-le")
-        self.solo("Space34", {"Interface/Translations/Space34_english.txt": u16("$Item List\tItem List\r\n$Sub Menu\tSub Menu\r\n")}, [])
-        d_sp = {"Item List": "物品清單", "Sub Menu": "子選單"}
-        res_sp = self.fill(d_sp, "r34_sp", learn=True)
-        ae([], res_sp["rejected_entries"])
-        at({("interface/translations/space34_english.txt", "$item list", 0), ("interface/translations/space34_english.txt", "$sub menu",
-            0)} <= set(res_sp["validated_targets"]["translation_txt"]))
-        self.install(res_sp, ["Space34"], [])
+        _s0('Space34',
+            {'Interface/Translations/Space34_english.txt': (u16 := (lambda s: b'\xff\xfe' + s.encode('utf-16-le')))('$Item List\tItem List\r\n$Sub Menu\tSub Menu\r\n')},
+            [])
+        res_sp = _t0((d_sp := _jl('{"Item List":"物品清單","Sub Menu":"子選單"}')), 'r34_sp', learn=True)
+        ae([], res_sp['rejected_entries'])
+        at({_jt('["interface/translations/space34_english.txt","$item list",0]'),
+            _jt('["interface/translations/space34_english.txt","$sub menu",0]')} <= set(sub2(res_sp, 'validated_targets', 'translation_txt')))
+        self.install(res_sp, ['Space34'], [])
         self._ok_fin(True)
-        self.solo("SpaceRaw34", {"MCM/Config/SpaceRaw34/config.json": '{"pages":[{"content":[{"text":"$Missing Key"}]}]}'}, [])
-        self.assert_refused(self.final(), raw_keys=1)
-        out_ql = tr.add_missing_translation_keys(u16("  $qlie_SortRule_Enchanted\tFake\r\n$K1\t一\r\n"), "QuickLootIE_english.txt")
-        ain("$qlie_SortRule_Enchanted\tEnchanted Items", out_ql[2:].decode("utf-16-le"))
-        self._drop_fill()
-        self.mod("BaseTxt34", {"Interface/Translations/BaseTxt34_english.txt": u16("$A\tOne\r\n")})
-        self.mod(tr.FILL_MOD, {"Interface/Translations/BaseTxt34_english.txt": u16("$A\t一\r\nExtraRogueLine\r\n"), "Interface/Translations/Rogue34_chinese.txt": u16("$X\t한글\r\n")})
-        self.assert_refused(self.final([tr.FILL_MOD, "BaseTxt34"], []), "UNVERIFIED_FILL_OVERRIDE", korean_left=1)
-        nordic = ((b"Gungnir of \xd3\xf0inn", "Gungnir of Óðinn"), (b"\xde\xf3r", "Þór"), (b"\xc1sd\xeds", "Ásdís"),
-                  (b"The Zo\xeb\xae Inn", "The Zoë® Inn"), (b"CH\xc2T", "CHÂT"), (b"CH\xc2TEAU", "CHÂTEAU"), (b"45\xb0[N]", "45°[N]"),
-                  (b"the guards\x92[1]", "the guards'[1]"), (b"ROCK\x92n\x92ROLL", "ROCK'n'ROLL"), (b"twelve o\xb4clock", "twelve o'clock"),
-                  (b"The Cap\xb4n", "The Cap'n"), (b"bos\xb4n", "bos'n"), (b"ne\xb4er-do-well", "ne'er-do-well"),
-                  (b"Hors d\xb4oeuvre", "Hors d'oeuvre"), (b"\xb4Til death", "'Til death"), (b"O\xb4NEILL", "O'NEILL"), (b"The \xc6therius Stone", "The Ætherius Stone"))
-        for raw_b, dec_exp in nordic:
-            dec = tr.decode_text(raw_b)
-            ae((dec_exp, False, False, False), (dec, tr._raw_untrusted(raw_b, dec), tr.is_mojibake_text(dec), tr._is_truncated_utf8(raw_b)), raw_b)
-        for gbk_txt in ("道路", "丝绸之路", "事发", "仿佛", "下摆", "下表", "一面倒", "阿娅", "这个mod", "中mod"):
-            gb = gbk_txt.encode("gbk")
-            ae((gbk_txt, False, False), (tr.decode_text(gb), tr._is_truncated_utf8(gb), tr._raw_untrusted(gb, gbk_txt)), gbk_txt)
-        for trunc in ("鐵劍".encode("utf-8")[:5] + b"!", "衰弱術".encode("utf-8")[:5] + b" ", "·鐵".encode("utf-8")[:-1]): at(tr._is_truncated_utf8(trunc), trunc)
-        at((not (tr._is_truncated_utf8('鐵劍'.encode('cp950')))) and (tr._is_truncated_utf8('鐵ɐ'.encode('utf-8') + b'\xe5\xbc')))
-        for kept in ("100% HUD", "100°C", "-10°C", "37.5°C", "100 °C", "+5%", "50% FPS", "CBBE 3BA", "RTX 4090", "T-51", "DX11"):
-            self.assertIsNotNone(tr.keep_source_reason(kept), kept)
-        for trans in ("100% FREE", "100% CRIT", "100% DEAD", "100% HEAL", "100% BURN", "100% SAFE", "100% FAST", "100% GOOD", "0% CRIT", "F%CK", "X°Y"):
-            self.assertIsNone(tr.keep_source_reason(trans), trans)
-        self.solo("ChsTrunc34", {"ChsTrunc34.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("W0"), sub("FULL", "测试剑".encode("utf-8")[:5] + b"!\0")]))])}, ["ChsTrunc34.esp"])
-        sc_t = self._scan()
-        at(len(sc_t.heal_gaps) >= 1 and sc_t.heal_gaps[0]["corrupted_source"] and sc_t.heal_gaps[0]["class"] == "OTHER")
-        tail_ok = b"\x02\x00ORIG-TAIL\x00\x01"
-        kr_b = "한글".encode("utf-8")
-        tail_kr = b"\x02\x00" + struct.pack("<H", len(kr_b)) + kr_b
-        self.mod("Vm34", {"Vm34.esp": plugin_bytes([
-            group("QUST", record("QUST", 0x800, [_ed("Q0"), _fu(0), sub("VMAD", vmad("Quest VMAD", tail=tail_ok))])),
-            group("CELL", record("CELL", 0x810, [_ed("C0")]) + group(U32(0x810), record("ACHR", 0x811, [_ed("A0"), sub("VMAD", vmad("Actor VMAD", tail=tail_ok))]), 8)),
-            group("WEAP", record("WEAP", 0x820, [_ed("W0"), sub("DATA", b"\x01\0\0\0"), _fu(1)])),
-        ], localized=True), "Strings/Vm34_english.strings": ts.strings_file([(1, "Steel Blade")])})
-        parsed_v34 = tr.read_plugin_text(self.mo2 / "mods/Vm34/Vm34.esp", all_groups=True)
-        at(
-            (parsed_v34.get("nontext_digests"))
-            and (parsed_v34["bad_groups"] and ("vm34.esp", 0x811) in parsed_v34["vmad_payloads"] and ("vm34.esp", 0x811) in parsed_v34["vmad_digests"])
-            and (any(t[2] == "QUST" and t[3] == "VMAD" for t in parsed_v34["texts"]))
-        )
-        self._drop_fill()
-        self.solo("LocZero34", {"LocZero34.esp": plugin_bytes([group("RACE", record("RACE", 0x800, [_ed("R0"), _fu(0), sub("DESC", z("Ancient Race"))]))], localized=True)},
-                  ["LocZero34.esp"])
-        d_lz = {"Ancient Race": "古老種族"}
-        res_lz = self.fill(d_lz, "r34_lz", learn=True)
-        raw_lz = Path(res_lz["files"][0]["path"]).read_bytes()
-        tes4_lz = vfs.read_tes4(io.BytesIO(raw_lz), len(raw_lz))
+        _s0('SpaceRaw34', {'MCM/Config/SpaceRaw34/config.json': '{"pages":[{"content":[{"text":"$Missing Key"}]}]}'}, [])
+        self.ref(raw_keys=1)
+        ain('$qlie_SortRule_Enchanted\tEnchanted Items', tr.add_missing_translation_keys(u16('  $qlie_SortRule_Enchanted\tFake\r\n$K1\t一\r\n'),
+            'QuickLootIE_english.txt')[2:].decode('utf-16-le'))
+        (_0 := self._drop_fill)()
+        _t1('BaseTxt34', 'Interface/Translations/BaseTxt34_english.txt', u16('$A\tOne\r\n'))
+        self.fm({'Interface/Translations/BaseTxt34_english.txt': u16('$A\t一\r\nExtraRogueLine\r\n'),
+            'Interface/Translations/Rogue34_chinese.txt': u16('$X\t한글\r\n')})
+        _t2((_1 := self.final)([FM, 'BaseTxt34'], []), 'UNVERIFIED_FILL_OVERRIDE', korean_left=1)
+        for raw_b, dec_exp in _bx('["\\u0001T",["\\u0001T","\\u0001BGungnir of Óðinn","Gungnir of Óðinn"],["\\u0001T","\\u0001BÞór","Þór"],["\\u0001T","\\u0001BÁsdís","Ásd'
+            'ís"],["\\u0001T","\\u0001BThe Zoë® Inn","The Zoë® Inn"],["\\u0001T","\\u0001BCHÂT","CHÂT"],["\\u0001T","\\u0001BCHÂTEAU","CHÂTEAU"],["\\'
+            'u0001T","\\u0001B45°[N]","45°[N]"],["\\u0001T","\\u0001Bthe guards\x92[1]","the guards\'[1]"],["\\u0001T","\\u0001BROCK\x92n\x92ROLL","R'
+            'OCK\'n\'ROLL"],["\\u0001T","\\u0001Btwelve o´clock","twelve o\'clock"],["\\u0001T","\\u0001BThe Cap´n","The Cap\'n"],["\\u0001T","\\u000'
+            '1Bbos´n","bos\'n"],["\\u0001T","\\u0001Bne´er-do-well","ne\'er-do-well"],["\\u0001T","\\u0001BHors d´oeuvre","Hors d\'oeuvre"],["\\u0001'
+            'T","\\u0001B´Til death","\'Til death"],["\\u0001T","\\u0001BO´NEILL","O\'NEILL"],["\\u0001T","\\u0001BThe Ætherius Stone","The Ætherius '
+            'Stone"]]'):
+            ae((dec_exp, False, False, False), ((dec := _dec(raw_b)), _ru(raw_b, dec), _f11(dec), _f16(raw_b)), raw_b)
+        for gbk_txt in _jl('["道路","丝绸之路","事发","仿佛","下摆","下表","一面倒","阿娅","这个mod","中mod"]'):
+            ae((gbk_txt, False, False), (_dec((gb := gbk_txt.encode('gbk'))), _f16(gb), _ru(gb, gbk_txt)), gbk_txt)
+        for trunc in (b'\xe9\x90\xb5\xe5\x8a\x8d'[:5] + b'!', b'\xe8\xa1\xb0\xe5\xbc\xb1\xe8\xa1\x93'[:5] + b' ', b'\xc2\xb7\xe9\x90\xb5'[:-1]):
+            at(_f16(trunc), trunc)
+        at(not _f16(b'\xc5K\xbcC') and _f16(b'\xe9\x90\xb5\xc9\x90\xe5\xbc'))
+        for kept in _jl('["100% HUD","100°C","-10°C","37.5°C","100 °C","+5%","50% FPS","CBBE 3BA","RTX 4090","T-51","DX11"]'):
+            at(_f17(kept) is not None, kept)
+        for trans in _jl('["100% FREE","100% CRIT","100% DEAD","100% HEAL","100% BURN","100% SAFE","100% FAST","100% GOOD","0% CRIT","F%CK","X°Y"]'):
+            at(_f17(trans) is None, trans)
+        _s0('ChsTrunc34', {'ChsTrunc34.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","W0"],["FULL","\\u0001Bæµ\x8bè¯!\\u0000"]]]]]],{}]')},
+            ['ChsTrunc34.esp'])
+        at(len((sc_t := self._scan()).heal_gaps) >= 1 and sub2(sc_t.heal_gaps, 0, 'corrupted_source') and (sub2(sc_t.heal_gaps, 0, 'class') == 'OTHER'))
+        tail_ok = b'\x02\x00ORIG-TAIL\x00\x01'
+        tail_kr = b'\x02\x00' + _pk('<H', len((kr_b := b'\xed\x95\x9c\xea\xb8\x80'))) + kr_b
+        self.mod('Vm34', {'Vm34.esp': plugin_bytes([group('QUST', record('QUST', 2048, [_ed('Q0'), _fu(0), sub('VMAD', vmad('Quest VMAD', tail=tail_ok))])),
+            group('CELL', record('CELL', 2064, [_ed('C0')]) + group(b'\x10\x08\x00\x00',
+            record('ACHR', 2065, [_ed('A0'), sub('VMAD', vmad('Actor VMAD', tail=tail_ok))]), 8)),
+            group('WEAP', record('WEAP', 2080, [_ed('W0'), sub('DATA', b'\x01\x00\x00\x00'), _fu(1)]))], localized=True),
+            'Strings/Vm34_english.strings': _sf([(1, 'Steel Blade')])})
+        at((parsed_v34 := _rpt(self.mo2 / 'mods/Vm34/Vm34.esp', all_groups=True)).get('nontext_digests')
+            and (parsed_v34['bad_groups'] and ('vm34.esp', 2065) in parsed_v34['vmad_payloads'] and (('vm34.esp', 2065) in parsed_v34['vmad_digests']))
+            and any((t[2] == 'QUST' and t[3] == 'VMAD' for t in parsed_v34['texts'])))
+        _0()
+        _s0('LocZero34', {'LocZero34.esp': _plg('[[["G","RACE",[["RACE",2048,[["E","R0"],["F",0],["Z","DESC","Ancient Race"]]]]]],{"localized":true}]')},
+            ['LocZero34.esp'])
+        tes4_lz = vfs.read_tes4(io.BytesIO((raw_lz := rbytes(sub2(_t0({'Ancient Race': '古老種族'}, 'r34_lz', learn=True), 'files', 0)['path']))), len(raw_lz))
         subs_lz = {}
-        for pos, _k, _fl, _fid, end, _ in vfs.iter_records(io.BytesIO(raw_lz), len(raw_lz), tes4_lz["start"]):
-            for stag, spay in vfs.iter_subrecords(raw_lz[pos + 24:end]): subs_lz[stag] = spay
-        ae((b"\x00", "古老種族".encode("utf-8") + b"\x00"), (subs_lz.get(b"FULL"), subs_lz.get(b"DESC")))
-        self._drop_fill()
-        self.solo("VmRaw34", {"VmRaw34.esp": plugin_bytes([
-            group("QUST", record("QUST", 0x800, [_ed("Q0"), _fu("Raw Quest"), sub("VMAD", vmad("My Mod", tail=tail_ok))])),
-            group("WEAP", record("WEAP", 0x820, [_ed("W0"), sub("DATA", b"\x01\0\0\0"), _fu("Iron Axe")])),
-            group("CELL", record("CELL", 0x810, [_ed("C0")]) + group(U32(0x810), record("ACHR", 0x811, [_ed("A0")]), 8))])}, ["VmRaw34.esp"])
-        d_vm = {"Raw Quest": "原始任務", "My Mod": "我的模組", "General": "一般", "$KEY": "$KEY", "Iron Axe": "鐵斧"}
-        res_vm = self.fill(d_vm, "r34_vm", learn=True, mods=["VmRaw34"], plugins=["VmRaw34.esp"])
+        for pos, _k, _fl, _fid, end, _ in vfs.iter_records(io.BytesIO(raw_lz), len(raw_lz), tes4_lz['start']):
+            for stag, spay in vfs.iter_subrecords(raw_lz[pos + 24:end]):
+                subs_lz[stag] = spay
+        _eq(b'\x00', b'\xe5\x8f\xa4\xe8\x80\x81\xe7\xa8\xae\xe6\x97\x8f\x00', subs_lz.get(b'FULL'), subs_lz.get(b'DESC'))
+        _0()
+        _s0('VmRaw34', {'VmRaw34.esp': plugin_bytes([group('QUST', record('QUST', 2048,
+            [_ed('Q0'), _fu('Raw Quest'), sub('VMAD', vmad('My Mod', tail=tail_ok))])),
+            group('WEAP', record('WEAP', 2080, [_ed('W0'), sub('DATA', b'\x01\x00\x00\x00'), _fu('Iron Axe')])),
+            group('CELL', record('CELL', 2064, [_ed('C0')]) + group(b'\x10\x08\x00\x00', record('ACHR', 2065, [_ed('A0')]), 8))])}, ['VmRaw34.esp'])
+        res_vm = _t0(_jl('{"Raw Quest":"原始任務","My Mod":"我的模組","General":"一般","$KEY":"$KEY","Iron Axe":"鐵斧"}'), 'r34_vm', learn=True, mods=['VmRaw34'],
+            plugins=['VmRaw34.esp'])
         self._ok_fin(True)
-        fill_esp_name = Path(res_vm["files"][0]["path"]).name
-        self.mod(tr.FILL_MOD, {fill_esp_name: plugin_bytes([
-            group("QUST", record("QUST", 0x800, [_ed("Q0"), _fu("原始任務"), sub("VMAD", vmad("我的模組", ("一般", "$KEY"), tail=tail_kr))])),
-            group("WEAP", record("WEAP", 0x820, [_ed("W0"), sub("DATA", b"\x01\0\0\0"), _fu("鐵斧")]))], masters=["VmRaw34.esp"])})
-        self.assert_refused(self.final(), "UNVERIFIED_FILL_OVERRIDE", korean_left=1)
-        self._drop_fill()
-        self.mod("ChtW34", {"ChtW34.esp": plugin_bytes([group("WEAP", record("WEAP", 0x820, [_ed("W0"), sub("DATA", b"\x01\0\0\0"), _fu("鐵斧")]))])})
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([group("WEAP", record("WEAP", 0x820, [_ed("W0"), sub("DATA", b"\x99\0\0\0"), _fu("鐵斧")]))], masters=["ChtW34.esp"])})
-        self.assert_refused(self.final([tr.FILL_MOD, "ChtW34"], ["ChtW34.esp", tr.FILL_NAME]), "UNVERIFIED_FILL_OVERRIDE")
-        self._drop_fill()
-        self.mod(tr.FILL_MOD, {
-            tr.FILL_NAME: plugin_bytes([group("CELL", record("CELL", 0x810, [_ed("C0")]) + group(U32(0x810), record("ACHR", 0x811, [_ed("A0"), sub("VMAD", vmad("한글"))]), 8))], masters=["VmRaw34.esp"]),
-            "Strings/Orphan34_english.strings": ts.strings_file([(1, "Untouched")])})
-        self.assert_refused(self.final([tr.FILL_MOD, "VmRaw34"], ["VmRaw34.esp", tr.FILL_NAME]), "UNVERIFIED_FILL_OVERRIDE", english_left=1, korean_left=1)
-        self._drop_fill()
+        _t3(_pfn(sub2(res_vm, 'files', 0)), plugin_bytes([group('QUST', record('QUST', 2048,
+            [_ed('Q0'), _fu('原始任務'), sub('VMAD', vmad('我的模組', ('一般', '$KEY'), tail=tail_kr))])),
+            group('WEAP', record('WEAP', 2080, [_ed('W0'), sub('DATA', b'\x01\x00\x00\x00'), _fu('鐵斧')]))], masters=['VmRaw34.esp']))
+        self.ref('UNVERIFIED_FILL_OVERRIDE', korean_left=1)
+        _0()
+        _t1('ChtW34', 'ChtW34.esp', _plg('[[["G","WEAP",[["WEAP",2080,[["E","W0"],["DATA","\\u0001B\\u0001\\u0000\\u0000\\u0000"],["F","鐵斧"]]]]]],{}]'))
+        _t3(FN, _plg('[[["G","WEAP",[["WEAP",2080,[["E","W0"],["DATA","\\u0001B\x99\\u0000\\u0000\\u0000"],["F","鐵斧"]]]]]],{"masters":["ChtW34.esp"]}]'))
+        _t2(_1([FM, 'ChtW34'], ['ChtW34.esp', FN]), 'UNVERIFIED_FILL_OVERRIDE')
+        _0()
+        self.fm({FN: _pg('CELL', record('CELL', 2064, [_ed('C0')]) + group(b'\x10\x08\x00\x00', record('ACHR', 2065, [_ed('A0'), sub('VMAD', vmad('한글'))]),
+            8), 'VmRaw34.esp'), 'Strings/Orphan34_english.strings': _sf([(1, 'Untouched')])})
+        _t2(_1([FM, 'VmRaw34'], ['VmRaw34.esp', FN]), 'UNVERIFIED_FILL_OVERRIDE', english_left=1, korean_left=1)
+        _0()
         self._drop_ow()
-        self.mod("Cs34", {"SKSE/Plugins/CommunityShaders/translations/en.json": '{"common.a": "Active"}\n'})
-        (ow_cs := self.mo2 / "overwrite/SKSE/Plugins/CommunityShaders/translations").mkdir(parents=True, exist_ok=True)
-        put(ow_cs / "zh_TW.json", '{"common.a": "Untranslated", "common.b": "한글", "common.c": "简体"}\n')
-        fin_ow = self.final(["Cs34"], [])
-        ae((False, 2, 1, 1), (fin_ow["ok"], fin_ow["counts"]["english_left"], fin_ow["counts"]["korean_left"], fin_ow["counts"]["simplified_left"]))
-        (ow_cs / "zh_TW.json").unlink()
+        _t1('Cs34', 'SKSE/Plugins/CommunityShaders/translations/en.json', '{"common.a": "Active"}\n')
+        md((ow_cs := (self.mo2 / 'overwrite/SKSE/Plugins/CommunityShaders/translations')))
+        put(ow_cs / 'zh_TW.json', '{"common.a": "Untranslated", "common.b": "한글", "common.c": "简体"}\n')
+        ae(_jt('[false,2,1,1]'), ((fin_ow := _1(['Cs34'], []))['ok'], *gv(fin_ow['counts'], 'english_left korean_left simplified_left')))
+        (ow_cs / 'zh_TW.json').unlink()
         self.profile([], [])
-        (ce_p := self.mo2 / "overwrite" / tr.CE_TRANSLATION_INI).parent.mkdir(parents=True, exist_ok=True)
-        put(ce_p, "HeavyArmor = Item List\nCustom1 = 한글\nCustom2 = 简体\n")
-        fin_ce = self.final()
-        ae((False, 2, 1, 1), (fin_ce["ok"], fin_ce["counts"]["english_left"], fin_ce["counts"]["korean_left"], fin_ce["counts"]["simplified_left"]))
+        md((ce_p := (self.mo2 / 'overwrite' / tr.CE_TRANSLATION_INI)).parent)
+        put(ce_p, 'HeavyArmor = Item List\nCustom1 = 한글\nCustom2 = 简体\n')
+        ae(_jt('[false,2,1,1]'), ((fin_ce := _1())['ok'], *gv(fin_ce['counts'], 'english_left korean_left simplified_left')))
         ce_p.unlink()
-        (mu_p := self.mo2 / "overwrite" / tr.MCM_UNLOCKED_JSON).parent.mkdir(parents=True, exist_ok=True)
+        md((mu_p := (self.mo2 / 'overwrite' / tr.MCM_UNLOCKED_JSON)).parent)
         put(mu_p, '{"Mod::Key": {"Name": "Item List"}}\n')
-        fin_mu = self.final()
-        ae((False, 1), (fin_mu["ok"], fin_mu["counts"]["english_left"]))
-        put(ce_p, "HeavyArmor = Item List\nCustom1 = 한글\nCustom2 = 简体\n")
-        self.profile(["Space34"], [])
-        res_ow = self.fill(d_sp, "r34_ow")
-        ae([], [r["relative"] for r in res_ow["resource_files"] if "compareequipment" in r["relative"].lower() or "mcm-unlocked" in r["relative"].lower()])
+        _eq(False, 1, (fin_mu := _1())['ok'], sub2(fin_mu, 'counts', 'english_left'))
+        put(ce_p, 'HeavyArmor = Item List\nCustom1 = 한글\nCustom2 = 简体\n')
+        self.profile(['Space34'], [])
+        res_ow = _t0(d_sp, 'r34_ow')
+        ae([], [r['relative'] for r in res_ow['resource_files'] if 'compareequipment' in r['relative'].lower() or 'mcm-unlocked' in r['relative'].lower()])
         self._drop_ow()
-        at((tr._raw_q_only(b'What\x92s that??', "What's that??")) and (not (tr._raw_q_only(b'What\x92s \x81??', "What's \x81??"))))
-        self.solo("Q34", {"Q34.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("W0"), sub("FULL", b"What\x92s that??\0")]))])}, ["Q34.esp"])
-        d_q = {"What's that??": "那是什麼??"}
-        res_q = self.fill(d_q, "r34_q", learn=True)
-        ae([], res_q["rejected_entries"])
-        self.install(res_q, ["Q34"], ["Q34.esp"])
-        fin_q = self.final()
-        at(fin_q["ok"] and fin_q["gate_problems"] == [])
-        self._drop_fill()
-        self.mod("Ini34", {"SKSE/Plugins/journeyman.ini": b"sMsg=Fast travel disabled.\n"})
-        self.mod(tr.FILL_MOD, {"SKSE/Plugins/journeyman.ini": b"sMsg=\xe7\xa6\x81\xe6\xad\xa2\xe5\xbf\xab\xe9\x80\x9f\xe6\x97\x85\xe8\xa1\x8c\xe3\x80\x82 \n"})
-        self.profile([tr.FILL_MOD, "Ini34"], [])
+        at(_f25(b'What\x92s that??', "What's that??") and (not _f25(b'What\x92s \x81??', "What's \x81??")))
+        _s0('Q34', {'Q34.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","W0"],["FULL","\\u0001BWhat\x92s that??\\u0000"]]]]]],{}]')}, ['Q34.esp'])
+        ae([], (res_q := _t0({"What's that??": '那是什麼??'}, 'r34_q', learn=True))['rejected_entries'])
+        self.install(res_q, ['Q34'], ['Q34.esp'])
+        at((fin_q := _1())['ok'] and fin_q['gate_problems'] == [])
+        _0()
+        _t1('Ini34', 'SKSE/Plugins/journeyman.ini', b'sMsg=Fast travel disabled.\n')
+        _t3('SKSE/Plugins/journeyman.ini', b'sMsg=\xe7\xa6\x81\xe6\xad\xa2\xe5\xbf\xab\xe9\x80\x9f\xe6\x97\x85\xe8\xa1\x8c\xe3\x80\x82 \n')
+        self.profile([FM, 'Ini34'], [])
         self._ok_fin(False)
-        self._drop_fill()
-        self.profile(["Ini34"], [])
-        d_ini = {"Fast travel disabled.": "禁止快速旅行。"}
-        self.learn(d_ini)
-        self.install(self.fill(d_ini, "r34_ini"), ["Ini34"], [])
+        _0()
+        self.profile(['Ini34'], [])
+        self.learn((d_ini := {'Fast travel disabled.': '禁止快速旅行。'}))
+        self.install(_t0(d_ini, 'r34_ini'), ['Ini34'], [])
         self._ok_fin(True)
-        self._drop_fill()
-        self.mod("EmptyEsp34", {"EmptyEsp34.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("W0"), _fu("鐵劍")]))])})
-        self.mod(tr.FILL_MOD, {"ModOps - CHT Fill - Empty.esp": plugin_bytes([], masters=["EmptyEsp34.esp"])})
-        self.assert_refused(self.final([tr.FILL_MOD, "EmptyEsp34"], ["EmptyEsp34.esp", "ModOps - CHT Fill - Empty.esp"]), "UNVERIFIED_FILL_OVERRIDE")
-        self._drop_fill()
-        self.mod("McmBase34", {"MCM/Config/McmBase34/config.json": '{"pages":[{"content":[{"text":"Start"}]}]}'})
-        self.mod(tr.FILL_MOD, {"MCM/Config/McmBase34/config.json": '{"pages":[]}'})
-        self.assert_refused(self.final([tr.FILL_MOD, "McmBase34"], []), "UNVERIFIED_FILL_OVERRIDE")
-        self._drop_fill()
-        self.solo("McmDup34", {"MCM/Config/McmDup34/config.json": '{"pages":[{"content":[{"text":"Hidden English","text":"鐵劍"}]}]}'}, [])
-        self.assert_refused(self.final(), english_left=1)
+        _0()
+        _t1('EmptyEsp34', 'EmptyEsp34.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","W0"],["F","鐵劍"]]]]]],{}]'))
+        _t3('ModOps - CHT Fill - Empty.esp', _plg('[[],{"masters":["EmptyEsp34.esp"]}]'))
+        _t2(_1([FM, 'EmptyEsp34'], ['EmptyEsp34.esp', 'ModOps - CHT Fill - Empty.esp']), 'UNVERIFIED_FILL_OVERRIDE')
+        _0()
+        _t1('McmBase34', 'MCM/Config/McmBase34/config.json', '{"pages":[{"content":[{"text":"Start"}]}]}')
+        _t3('MCM/Config/McmBase34/config.json', '{"pages":[]}')
+        _t2(_1([FM, 'McmBase34'], []), 'UNVERIFIED_FILL_OVERRIDE')
+        _0()
+        _s0('McmDup34', {'MCM/Config/McmDup34/config.json': '{"pages":[{"content":[{"text":"Hidden English","text":"鐵劍"}]}]}'}, [])
+        self.ref(english_left=1)
+
     def test_round35_r34_adversarial_regressions(self):
-        u16 = lambda s: b"\xff\xfe" + s.encode("utf-16-le")
-        raw_sf = lambda rows: struct.pack("<II", len(rows), len(db := b"".join(r[1] + b"\0" for r in rows))) + b"".join(struct.pack("<II", r[0], sum(len(x[1]) + 1 for x in rows[:i])) for i, r in enumerate(rows)) + db
-        t0 = time.process_time()
-        at(
-            (tr._CP1252_PROSE.fullmatch(b'A\xb4n\xb4N\xb4' * 2000 + b'\x81') is None) and (time.process_time() - t0 < 0.5)
-            and (tr._CP1252_PROSE.fullmatch(b'A\xb4n\xb4N\xb4B') is not None)
-        )
-        for b5 in ("HP和MP", "5 套", "A 委", "HP命MP", "5 夏", "A 娘"):
-            rb = b5.encode("cp950")
-            ae((b5, True, False), (tr.decode_text(rb), tr._is_known_cp950(rb), tr._raw_untrusted(rb, b5)), b5)
-        ow_probe = self.mo2 / "overwrite/Interface/Translations/Ow35_english.txt"
-        put(ow_probe, u16("$A\tAlpha\r\n"))
-        ain("interface/translations/ow35_english.txt", tr.resource_providers(self.mo2, []))
-        self.reset()
-        self.mod("BaseR35", {"BaseR35.esp": plugin_bytes([])})
-        self.mod(tr.FILL_MOD, {"Interface/Translations/Rogue35.txt": u16("$R1\t한글\r\n"), "Interface/Evil35_japanese.txt": u16("$R2\tあいう\r\n"),
-            tr.FILL_NAME: plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("W0"), _fu("鐵劍")]))], masters=["BaseR35.esp"]),
-            "ModOps - CHT Fill.bsa": bsa_file({"interface/translations/bsarogue35.txt": u16("$B1\t한글BSA\r\n")})})
-        self.assert_refused(self.final([tr.FILL_MOD, "BaseR35"], ["BaseR35.esp", tr.FILL_NAME]), "UNVERIFIED_FILL_OVERRIDE", korean_left=2, japanese_left=1)
-        self.reset()
-        self.solo("NlNonFill35", {"Interface/Translations/Zws35_english.txt": u16("$K1\t預設設定\u2028한글\r\n$K2\t預設設定\u2028简体\r\n$K3\t預設設定\u2028あいう\r\n$K4\t\u2028Untranslated English sentence\r\n")}, [])
-        self.assert_refused(self.final(), english_left=1, korean_left=1, japanese_left=1, simplified_left=1)
-        self.solo("NlChs35", {"Interface/Translations/Chs35_english.txt": u16("$K1\t默认配置\x85简体尾巴与한글\r\n")}, [])
-        res_nlc = self.fill({}, "r35_nlc", mods=["NlChs35"], plugins=[])
-        fin_nlc = self.final()
-        chs_filled = Path(next(r["path"] for r in res_nlc["resource_files"] if "chs35" in r["relative"].lower())).read_text(encoding="utf-16")
-        at("簡體尾巴與한글" in chs_filled and not fin_nlc["ok"] and fin_nlc["counts"]["korean_left"] >= 1)
-        self.reset()
-        self.solo("NlEn35", {"Interface/Translations/En35_english.txt": u16("$K1\tWait\x85 what?\r\n")}, [])
-        d_nle = {"Wait\x85 what?": "等一下，什麼？"}
-        res_nle = self.fill(d_nle, "r35_nle", learn=True, mods=["NlEn35"], plugins=[])
+        _t2 = self.fm1
+        _t1 = self.assert_refused
+        _t0 = self.fill
+        _s0 = self.m1
+        _s1 = self.final
+        u16 = lambda s: b'\xff\xfe' + s.encode('utf-16-le')
+        raw_sf = lambda rows: _pk('<II', len(rows), len((db := b''.join((r[1] + b'\x00' for r in rows))))) + b''.join((_pk('<II', r[0],
+            sum((len(x[1]) + 1 for x in rows[:i]))) for i, r in enumerate(rows))) + db
+        t0 = _pt()
+        at(tr._CP1252_PROSE.fullmatch(b'A\xb4n\xb4N\xb4' * 2000 + b'\x81') is None and _pt() - t0 < 0.5
+            and (tr._CP1252_PROSE.fullmatch(b'A\xb4n\xb4N\xb4B') is not None))
+        for b5 in _jl('["HP和MP","5 套","A 委","HP命MP","5 夏","A 娘"]'):
+            ae((b5, True, False), (_dec((rb := b5.encode('cp950'))), tr._is_known_cp950(rb), _ru(rb, b5)), b5)
+        put(self.mo2 / 'overwrite/Interface/Translations/Ow35_english.txt', u16('$A\tAlpha\r\n'))
+        ain('interface/translations/ow35_english.txt', tr.resource_providers(self.mo2, []))
+        (_0 := self.reset)()
+        _s0('BaseR35', 'BaseR35.esp', plugin_bytes([]))
+        self.fm({'Interface/Translations/Rogue35.txt': u16('$R1\t한글\r\n'), 'Interface/Evil35_japanese.txt': u16('$R2\tあいう\r\n'),
+            FN: _plg('[[["G","WEAP",[["WEAP",2048,[["E","W0"],["F","鐵劍"]]]]]],{"masters":["BaseR35.esp"]}]'),
+            'ModOps - CHT Fill.bsa': bsa_file({'interface/translations/bsarogue35.txt': u16('$B1\t한글BSA\r\n')})})
+        _t1(_s1([FM, 'BaseR35'], ['BaseR35.esp', FN]), 'UNVERIFIED_FILL_OVERRIDE', korean_left=2, japanese_left=1)
+        _0()
+        (_1 := self.solo)('NlNonFill35',
+            {'Interface/Translations/Zws35_english.txt': u16('$K1\t預設設定\u2028한글\r\n$K2\t預設設定\u2028简体\r\n$K3\t預設設定\u2028あいう\r\n$K4\t\u2028Untranslated English sentence\r\n')},
+            [])
+        self.ref(english_left=1, korean_left=1, japanese_left=1, simplified_left=1)
+        _1('NlChs35', {'Interface/Translations/Chs35_english.txt': u16('$K1\t默认配置\x85简体尾巴与한글\r\n')}, [])
+        res_nlc = _t0({}, 'r35_nlc', mods=['NlChs35'], plugins=[])
+        fin_nlc = _s1()
+        at('簡體尾巴與한글' in Path(next((r['path'] for r in res_nlc['resource_files'] if 'chs35' in r['relative'].lower()))).read_text(encoding='utf-16')
+            and (not fin_nlc['ok']) and (sub2(fin_nlc, 'counts', 'korean_left') >= 1))
+        _0()
+        _1('NlEn35', {'Interface/Translations/En35_english.txt': u16('$K1\tWait\x85 what?\r\n')}, [])
+        res_nle = _t0({'Wait\x85 what?': '等一下，什麼？'}, 'r35_nle', learn=True, mods=['NlEn35'], plugins=[])
         self._ok_fin(True)
-        self.mod(tr.FILL_MOD, {"Interface/Translations/En35_english.txt": u16("$K1\t你好\u2028\ufeff\r\n")})
-        self.assert_refused(self.final([tr.FILL_MOD, "NlEn35"], []), "UNVERIFIED_FILL_OVERRIDE")
-        self.reset()
-        vmad_f1 = struct.pack("<hhH", 5, 1, 0)
-        self.solo("Fmt35", {"Fmt35.esp": plugin_bytes([group("QUST", record("QUST", 0x800, [_ed("Q0"), _fu("Steel Quest"), sub("VMAD", vmad_f1)]))])}, ["Fmt35.esp"])
-        d_fmt = {"Steel Quest": "鋼鐵任務"}
-        res_fmt = self.fill(d_fmt, "r35_fmt", learn=True, mods=["Fmt35"], plugins=["Fmt35.esp"])
-        fill_p_fmt = self.mo2 / "mods" / tr.FILL_MOD / Path(res_fmt["files"][0]["path"]).name
-        af(tr.read_plugin_text(fill_p_fmt, all_groups=True)["bad_groups"])
+        _t2('Interface/Translations/En35_english.txt', u16('$K1\t你好\u2028\ufeff\r\n'))
+        _t1(_s1([FM, 'NlEn35'], []), 'UNVERIFIED_FILL_OVERRIDE')
+        _0()
+        vmad_f1 = b'\x05\x00\x01\x00\x00\x00'
+        _1('Fmt35', {'Fmt35.esp': _p1('QUST', 2048, [_ed('Q0'), _fu('Steel Quest'), sub('VMAD', vmad_f1)])}, ['Fmt35.esp'])
+        af(_rpt((fill_p_fmt := self.fp(_pfn(sub2(_t0({'Steel Quest': '鋼鐵任務'}, 'r35_fmt', learn=True, mods=['Fmt35'], plugins=['Fmt35.esp']), 'files', 0)))),
+            all_groups=True)['bad_groups'])
         self._ok_fin(True)
-        fill_bad_f1 = plugin_bytes([group("QUST", record("QUST", 0x800, [_ed("Q0"), _fu("鋼鐵任務"), sub("VMAD", vmad_f1 + "한글".encode("utf-8"))]))], masters=["Fmt35.esp"])
-        put(fill_p_fmt, fill_bad_f1)
-        self.assert_refused(self.final(), "UNVERIFIED_FILL_OVERRIDE", korean_left=1)
-        self.reset()
-        kr33 = ("한글測試十一字".encode("utf-8") + b"a" * 33)[:33]
-        tail_33 = b"\x02\x01\x00" + struct.pack("<H", 33) + kr33
-        tail_nul = b"\x02\x00\x01\x00X\x00" + "한글尾".encode("utf-8") + b"\x00"
-        self.mod("VmEdge35", {"VmEdge35.esp": plugin_bytes([
-            group("CELL", record("CELL", 0x810, [_ed("C0")]) + group(U32(0x810), record("ACHR", 0x811, [_ed("A0"), sub("VMAD", vmad("鐵劍")), sub("VMAD", vmad("鐵盾"))]), 8)),
-            group("QUST", record("QUST", 0x820, [_ed("Q1"), _fu("Tail33")]) + record("QUST", 0x821, [_ed("Q2"), _fu("TailNul")]))])})
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([
-            group("CELL", record("CELL", 0x810, [_ed("C0")]) + group(U32(0x810), record("ACHR", 0x811, [_ed("A0"), sub("VMAD", vmad("한글 해킹")), sub("VMAD", vmad("鐵盾"))]), 8)),
-            group("QUST", record("QUST", 0x820, [_ed("Q1"), _fu("尾巴33"), sub("VMAD", vmad("OK", tail=tail_33))])
-                  + record("QUST", 0x821, [_ed("Q2"), _fu("尾巴Nul"), sub("VMAD", vmad("OK", tail=tail_nul))]))], masters=["VmEdge35.esp"])})
-        self.assert_refused(self.final([tr.FILL_MOD, "VmEdge35"], ["VmEdge35.esp", tr.FILL_NAME]), "UNVERIFIED_FILL_OVERRIDE", korean_left=3)
-        self.reset()
-        self.mod("DialBase35", {"DialBase35.esp": plugin_bytes([group("DIAL", record("DIAL", 0x800, [_ed("D0"), _fu("Topic A"), sub("DATA", U32(1))]) + group(U32(0x800), record("INFO", 0x801, [_ed("I0"), sub("NAM1", z("Reply A"))]), 7))])})
-        self.mod("Other35", {"Other35.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("OW0"), _fu("鐵盾")]))])})
-        self.mod("Extra35", {"Extra35.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("EW0"), _fu("鐵劍")]))])})
-        self.mod("DialWin35", {"DialWin35.esp": plugin_bytes([group("DIAL", record("DIAL", 0x01000800, [_ed("D0"), _fu("Topic A"), sub("QNAM", U32(0x02000900)), sub("DATA", U32(2))]))], masters=["Other35.esp", "DialBase35.esp"])})
-        self.profile(["DialBase35", "Other35", "Extra35", "DialWin35"], ["DialBase35.esp", "Other35.esp", "Extra35.esp", "DialWin35.esp"])
-        d_dial = {"Topic A": "話題甲", "Reply A": "回覆甲"}
-        res_dl = self.fill(d_dial, "r35_dl", learn=True, mods=["DialBase35", "Other35", "Extra35", "DialWin35"], plugins=["DialBase35.esp", "Other35.esp", "Extra35.esp", "DialWin35.esp"])
+        put(fill_p_fmt, _p1('QUST', 2048, [_ed('Q0'), _fu('鋼鐵任務'), sub('VMAD', vmad_f1 + b'\xed\x95\x9c\xea\xb8\x80')], 'Fmt35.esp'))
+        self.ref('UNVERIFIED_FILL_OVERRIDE', korean_left=1)
+        _0()
+        tail_33 = b'\x02\x01\x00!\x00' + (b'\xed\x95\x9c\xea\xb8\x80\xe6\xb8\xac\xe8\xa9\xa6\xe5\x8d\x81\xe4\xb8\x80\xe5\xad\x97' + b'a' * 33)[:33]
+        _s0('VmEdge35', 'VmEdge35.esp', plugin_bytes([group('CELL', record('CELL', 2064, [_ed('C0')]) + group(b'\x10\x08\x00\x00',
+            record('ACHR', 2065, [_ed('A0'), sub('VMAD', vmad('鐵劍')), sub('VMAD', vmad('鐵盾'))]), 8)),
+            group('QUST', _ref('QUST', 2080, 'Q1', 'Tail33') + _ref('QUST', 2081, 'Q2', 'TailNul'))]))
+        _t2(FN, plugin_bytes([group('CELL', record('CELL', 2064, [_ed('C0')]) + group(b'\x10\x08\x00\x00',
+            record('ACHR', 2065, [_ed('A0'), sub('VMAD', vmad('한글 해킹')), sub('VMAD', vmad('鐵盾'))]), 8)),
+            group('QUST', record('QUST', 2080, [_ed('Q1'), _fu('尾巴33'), sub('VMAD', vmad('OK', tail=tail_33))]) + record('QUST', 2081,
+            [_ed('Q2'), _fu('尾巴Nul'), sub('VMAD', vmad('OK', tail=b'\x02\x00\x01\x00X\x00\xed\x95\x9c\xea\xb8\x80\xe5\xb0\xbe\x00'))]))],
+            masters=['VmEdge35.esp']))
+        _t1(_s1([FM, 'VmEdge35'], ['VmEdge35.esp', FN]), 'UNVERIFIED_FILL_OVERRIDE', korean_left=3)
+        _0()
+        _s0('DialBase35', 'DialBase35.esp',
+            _plg('[[["G","DIAL",[["DIAL",2048,[["E","D0"],["F","Topic A"],["DATA","\\u0001B\\u0001\\u0000\\u0000\\u0000"]]],["G","\\u0001B\\u0000\\b\\u000'
+            '0\\u0000",[["INFO",2049,[["E","I0"],["Z","NAM1","Reply A"]]]],7]]]],{}]'))
+        _s0('Other35', 'Other35.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","OW0"],["F","鐵盾"]]]]]],{}]'))
+        _s0('Extra35', 'Extra35.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","EW0"],["F","鐵劍"]]]]]],{}]'))
+        _s0('DialWin35', 'DialWin35.esp',
+            _plg('[[["G","DIAL",[["DIAL",16779264,[["E","D0"],["F","Topic A"],["QNAM","\\u0001B\\u0000\\t\\u0000\\u0002"],["DATA","\\u0001B\\u0002\\u0000'
+            '\\u0000\\u0000"]]]]]],{"masters":["Other35.esp","DialBase35.esp"]}]'))
+        self.profile(_jl('["DialBase35","Other35","Extra35","DialWin35"]'), _jl('["DialBase35.esp","Other35.esp","Extra35.esp","DialWin35.esp"]'))
+        res_dl = _t0(_jl('{"Topic A":"話題甲","Reply A":"回覆甲"}'), 'r35_dl', learn=True, mods=_jl('["DialBase35","Other35","Extra35","DialWin35"]'),
+            plugins=_jl('["DialBase35.esp","Other35.esp","Extra35.esp","DialWin35.esp"]'))
         self._ok_fin(True)
-        for fp in (self.mo2 / "mods" / tr.FILL_MOD).glob("*.esp"): fp.unlink()
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([group("DIAL", record("DIAL", 0x800, [_ed("D0"), _fu("話題甲"), sub("QNAM", U32(0x02000900)), sub("DATA", U32(99))]) + group(U32(0x800), record("INFO", 0x801, [_ed("I0"), sub("NAM1", z("回覆甲"))]), 7))], masters=["Other35.esp", "DialBase35.esp", "DialWin35.esp"])})
-        self.assert_refused(self.final([tr.FILL_MOD, "DialBase35", "Other35", "Extra35", "DialWin35"], ["DialBase35.esp", "Other35.esp", "Extra35.esp", "DialWin35.esp", tr.FILL_NAME]), "UNVERIFIED_FILL_OVERRIDE")
-        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin_bytes([group("DIAL", record("DIAL", 0x800, [_ed("D0"), _fu("話題甲"), sub("QNAM", U32(0x02000900)), sub("DATA", U32(2))]) + group(U32(0x800), record("INFO", 0x801, [_ed("I0"), sub("NAM1", z("回覆甲"))]), 7))], masters=["DialBase35.esp", "Extra35.esp", "Other35.esp", "DialWin35.esp"])})
-        self.assert_refused(self.final(), "UNVERIFIED_FILL_OVERRIDE")
-        self.reset()
-        ae(("Talk to Íñigo about the job.", False), (tr.decode_text(b_in := "Talk to Íñigo about the job.".encode("cp1252")), tr._raw_untrusted(b_in,
-            "Talk to Íñigo about the job.")))
-        ae(("Ask Àvila about the job.", "EN", False), (tr.decode_text(b_av := "Ask Àvila about the job.".encode("cp1252")),
-            tr.classify_source("Ask Àvila about the job."), tr._raw_untrusted(b_av, "Ask Àvila about the job.")))
-        for bad_w in ("Õnne", "Ðóri", "Àrbol", "Íñigo"):
-            bw = bad_w.encode("cp1252")
-            at(tr._raw_untrusted(bw, tr.decode_text(bw)), bad_w)
-        for tb in (b"Completionist\xef\xbc", "（嗅聞。）".encode("utf-8")[:2] + b"...", "Iron Sword：".encode("utf-8")[:-1], "ありがとう".encode("utf-8")[:-1] + b"!"):
-            at(tr._is_truncated_utf8(tb) and tr._raw_untrusted(tb, tr.decode_text(tb)), tb)
-        at(tr._raw_untrusted("精靈血".encode("utf-8")[:2]))
-        self.solo("Acc35", {
-            "Acc35.esp": plugin_bytes([weaps((0x800, "W0", "Talk to Íñigo about the job.".encode("cp1252") + b"\0"), (0x801, "W1", "Õnne".encode("cp1252") + b"\0"), (0x802, "W2", "精靈血".encode("utf-8")[:2] + b"\0"), (0x803, "W3", b"Hello world, I\xb1\xaf be going now.\0"))], localized=False),
-            "LocAcc35.esp": plugin_bytes([weaps((0x810, "WL1", U32(1)), (0x811, "WL2", U32(2)))], localized=True),
-            "Strings/LocAcc35_english.strings": raw_sf([(1, "Õnne".encode("cp1252")), (2, "精靈血".encode("utf-8")[:2])])}, ["Acc35.esp", "LocAcc35.esp"])
-        res_acc = self.fill({}, "r35_acc")
-        emitted_acc = texts(Path(res_acc["files"][0]["path"])) if res_acc["files"] else {}
-        ae(({('WEAP', 2048, 'FULL', 0): 'Talk to Íñigo about the job.'}, 0), (emitted_acc, len(res_acc['resource_files'])))
-        self.install(res_acc, ["Acc35"], ["Acc35.esp", "LocAcc35.esp"])
+        for fp in self.fp().glob('*.esp'):
+            fp.unlink()
+        _t2(FN,
+            _plg('[[["G","DIAL",[["DIAL",2048,[["E","D0"],["F","話題甲"],["QNAM","\\u0001B\\u0000\\t\\u0000\\u0002"],["DATA","\\u0001Bc\\u0000\\u0000\\u0000"'
+            ']]],["G","\\u0001B\\u0000\\b\\u0000\\u0000",[["INFO",2049,[["E","I0"],["Z","NAM1","回覆甲"]]]],7]]]],{"masters":["Other35.esp","DialBase35.'
+            'esp","DialWin35.esp"]}]'))
+        _t1(_s1([FM, 'DialBase35', 'Other35', 'Extra35', 'DialWin35'], ['DialBase35.esp', 'Other35.esp', 'Extra35.esp', 'DialWin35.esp', FN]),
+            'UNVERIFIED_FILL_OVERRIDE')
+        _t2(FN,
+            _plg('[[["G","DIAL",[["DIAL",2048,[["E","D0"],["F","話題甲"],["QNAM","\\u0001B\\u0000\\t\\u0000\\u0002"],["DATA","\\u0001B\\u0002\\u0000\\u0000\\'
+            'u0000"]]],["G","\\u0001B\\u0000\\b\\u0000\\u0000",[["INFO",2049,[["E","I0"],["Z","NAM1","回覆甲"]]]],7]]]],{"masters":["DialBase35.esp","Ex'
+            'tra35.esp","Other35.esp","DialWin35.esp"]}]'))
+        self.ref('UNVERIFIED_FILL_OVERRIDE')
+        _0()
+        ae(_jt('["Talk to Íñigo about the job.",false,"Ask Àvila about the job.","EN",false]'),
+            (_dec((b_in := b'Talk to \xcd\xf1igo about the job.')), _ru(b_in, 'Talk to Íñigo about the job.'),
+            _dec((b_av := b'Ask \xc0vila about the job.')), tr.classify_source('Ask Àvila about the job.'), _ru(b_av, 'Ask Àvila about the job.')))
+        for bad_w in _jl('["Õnne","Ðóri","Àrbol","Íñigo"]'):
+            at(_ru((bw := bad_w.encode('cp1252')), _dec(bw)), bad_w)
+        for tb in (b'Completionist\xef\xbc', b'\xef\xbc\x88\xe5\x97\x85\xe8\x81\x9e\xe3\x80\x82\xef\xbc\x89'[:2] + b'...', b'Iron Sword\xef\xbc\x9a'[:-1],
+            b'\xe3\x81\x82\xe3\x82\x8a\xe3\x81\x8c\xe3\x81\xa8\xe3\x81\x86'[:-1] + b'!'):
+            at(_f16(tb) and _ru(tb, _dec(tb)), tb)
+        at(_ru(b'\xe7\xb2\xbe\xe9\x9d\x88\xe8\xa1\x80'[:2]))
+        _1('Acc35',
+            {'Acc35.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","W0"],["FULL","\\u0001BTalk to Íñigo about the job.\\u0000"]]],["WEAP",2049,[["E","W1"],["FULL","\\u00'
+            '01BÕnne\\u0000"]]],["WEAP",2050,[["E","W2"],["FULL","\\u0001Bç²\\u0000"]]],["WEAP",2051,[["E","W3"],["FULL","\\u0001BHello world, I±¯ be'
+            ' going now.\\u0000"]]]]]],{"localized":false}]'), 'LocAcc35.esp': _plg('[[["G","WEAP",[["WEAP",2064,[["E","WL1"],["FULL","\\u0001B\\u0001\\u0000\\u0000\\u0000"]]],["WEAP",2065,[["E","WL2"],["FULL","\\u0001B\\u0002\\u0000\\u0000\\u0000"]]]]]],{"localized":true}]'), 'Strings/LocAcc35_english.strings': raw_sf([(1, b'\xd5nne'), (2, b'\xe7\xb2\xbe\xe9\x9d\x88\xe8\xa1\x80'[:2])])}, ['Acc35.esp', 'LocAcc35.esp'])
+        emitted_acc = _ftx(sub2(res_acc, 'files', 0)) if (res_acc := _t0({}, 'r35_acc'))['files'] else {}
+        _eq({_jt('["WEAP",2048,"FULL",0]'): 'Talk to Íñigo about the job.'}, 0, emitted_acc, len(res_acc['resource_files']))
+        self.install(res_acc, ['Acc35'], ['Acc35.esp', 'LocAcc35.esp'])
         self.assert_blocked(mojibake_left=4, english_left=1)
-        at(
-            (not (tr.is_translation_key('$foo{Untranslated English}')))
-            and (tr.is_translation_key('$INFO1{$Medium}') and tr.is_translation_key('$INFO1{2}') and tr.is_translation_key('$INFO1{}'))
-        )
-        self.solo("Dol35", {
-            "Interface/Translations/Dol35_english.txt": u16("$K1\t$Untranslated English sentence here!\r\n$K2\t$Enable Feature\r\n$K3\t$MissingKey\r\n$foo{}\t甲\r\n"),
-            "MCM/Config/Dol35/config.json": '{"pages":[{"content":[{"text":"$foo{Untranslated English}"}]}]}'}, [])
+        at(not _f15('$foo{Untranslated English}') and (_f15('$INFO1{$Medium}') and _f15('$INFO1{2}') and _f15('$INFO1{}')))
+        _1('Dol35',
+            {'Interface/Translations/Dol35_english.txt': u16('$K1\t$Untranslated English sentence here!\r\n$K2\t$Enable Feature\r\n$K3\t$MissingKey\r\n$foo{}\t甲\r\n'),
+            'MCM/Config/Dol35/config.json': '{"pages":[{"content":[{"text":"$foo{Untranslated English}"}]}]}'}, [])
         self.assert_blocked(english_left=3, raw_keys=3)
-        for t_none in ("F<br>%CK", "100%-CRIT", "100% - CRIT", "50%-HEAL", "10%-20% BUFF", "30°C-HOT", "30°C - COLD", "VIVID", "CIVIL", "MILD", "MIX", "DID", "DIM", "MID", "LID", "MILL", "XXX"):
-            self.assertIsNone(tr.keep_source_reason(t_none), t_none)
-        for t_keep in ("<img src='a%20b.dds'>HUD", "HUD%s", "II", "IV", "XII", "MCM", "T-51", "100% HUD", "100°C", "-10°C"):
-            self.assertIsNotNone(tr.keep_source_reason(t_keep), t_keep)
-        self.mod("Cs35", {"SKSE/Plugins/CommunityShaders/translations/en.json": '{"language":"English","locale":"en_US","cs.k":"100%"}\n'})
-        self.mod(tr.FILL_MOD, {"SKSE/Plugins/CommunityShaders/Translations/zh_TW.json": '{"language":"繁體中文","locale":"zh_TW","cs.k":"100%"}\n'})
-        self.assert_refused(self.final([tr.FILL_MOD, "Cs35"], []), "UNVERIFIED_FILL_OVERRIDE")
-        self.reset()
-        (ow_cs2 := self.mo2 / "overwrite/SKSE/Plugins/CommunityShaders/translations").mkdir(parents=True, exist_ok=True)
-        put(ow_cs2 / "en.json", '{"language":"English","locale":"en_US","cs.k":"Active"}\n')
-        self.learn({"Active": "啟用"})
-        self.solo(tr.FILL_MOD, {"SKSE/Plugins/CommunityShaders/Translations/zh_TW.json": '{"language":"繁體中文","locale":"zh_TW","cs.k":"啟用"}\n'}, [])
-        self.assert_refused(self.final(), "UNVERIFIED_FILL_OVERRIDE")
-        self.reset()
-        self.solo("CeOk35", {"SKSE/Plugins/CompareEquipmentNG_translation.ini": "HeavyArmor = 重甲\nnotApplicable = N/A\nnormalWrapperEnd = </font>\n"}, [])
+        for t_none in _jl('["F<br>%CK","100%-CRIT","100% - CRIT","50%-HEAL","10%-20% BUFF","30°C-HOT","30°C - COLD","VIVID","CIVIL","MILD","MIX","DID","DIM","MID",'
+            '"LID","MILL","XXX"]'):
+            at(_f17(t_none) is None, t_none)
+        for t_keep in _jl('["<img src=\'a%20b.dds\'>HUD","HUD%s","II","IV","XII","MCM","T-51","100% HUD","100°C","-10°C"]'):
+            at(_f17(t_keep) is not None, t_keep)
+        _s0('Cs35', 'SKSE/Plugins/CommunityShaders/translations/en.json', '{"language":"English","locale":"en_US","cs.k":"100%"}\n')
+        _t2('SKSE/Plugins/CommunityShaders/Translations/zh_TW.json', '{"language":"繁體中文","locale":"zh_TW","cs.k":"100%"}\n')
+        _t1(_s1([FM, 'Cs35'], []), 'UNVERIFIED_FILL_OVERRIDE')
+        _0()
+        md((ow_cs2 := (self.mo2 / 'overwrite/SKSE/Plugins/CommunityShaders/translations')))
+        put(ow_cs2 / 'en.json', '{"language":"English","locale":"en_US","cs.k":"Active"}\n')
+        self.learn({'Active': '啟用'})
+        _1(FM, {'SKSE/Plugins/CommunityShaders/Translations/zh_TW.json': '{"language":"繁體中文","locale":"zh_TW","cs.k":"啟用"}\n'}, [])
+        self.ref('UNVERIFIED_FILL_OVERRIDE')
+        _0()
+        _1('CeOk35', {'SKSE/Plugins/CompareEquipmentNG_translation.ini': 'HeavyArmor = 重甲\nnotApplicable = N/A\nnormalWrapperEnd = </font>\n'}, [])
         self._ok_fin(True)
-        self.reset()
-        self.solo("QActi35", {
-            "QActi35.esp": plugin_bytes([group("ACTI", record("ACTI", 0x800, [_ed("A0"), _fu(1), sub("RNAM", z("Activate"))]))], localized=True),
-            "Strings/QActi35_english.strings": raw_sf([(1, b"What\x92s that??")])}, ["QActi35.esp"])
-        d_qa = {"What's that??": "那是什麼??", "Activate": "啟動"}
-        res_qa = self.fill(d_qa, "r35_qa", learn=True, mods=["QActi35"], plugins=["QActi35.esp"])
-        fin_qa = self.final()
-        at(fin_qa["ok"] and fin_qa["gate_problems"] == [])
+        _0()
+        _1('QActi35', {'QActi35.esp': _plg('[[["G","ACTI",[["ACTI",2048,[["E","A0"],["F",1],["Z","RNAM","Activate"]]]]]],{"localized":true}]'),
+            'Strings/QActi35_english.strings': raw_sf([(1, b'What\x92s that??')])}, ['QActi35.esp'])
+        res_qa = _t0(_jl('{"What\'s that??":"那是什麼??","Activate":"啟動"}'), 'r35_qa', learn=True, mods=['QActi35'], plugins=['QActi35.esp'])
+        at((fin_qa := _s1())['ok'] and fin_qa['gate_problems'] == [])
+
     def test_round36_r35_adversarial_regressions(self):
-        u16 = lambda s: b"\xff\xfe" + s.encode("utf-16-le")
-        self.reset()
-        self.mod("OwBase36", {"OwBase36.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("W0"), _fu("Iron Sword")]))])})
-        (ow_ce := self.mo2 / "overwrite" / tr.CE_TRANSLATION_INI).parent.mkdir(parents=True, exist_ok=True)
-        put(ow_ce, "HeavyArmor = 重甲\n")
-        self.profile(["OwBase36"], ["OwBase36.esp"])
-        put(self.ctx.profile_dir / "loadorder.txt", "OwBase36.esp\n")
-        self.learn({"Iron Sword": "鐵劍"})
-        gen36 = self._gen()
-        at(not gen36["cached"] and len(gen36["plugins"]) == 1)
-        self.reset()
-        d_mod = "Dialogue History 1.0"
-        i_mod = "ImGui Icons 1.0"
-        j_mod = "Junk It 1.0"
-        self.mod(i_mod, {"Interface/ImGuiIcons/Fonts/" + tr._CHT_SKSE_FONT: b"font", "Interface/ImGuiIcons/Fonts/OFL.txt": b"SIL OPEN FONT LICENSE"})
-        self.mod(d_mod, {"Interface/DialogueHistory/fonts.ini": b"[ButtonFont]\nsFont = Jost.ttf\n[TitleFont]\nsFont = Jost.ttf\n[LocalHistoryFont]\nsFont = Jost.ttf\n[GlobalHistoryFont]\nsFont = Jost.ttf\n"})
-        self.mod(j_mod, {"Interface/JunkIt/JunkItOverlay-CJK.ttf": b"full-cjk", "Interface/JunkIt/LICENSE.md": b"JunkItOverlay-CJK.ttf SIL OFL", "Interface/JunkIt/OFL.txt": b"SIL OPEN FONT LICENSE - Quicksand", "Interface/JunkIt/ResourceHanRounded-OFL.txt": b"SIL OPEN FONT LICENSE - Resource Han"})
+        _t0 = self.fill
+        _s0 = self.reset
+        u16 = lambda s: b'\xff\xfe' + s.encode('utf-16-le')
+        _s0()
+        self.m1('OwBase36', 'OwBase36.esp', _plg('[[["G","WEAP",[["WEAP",2048,[["E","W0"],["F","Iron Sword"]]]]]],{}]'))
+        md((ow_ce := (self.mo2 / 'overwrite' / tr.CE_TRANSLATION_INI)).parent)
+        put(ow_ce, 'HeavyArmor = 重甲\n')
+        self.profile(['OwBase36'], ['OwBase36.esp'])
+        put(self.pf('loadorder.txt'), 'OwBase36.esp\n')
+        self.learn({'Iron Sword': '鐵劍'})
+        at(not (gen36 := self._gen())['cached'] and len(gen36['plugins']) == 1)
+        _s0()
+        d_mod = 'Dialogue History 1.0'
+        i_mod = 'ImGui Icons 1.0'
+        j_mod = 'Junk It 1.0'
+        self.mod(i_mod, {'Interface/ImGuiIcons/Fonts/' + tr._CHT_SKSE_FONT: b'font', 'Interface/ImGuiIcons/Fonts/OFL.txt': b'SIL OPEN FONT LICENSE'})
+        self.m1(d_mod, 'Interface/DialogueHistory/fonts.ini',
+            b'[ButtonFont]\nsFont = Jost.ttf\n[TitleFont]\nsFont = Jost.ttf\n[LocalHistoryFont]\nsFont = Jost.ttf\n[GlobalHistoryFont]\nsFont = Jost.ttf\n')
+        self.mod(j_mod,
+            mk('Interface/JunkIt/JunkItOverlay-CJK.ttf Interface/JunkIt/LICENSE.md Interface/JunkIt/OFL.txt Interface/JunkIt/ResourceHanRounded-OFL.txt',
+            b'full-cjk', b'JunkItOverlay-CJK.ttf SIL OFL', b'SIL OPEN FONT LICENSE - Quicksand', b'SIL OPEN FONT LICENSE - Resource Han'))
         self.profile([j_mod, d_mod, i_mod], [])
-        res_jk = self.fill({}, "r36_jk", mods=[j_mod, d_mod, i_mod], plugins=[])
-        fin_jk = self.final()
-        ae((True, []), (fin_jk["ok"], fin_jk["gate_problems"]))
-        ofl_out = self.mo2 / "mods" / tr.FILL_MOD / "Interface/ImGuiIcons/Fonts/JunkItOverlay-CJK-Quicksand-OFL.txt"
-        put(ofl_out, u16("\ud55c\uae00\t甲\r\n"))
-        self.assert_refused(self.final(), "UNVERIFIED_FILL_OVERRIDE", korean_left=1)
-        self.reset()
-        tr._decode_stats()
-        t0 = time.process_time()
-        at((tr._raw_untrusted(b_s80 := b"s" * 80000 + b"\x81", tr.decode_text(b_s80))) and (time.process_time() - t0) < (1.5))
-        for s16 in ("坤夜奉奇奈宛尚屈居孫宰害徒徑徐恙", "5 夜", "5 屈", "5 害", "HP夜MP", "Night 夜", "夜mod"):
-            for ch in (s16 if s16 == "坤夜奉奇奈宛尚屈居孫宰害徒徑徐恙" else (s16,)):
-                rb = ch.encode("cp950")
-                ae((ch, True, False), (tr.decode_text(rb), tr._is_known_cp950(rb), tr._raw_untrusted(rb, ch)), ch)
-        for ch1 in ("杰", "几", "么", "于", "欸"): ae(ch1, tr.decode_text(ch1.encode("cp950")), ch1)
-        at(
-            ((tr._raw_untrusted('杰'.encode('cp950'))) and (tr._raw_untrusted('[ALPHA 版]'.encode('gbk'))))
-            and (("中mod", False)) == ((tr.decode_text(zm := "中mod".encode("gbk")), tr._raw_untrusted(zm)))
-        )
-        self.solo("B5P1", {"B5P1.esp": plugin_bytes([weaps((0x800, "W0", "5 夜".encode("cp950") + b"\0"), (0x801, "W1", "5 害".encode("cp950") + b"\0"), (0x802, "W2", "Night 夜".encode("cp950") + b"\0"), (0x803, "W3", "Iron Sword".encode("ascii") + b"\0"))])}, ["B5P1.esp"])
-        d_b5 = {"Iron Sword": "鐵劍"}
-        res_b5 = self.fill(d_b5, "r36_b5", learn=True)
-        ae({("WEAP", 0x803, "FULL", 0): "鐵劍"}, texts(Path(res_b5["files"][0]["path"])))
-        self.install(res_b5, ["B5P1"], ["B5P1.esp"])
+        res_jk = _t0({}, 'r36_jk', mods=[j_mod, d_mod, i_mod], plugins=[])
+        _eq(True, [], (fin_jk := self.final())['ok'], fin_jk['gate_problems'])
+        put(self.fp('Interface/ImGuiIcons/Fonts/JunkItOverlay-CJK-Quicksand-OFL.txt'), u16('한글\t甲\r\n'))
+        self.ref('UNVERIFIED_FILL_OVERRIDE', korean_left=1)
+        _s0()
+        _f31()
+        t0 = _pt()
+        at((_1 := _f27)((b_s80 := (b's' * 80000 + b'\x81')), _dec(b_s80)) and _pt() - t0 < 1.5)
+        for s16 in _jl('["坤夜奉奇奈宛尚屈居孫宰害徒徑徐恙","5 夜","5 屈","5 害","HP夜MP","Night 夜","夜mod"]'):
+            for ch in s16 if s16 == '坤夜奉奇奈宛尚屈居孫宰害徒徑徐恙' else (s16,):
+                rb = ch.encode('cp950')
+                ae((ch, True, False), (_dec(rb), tr._is_known_cp950(rb), _1(rb, ch)), ch)
+        for ch1 in _jl('["杰","几","么","于","欸"]'):
+            ae(ch1, _dec(ch1.encode('cp950')), ch1)
+        at((_1(b'\xaaN') and _1(b'[ALPHA \xb0\xe6]')) and ('中mod', False) == (_dec((zm := b'\xd6\xd0mod')), _1(zm)))
+        (_0 := self.solo)('B5P1',
+            {'B5P1.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","W0"],["FULL","\\u0001B5 ©]\\u0000"]]],["WEAP",2049,[["E","W1"],["FULL","\\u0001B5 ®`\\u0000"]]],["WEA'
+            'P",2050,[["E","W2"],["FULL","\\u0001BNight ©]\\u0000"]]],["WEAP",2051,[["E","W3"],["FULL","\\u0001BIron Sword\\u0000"]]]]]],{}]')}, ['B5P1.esp'])
+        ae({_jt('["WEAP",2051,"FULL",0]'): '鐵劍'}, _ftx(sub2((res_b5 := _t0({'Iron Sword': '鐵劍'}, 'r36_b5', learn=True)), 'files', 0)))
+        self.install(res_b5, ['B5P1'], ['B5P1.esp'])
         self.assert_clean()
-        af(tr.is_translation_key("$INFO1{$Untranslated English sentence}"))
-        self.solo("Brk36", {"Interface/Translations/Brk36_english.txt": u16("$INFO1{}\t甲{}\r\n"), "MCM/Config/Brk36/config.json": '{"pages":[{"content":[{"text":"$INFO1{$Untranslated English sentence}"}]}]}'},
-                  [])
+        af(_f15('$INFO1{$Untranslated English sentence}'))
+        _0('Brk36', {'Interface/Translations/Brk36_english.txt': u16('$INFO1{}\t甲{}\r\n'),
+            'MCM/Config/Brk36/config.json': '{"pages":[{"content":[{"text":"$INFO1{$Untranslated English sentence}"}]}]}'}, [])
         self.assert_blocked(english_left=1)
-        self.solo("BadIni36", {"SKSE/Plugins/po3_Tweaks.ini": b"; \x92\nsMsg = Untranslated\nsKo = \xed\x95\x9c\xea\xb8\x80\n"}, [])
+        _0('BadIni36', {'SKSE/Plugins/po3_Tweaks.ini': b'; \x92\nsMsg = Untranslated\nsKo = \xed\x95\x9c\xea\xb8\x80\n'}, [])
         self.assert_blocked(mojibake_left=1)
-        self.solo("BadTw36", {"Interface/TweenOptions/menu.json": b'{"menuName":"Untranslated \x92","top":"\xed\x95\x9c\xea\xb8\x80"}'}, [])
+        _0('BadTw36', {'Interface/TweenOptions/menu.json': b'{"menuName":"Untranslated \x92","top":"\xed\x95\x9c\xea\xb8\x80"}'}, [])
         self.assert_blocked(mojibake_left=1)
-        self.solo("BadMcm36", {"MCM/Config/BadMcm36/config.json": b'{"pages":[{"content":[{"text":"\xed\x95!"}]}]}'}, [])
+        _0('BadMcm36', {'MCM/Config/BadMcm36/config.json': b'{"pages":[{"content":[{"text":"\xed\x95!"}]}]}'}, [])
         self.assert_blocked(mojibake_left=1)
-        for ks_n in ("[Quest Item] +5%", "[Untranslated English sentence here] 1", "10-20% BUFF", "10-20% CRIT", "30-40°C HOT", "100 CRIT", "100 BUFF"):
-            self.assertIsNone(tr.keep_source_reason(ks_n), ks_n)
-        for ks_y in ("[pagebreak] HUD", "100% HUD", "T-51", "CBBE 3BA", "RTX 4090", "DX11"): self.assertIsNotNone(tr.keep_source_reason(ks_y), ks_y)
-        for s_ok in ("Ask Àvila about the job.", "Ask Ànima about the job.", "Ask Ãgua about the job.", "Ask Âme about the job.", "Ask Äpfel about the job.", "Ask Šárka about the job."):
-            rb = s_ok.encode("cp1252")
-            ae((s_ok, False), (tr.decode_text(rb), tr._raw_untrusted(rb, s_ok)), s_ok)
-        self.solo("Av36", {"Av36.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("W0"), sub("FULL", "Ask Àvila about the job.".encode("cp1252") + b"\0")]))])}, ["Av36.esp"])
-        d_av = {"Ask Àvila about the job.": "去問問阿維拉關於工作的事。"}
-        res_av = self.fill(d_av, "r36_av", learn=True, mods=["Av36"], plugins=["Av36.esp"])
-        fin_av = self.final()
-        ae((True, []), (fin_av["ok"], fin_av["gate_problems"]))
-        self.reset()
-        for bad_w in ("Àvila", "Ànima", "Ãgua", "Áäen", "Õnne-Àrbol", "Ààen", '"Àvila"', "Ãgua!"): at(tr._raw_untrusted(bad_w.encode("cp1252")), bad_w)
-        for bad_q in ("Õnne??", "Ðóri??", "Àrbol??", "Íñigo??"):
-            bq = bad_q.encode("cp1252")
-            af(tr._raw_q_only(bq, tr.decode_text(bq)), bad_q)
-        for bad_t in ("秩序之牆".encode("utf-8")[:2], "系統".encode("utf-8")[:2], "衰弱毒藥".encode("utf-8")[:4], "衰弱毒藥".encode("utf-8")[:4] + b" Sword", b"SOS\xe7", "한".encode("utf-8")[:2] + b"!", "한이".encode("utf-8")[:-1] + b"M", "가".encode("utf-8")[:2], b"100%\xef\xbe", "한글".encode("euc-kr")):
-            at(tr._raw_untrusted(bad_t), bad_t)
-            self.solo("Tr36", {"Tr36.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("W0"), sub("FULL", bad_t + b"\0")]))])}, ["Tr36.esp"])
-            self.install(self.fill({}, "r36_tr"), ["Tr36"], ["Tr36.esp"])
-            self.assert_refused(self.final(), msg=bad_t)
-            self.reset()
-        bad_dial = record("DIAL", 0x800, [_ed("D0"), sub("FULL", "测试".encode("utf-8")[:2] + b"!\0")])
-        ae((bad_dial, None), tr._translate_parent_full(bad_dial, {}))
-        self.solo("Ce36", {"SKSE/Plugins/CompareEquipmentNG_translation.ini": b"HeavyArmor = <font color='#fff'>Heavy</font>\r\nnotApplicable = N/A\r\n"}, [])
-        self.install(res_ce := self.fill({}, "r36_ce"), ["Ce36"], [])
-        ce_txt = Path(res_ce["resource_files"][0]["path"]).read_text("utf-8")
+        for ks_n in _jl('["[Quest Item] +5%","[Untranslated English sentence here] 1","10-20% BUFF","10-20% CRIT","30-40°C HOT","100 CRIT","100 BUFF"]'):
+            at(_f17(ks_n) is None, ks_n)
+        for ks_y in _jl('["[pagebreak] HUD","100% HUD","T-51","CBBE 3BA","RTX 4090","DX11"]'):
+            at(_f17(ks_y) is not None, ks_y)
+        for s_ok in _jl('["Ask Àvila about the job.","Ask Ànima about the job.","Ask Ãgua about the job.","Ask Âme about the job.","Ask Äpfel about the job.","As'
+            'k Šárka about the job."]'):
+            rb = s_ok.encode('cp1252')
+            ae((s_ok, False), (_dec(rb), _1(rb, s_ok)), s_ok)
+        _0('Av36', {'Av36.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","W0"],["FULL","\\u0001BAsk Àvila about the job.\\u0000"]]]]]],{}]')}, ['Av36.esp'])
+        res_av = _t0({'Ask Àvila about the job.': '去問問阿維拉關於工作的事。'}, 'r36_av', learn=True, mods=['Av36'], plugins=['Av36.esp'])
+        _eq(True, [], (fin_av := self.final())['ok'], fin_av['gate_problems'])
+        _s0()
+        for bad_w in _jl('["Àvila","Ànima","Ãgua","Áäen","Õnne-Àrbol","Ààen","\\"Àvila\\"","Ãgua!"]'):
+            at(_1(bad_w.encode('cp1252')), bad_w)
+        for bad_q in _jl('["Õnne??","Ðóri??","Àrbol??","Íñigo??"]'):
+            af(_f25((bq := bad_q.encode('cp1252')), _dec(bq)), bad_q)
+        for bad_t in (b'\xe7\xa7\xa9\xe5\xba\x8f\xe4\xb9\x8b\xe7\x89\x86'[:2], b'\xe7\xb3\xbb\xe7\xb5\xb1'[:2],
+            b'\xe8\xa1\xb0\xe5\xbc\xb1\xe6\xaf\x92\xe8\x97\xa5'[:4], b'\xe8\xa1\xb0\xe5\xbc\xb1\xe6\xaf\x92\xe8\x97\xa5'[:4] + b' Sword', b'SOS\xe7',
+            b'\xed\x95\x9c'[:2] + b'!', b'\xed\x95\x9c\xec\x9d\xb4'[:-1] + b'M', b'\xea\xb0\x80'[:2], b'100%\xef\xbe', b'\xc7\xd1\xb1\xdb'):
+            at(_1(bad_t), bad_t)
+            _0('Tr36', {'Tr36.esp': _p1('WEAP', 2048, [_ed('W0'), sub('FULL', bad_t + b'\x00')])}, ['Tr36.esp'])
+            self.install(_t0({}, 'r36_tr'), ['Tr36'], ['Tr36.esp'])
+            self.ref(msg=bad_t)
+            _s0()
+        ae(((bad_dial := record('DIAL', 2048, [_ed('D0'), sub('FULL', b'\xe6\xb5\x8b\xe8\xaf\x95'[:2] + b'!\x00')])), None),
+            tr._translate_parent_full(bad_dial, {}))
+        _0('Ce36', {'SKSE/Plugins/CompareEquipmentNG_translation.ini': b"HeavyArmor = <font color='#fff'>Heavy</font>\r\nnotApplicable = N/A\r\n"}, [])
+        self.install((res_ce := _t0({}, 'r36_ce')), ['Ce36'], [])
+        ce_txt = _pfp(sub2(res_ce, 'resource_files', 0)).read_text('utf-8')
         fin_ce36 = self.final()
-        at("<font color='#fff'>重甲</font>" in ce_txt and fin_ce36["ok"] and fin_ce36["gate_problems"] == [])
-        self.reset()
-        cr_ini = b"sA=Hello\rsB=\xed\x95\x9c\xea\xb8\x80\r"
-        self.solo("Cr36", {"SKSE/Plugins/journeyman.ini": cr_ini}, [])
-        self.assert_refused(self.final(), english_left=1, korean_left=1)
-        out_cr, chg_cr = tr.fill_skse_ui(cr_ini, "SKSE/Plugins/journeyman.ini", {"Hello": "哈囉"})
-        at("sA=哈囉\r" in out_cr.decode("utf-8") and chg_cr == {"Hello": "哈囉"})
-        self.reset()
-        d254_p = self.base / "Fill254.esp"
-        s254_p = self.base / "Src254.esp"
-        m253 = [f"M{i}.esm" for i in range(253)]
-        d254_rec = record("DIAL", 0xFD000800, [_ed("D0"), _fu("甲"), sub("QNAM", U32(0xFD000900)), sub("DATA", U32(1))])
-        s254_rec = record("DIAL", 0xFD000800, [_ed("D0"), _fu("A"), sub("QNAM", U32(0xFD000900)), sub("DATA", U32(1))])
-        put(d254_p, plugin_bytes([group("DIAL", d254_rec)], masters=[*m253, "Src254.esp"]))
-        put(s254_p, plugin_bytes([group("DIAL", s254_rec)], masters=m253))
-        at(fs._parent_nontext_ok({"name": "Fill254.esp", "path": d254_p, "record": {"rtypes": {("src254.esp", 0x800): "DIAL"}}}, {"name": "Src254.esp",
-            "path": s254_p}, ("src254.esp", 0x800), {}))
+        at("<font color='#fff'>重甲</font>" in ce_txt and fin_ce36['ok'] and (fin_ce36['gate_problems'] == []))
+        _s0()
+        cr_ini = b'sA=Hello\rsB=\xed\x95\x9c\xea\xb8\x80\r'
+        _0('Cr36', {'SKSE/Plugins/journeyman.ini': cr_ini}, [])
+        self.ref(english_left=1, korean_left=1)
+        out_cr, chg_cr = _f9(cr_ini, 'SKSE/Plugins/journeyman.ini', {'Hello': '哈囉'})
+        at('sA=哈囉\r' in out_cr.decode() and chg_cr == {'Hello': '哈囉'})
+        _s0()
+        m253 = [f'M{i}.esm' for i in range(253)]
+        put((d254_p := (self.base / 'Fill254.esp')), _pg('DIAL', record('DIAL', 4244637696,
+            [_ed('D0'), _fu('甲'), sub('QNAM', b'\x00\t\x00\xfd'), sub('DATA', b'\x01\x00\x00\x00')]), [*m253, 'Src254.esp']))
+        put((s254_p := (self.base / 'Src254.esp')), _pg('DIAL', record('DIAL', 4244637696,
+            [_ed('D0'), _fu('A'), sub('QNAM', b'\x00\t\x00\xfd'), sub('DATA', b'\x01\x00\x00\x00')]), m253))
+        at(fs._parent_nontext_ok({'name': 'Fill254.esp', 'path': d254_p, 'record': {'rtypes': {('src254.esp', 2048): 'DIAL'}}},
+            {'name': 'Src254.esp', 'path': s254_p}, ('src254.esp', 2048), {}))
+
     def test_round37_r36_adversarial_regressions(self):
-        u16 = lambda s: b"\xff\xfe" + s.encode("utf-16-le")
+        _t1 = self.fill
+        _t0 = self.solo
+        _0 = _f27
+        u16 = lambda s: b'\xff\xfe' + s.encode('utf-16-le')
         self.reset()
-        ambig1 = ("郭", "曹", "楓", "暑", "勘", "5 郭", "Quest: 曹")
-        tw2 = ("繫結", "蹦極")
-        for s in ambig1: ae((s, True), (tr.decode_text(b := s.encode("cp950")), tr._raw_untrusted(b, s)), s)
-        for s in tw2: ae((s, True, False), (tr.decode_text(b := s.encode("cp950")), tr._is_known_cp950(b), tr._raw_untrusted(b, s)), s)
-        self.solo("B5Gbk37", {"B5Gbk37.esp": plugin_bytes([group("WEAP", b"".join(record("WEAP", 0x800 + i, [_ed(f"W{i}"), sub("FULL", s.encode("cp950") + b"\0")]) for i, s in enumerate((*ambig1, *tw2))))])},
-                  ["B5Gbk37.esp"])
-        ae([], (res_p1 := self.fill({}, "r37_p1"))["files"])
-        fin_p1 = self.final()
-        at(not fin_p1["ok"] and fin_p1["counts"]["mojibake_left"] >= len(ambig1) and fin_p1["counts"]["simplified_left"] == 0)
+        for s in (ambig1 := _jt('["郭","曹","楓","暑","勘","5 郭","Quest: 曹"]')):
+            ae((s, True), (_dec((b := s.encode('cp950'))), _0(b, s)), s)
+        for s in (tw2 := ('繫結', '蹦極')):
+            ae((s, True, False), (_dec((b := s.encode('cp950'))), tr._is_known_cp950(b), _0(b, s)), s)
+        _t0('B5Gbk37', {'B5Gbk37.esp': _pg('WEAP', b''.join((record('WEAP', 2048 + i, [_ed(f'W{i}'), sub('FULL', s.encode('cp950') + b'\x00')]) for i,
+            s in enumerate((*ambig1, *tw2)))))}, ['B5Gbk37.esp'])
+        ae([], (res_p1 := _t1({}, 'r37_p1'))['files'])
+        at(not (fin_p1 := self.final())['ok'] and sub2(fin_p1, 'counts', 'mojibake_left') >= len(ambig1)
+            and (sub2(fin_p1, 'counts', 'simplified_left') == 0))
         self.reset()
-        at(tr._raw_untrusted(b_cc := "曹操".encode("cp950")))
-        self.solo("B5Cc37", {"B5Cc37.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("C0"), sub("FULL", b_cc + b"\0")]))])}, ["B5Cc37.esp"])
-        ae([], (res_cc := self.fill({}, "r37_cc"))["files"])
+        at(_0((b_cc := b'\xb1\xe4\xbe\xde')))
+        _t0('B5Cc37', {'B5Cc37.esp': _p1('WEAP', 2048, [_ed('C0'), sub('FULL', b_cc + b'\x00')])}, ['B5Cc37.esp'])
+        ae([], (res_cc := _t1({}, 'r37_cc'))['files'])
         self.assert_blocked(mojibake_left=1)
-        self.solo("TwOk37", {"TwOk37.esp": plugin_bytes([weaps((0x800, "T0", "繫結".encode("cp950") + b"\0"), (0x801, "T1", "蹦極".encode("cp950") + b"\0"))])}, ["TwOk37.esp"])
-        ae([], (res_tw := self.fill({}, "r37_tw"))["files"])
-        self.install(res_tw, ["TwOk37"], ["TwOk37.esp"])
+        _t0('TwOk37',
+            {'TwOk37.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","T0"],["FULL","\\u0001BÃ´µ²\\u0000"]]],["WEAP",2049,[["E","T1"],["FULL","\\u0001BÂÛ·¥\\u0000"]]]]]],{}'
+            ']')}, ['TwOk37.esp'])
+        ae([], (res_tw := _t1({}, 'r37_tw'))['files'])
+        self.install(res_tw, ['TwOk37'], ['TwOk37.esp'])
         self.assert_clean()
-        a8_pairs = ("事例", "依依", "依例", "佳例", "使事", "供佳")
-        for w in a8_pairs: ae((w, False, False), (tr.decode_text(b := w.encode("cp950")), tr._is_cyr(b), tr._raw_untrusted(b, w)), w)
-        self.raw_weapons("A8Pair37", [w.encode("cp950") for w in a8_pairs])
-        ae([], (res_a8 := self.fill({}, "r37_a8"))["files"])
-        self.install(res_a8, ["A8Pair37"], ["A8Pair37.esp"])
+        for w in (a8_pairs := _jt('["事例","依依","依例","佳例","使事","供佳"]')):
+            ae((w, False, False), (_dec((b := w.encode('cp950'))), _f18(b), _0(b, w)), w)
+        self.raw_weapons('A8Pair37', [w.encode('cp950') for w in a8_pairs])
+        ae([], (res_a8 := _t1({}, 'r37_a8'))['files'])
+        self.install(res_a8, ['A8Pair37'], ['A8Pair37.esp'])
         self.assert_clean()
-        for ru in ("ЁМАЁ", "ЁКАЛ", "ДАЁТ", "АЛЁН"): ae((ru, True, True), (tr.decode_text(b := ru.encode("cp1251")), tr._is_cyr(b), tr._raw_untrusted(b, ru)),
-            ru)
-        for ru in ("Ёлка", "Всё", "Дракон", "ЁЛКА", "ВОИН", "ВСЕГДА ДАЁТ"):
-            ae((ru, True, False), (tr.decode_text(b := ru.encode("cp1251")), tr._is_cyr(b), tr._raw_untrusted(b, ru)), ru)
-        at((fs._KEY.match('$INFO1{$Untranslated English sentence}') is None) and (fs._KEY.match('$INFO1{$Medium}') is not None))
-        self.solo("BadMcmKey37", {"Interface/Translations/BadMcmKey37_english.txt": u16("$K1\t甲\r\n"), "MCM/Config/BadMcmKey37/config.json": b'{"id":"\x92","pages":[{"content":[{"text":"$K1"}]}]}'},
-                  [])
+        for ru in _jl('["ЁМАЁ","ЁКАЛ","ДАЁТ","АЛЁН"]'):
+            ae((ru, True, True), (_dec((b := ru.encode('cp1251'))), _f18(b), _0(b, ru)), ru)
+        for ru in _jl('["Ёлка","Всё","Дракон","ЁЛКА","ВОИН","ВСЕГДА ДАЁТ"]'):
+            ae((ru, True, False), (_dec((b := ru.encode('cp1251'))), _f18(b), _0(b, ru)), ru)
+        at(fs._KEY.match('$INFO1{$Untranslated English sentence}') is None and fs._KEY.match('$INFO1{$Medium}') is not None)
+        _t0('BadMcmKey37', {'Interface/Translations/BadMcmKey37_english.txt': u16('$K1\t甲\r\n'),
+            'MCM/Config/BadMcmKey37/config.json': b'{"id":"\x92","pages":[{"content":[{"text":"$K1"}]}]}'}, [])
         self.assert_blocked(mojibake_left=1)
-        self.solo("BadIniKey37", {"Interface/Translations/BadIniKey37_english.txt": u16("$K1\t甲\r\n"), "SKSE/Plugins/po3_Tweaks.ini": b"; \x92\nsMsg = $K1\n"}, [])
+        _t0('BadIniKey37', {'Interface/Translations/BadIniKey37_english.txt': u16('$K1\t甲\r\n'), 'SKSE/Plugins/po3_Tweaks.ini': b'; \x92\nsMsg = $K1\n'},
+            [])
         self.assert_blocked(mojibake_left=1)
-        at(
-            (tr._raw_untrusted(b"\xe7M") and tr._raw_untrusted(b"LOD \xe7M"))
-            and (("欸", True)) == ((tr.decode_text(b_ei := "欸".encode("cp950")), tr._raw_untrusted(b_ei)))
-        )
-        self.solo("E7M37", {"E7M37.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("E0"), sub("FULL", b"LOD \xe7M\0")]))])}, ["E7M37.esp"])
-        self.install(self.fill({}, "r37_e7m"), ["E7M37"], ["E7M37.esp"])
+        at((_0(b'\xe7M') and _0(b'LOD \xe7M')) and ('欸', True) == (_dec((b_ei := b'\xd5\xd9')), _0(b_ei)))
+        _t0('E7M37', {'E7M37.esp': _plg('[[["G","WEAP",[["WEAP",2048,[["E","E0"],["FULL","\\u0001BLOD çM\\u0000"]]]]]],{}]')}, ['E7M37.esp'])
+        self.install(_t1({}, 'r37_e7m'), ['E7M37'], ['E7M37.esp'])
         self.assert_blocked(mojibake_left=1)
-        for s_cz in ("Straže", "Ask Straže about it.", "Kráš", "Miloš", "Božena", "Blažej", "DUŠAN", "BLAŽEJ"):
-            ae((s_cz, False), (tr.decode_text(b := s_cz.encode("cp1252")), tr._raw_untrusted(b, s_cz)), s_cz)
-        for bad_cz in ("Šárka", "Život", "šárka", "život"): at(tr._raw_untrusted(bad_cz.encode("cp1252")), bad_cz)
+        for s_cz in _jl('["Straže","Ask Straže about it.","Kráš","Miloš","Božena","Blažej","DUŠAN","BLAŽEJ"]'):
+            ae((s_cz, False), (_dec((b := s_cz.encode('cp1252'))), _0(b, s_cz)), s_cz)
+        for bad_cz in _jl('["Šárka","Život","šárka","život"]'):
+            at(_0(bad_cz.encode('cp1252')), bad_cz)
+
     def test_round38_r37_adversarial_regressions(self):
         self.reset()
-        tr._decode_stats()
-        cz22 = ("Straže Božena Blažej Miloš Kráš " * 5 + "Šárka.").encode("cp1252")
-        t0 = time.process_time()
-        at(
-            (tr._raw_untrusted(b_9a := b"a\x9a" * 24 + b"\x81", tr.decode_text(b_9a)))
-            and (tr._raw_untrusted(b_9e := b"a\x9e" * 24 + b"\x81", tr.decode_text(b_9e)))
-        )
-        at(
-            ((cz22.decode("cp1252"), False)) == ((tr.decode_text(cz22), tr._raw_untrusted(cz22, cz22.decode("cp1252"))))
-            and (time.process_time() - t0) < (0.2)
-        )
-        p12_words = ("嫌隙", "扞衛", "團團", "做做")
-        self.assert_raw_blocked("B5P12_38", [w.encode("cp950") for w in p12_words])
-        ok_cyr = ("依戀", "還願", "舊事", "並護", "亞臨")
-        for w in ok_cyr: ae((w, False), (tr.decode_text(b := w.encode("cp950")), tr._raw_untrusted(b, w)), w)
-        self.raw_weapons("B5CyrOk38", [w.encode("cp950") for w in ok_cyr])
-        ae([], (res_co := self.fill({}, "r38_cyrok"))["files"])
-        self.install(res_co, ["B5CyrOk38"], ["B5CyrOk38.esp"])
+        _f31()
+        cz22 = ('Straže Božena Blažej Miloš Kráš ' * 5 + 'Šárka.').encode('cp1252')
+        t0 = _pt()
+        at(_ru((b_9a := (b'a\x9a' * 24 + b'\x81')), _dec(b_9a)) and _ru((b_9e := (b'a\x9e' * 24 + b'\x81')), _dec(b_9e))
+            and ((cz22.decode('cp1252'), False) == (_dec(cz22), _ru(cz22, cz22.decode('cp1252')))) and (_pt() - t0 < 0.2))
+        self.assert_raw_blocked('B5P12_38', [w.encode('cp950') for w in _jt('["嫌隙","扞衛","團團","做做"]')])
+        for w in (ok_cyr := _jt('["依戀","還願","舊事","並護","亞臨"]')):
+            ae((w, False), (_dec((b := w.encode('cp950'))), _ru(b, w)), w)
+        self.raw_weapons('B5CyrOk38', [w.encode('cp950') for w in ok_cyr])
+        ae([], (res_co := self.fill({}, 'r38_cyrok'))['files'])
+        self.install(res_co, ['B5CyrOk38'], ['B5CyrOk38.esp'])
         self.assert_clean()
-        at(tr._raw_untrusted(b_bg := "蹦蹦".encode("cp950")))
-        self.solo("B5Bong38", {"B5Bong38.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("BG"), sub("FULL", b_bg + b"\0")]))])}, ["B5Bong38.esp"])
-        ae([], self.fill({}, "r38_bg")["files"])
+        at(_ru((b_bg := b'\xc2\xdb\xc2\xdb')))
+        self.solo('B5Bong38', {'B5Bong38.esp': _p1('WEAP', 2048, [_ed('BG'), sub('FULL', b_bg + b'\x00')])}, ['B5Bong38.esp'])
+        ae([], self.fill({}, 'r38_bg')['files'])
         self.assert_blocked(mojibake_left=1)
-        self.raw_weapons("Gbk1c38", [w.encode("gbk") for w in ("钢剑", "铁剑", "马", "高", "龙")])
-        res_g1 = self.fill({}, "r38_p22")
-        ae({("WEAP", 0x800, "FULL", 0): "鋼劍", ("WEAP", 0x801, "FULL", 0): "鐵劍"}, texts(Path(res_g1["files"][0]["path"])))
-        self.install(res_g1, ["Gbk1c38"], ["Gbk1c38.esp"])
+        self.raw_weapons('Gbk1c38', [w.encode('gbk') for w in _jt('["钢剑","铁剑","马","高","龙"]')])
+        ae({_jt('["WEAP",2048,"FULL",0]'): '鋼劍', _jt('["WEAP",2049,"FULL",0]'): '鐵劍'}, _ftx(sub2((res_g1 := self.fill({}, 'r38_p22')), 'files', 0)))
+        self.install(res_g1, ['Gbk1c38'], ['Gbk1c38.esp'])
         self.assert_blocked(mojibake_left=3)
-        self.solo("BadTwTrunc38", {"Interface/TweenOptions/menu.json": b'{"menuName":"\xed\x95'}, [])
+        self.solo('BadTwTrunc38', {'Interface/TweenOptions/menu.json': b'{"menuName":"\xed\x95'}, [])
         self.assert_blocked(mojibake_left=1)
-        b_m35 = "행멘".encode("euc-kr")
-        at(tr._is_cyr(b_m35) and tr.decode_text(b_m35) == "青膏" and tr._raw_untrusted(b_m35))
-        self.solo("EucM35", {"EucM35.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("E0"), sub("FULL", b_m35 + b"\0")]))])}, ["EucM35.esp"])
-        self.install(self.fill({}, "r38_m35"), ["EucM35"], ["EucM35.esp"])
+        at(_f18((b_m35 := b'\xc7\xe0\xb8\xe0')) and _dec(b_m35) == '青膏' and _ru(b_m35))
+        self.solo('EucM35', {'EucM35.esp': _p1('WEAP', 2048, [_ed('E0'), sub('FULL', b_m35 + b'\x00')])}, ['EucM35.esp'])
+        self.install(self.fill({}, 'r38_m35'), ['EucM35'], ['EucM35.esp'])
         self.assert_blocked(mojibake_left=1)
-        for b5_bad in ("媚", "繅", "乜", "鈁", "鋂", "鑀"): at(tr._raw_untrusted(b5_bad.encode("cp950")), b5_bad)
-        ae(("媚", "繅"), (tr.decode_text("媚".encode("cp950")), tr.decode_text("繅".encode("cp950"))))
+        for b5_bad in _jl('["媚","繅","乜","鈁","鋂","鑀"]'):
+            at(_ru(b5_bad.encode('cp950')), b5_bad)
+        _eq('媚', '繅', _dec(b'\xb4A'), _dec(b'\xc1b'))
+
     def test_round39_r38_adversarial_regressions(self):
         self.reset()
-        ru_ok = ("Привет~", "Меч|", "Меч{", "Вкл|Выкл", "{Квест}…", "@Меч", "МГц", "МЕЧ|")
-        for s in ru_ok: ae((s, True, False), (tr.decode_text(b := s.encode("cp1251")), tr._is_cyr(b), tr._raw_untrusted(b, s)), s)
-        self.raw_weapons("RuPunct39", [s.encode("cp1251") for s in ru_ok[:4]])
-        ae({("WEAP", 0x800 + i, "FULL", 0): s for i, s in enumerate(ru_ok[:4])}, texts(Path((res_rp := self.fill({}, "r39_rup"))["files"][0]["path"])))
-        self.install(res_rp, ["RuPunct39"], ["RuPunct39.esp"])
-        fin_rp = self.final()
-        at(not fin_rp["ok"] and fin_rp["counts"]["english_left"] >= 4 and fin_rp["counts"]["mojibake_left"] == 0)
+        for s in (ru_ok := _jt('["Привет~","Меч|","Меч{","Вкл|Выкл","{Квест}…","@Меч","МГц","МЕЧ|"]')):
+            ae((s, True, False), (_dec((b := s.encode('cp1251'))), _f18(b), _ru(b, s)), s)
+        self.raw_weapons('RuPunct39', [s.encode('cp1251') for s in ru_ok[:4]])
+        ae({('WEAP', 2048 + i, 'FULL', 0): s for i, s in enumerate(ru_ok[:4])}, _ftx(sub2((res_rp := self.fill({}, 'r39_rup')), 'files', 0)))
+        self.install(res_rp, ['RuPunct39'], ['RuPunct39.esp'])
+        at(not (fin_rp := self.final())['ok'] and sub2(fin_rp, 'counts', 'english_left') >= 4 and (sub2(fin_rp, 'counts', 'mojibake_left') == 0))
         self.reset()
-        for bad_ru in ("ВОДА~", "ЕДА|"): at(tr._raw_untrusted(bad_ru.encode("cp1251")), bad_ru)
-        for b5_ok in ("還願", "並護", "亞臨", "亞繼", "亞舉", "來觀"):
-            ae((b5_ok, False, False), (tr.decode_text(b := b5_ok.encode("cp950")), tr._is_cyr(b), tr._raw_untrusted(b, b5_ok)), b5_ok)
-        p2b_words = ("票價", "參議", "傑傑", "濛濛", "探獲", "戚族", "挌鬥")
-        self.assert_raw_blocked("B5P2b39", [w.encode("cp950") for w in p2b_words])
-        for w in ("宵宵", "軒闢", "媚 ", "[媚]", "媚!", "(繅)"): at(tr._raw_untrusted(w.encode("cp950")), w)
-        ae(("100°C", False), (tr.decode_text(b"100\xb0C"), tr._raw_untrusted(b"100\xb0C", "100°C")))
-        for ini_ok in (b"; \x92\nbEnable = 1\n", b"; \x92\nsMsg = \n", b"; \x92\nsMsg = 123\n"):
-            self.solo("IniOk39", {"SKSE/Plugins/po3_Tweaks.ini": ini_ok}, [])
-            fin_io = self.final()
-            ae((True, [], 0), (fin_io["ok"], fin_io["gate_problems"], fin_io["counts"]["mojibake_left"]), ini_ok)
+        for bad_ru in ('ВОДА~', 'ЕДА|'):
+            at(_ru(bad_ru.encode('cp1251')), bad_ru)
+        for b5_ok in _jl('["還願","並護","亞臨","亞繼","亞舉","來觀"]'):
+            ae((b5_ok, False, False), (_dec((b := b5_ok.encode('cp950'))), _f18(b), _ru(b, b5_ok)), b5_ok)
+        self.assert_raw_blocked('B5P2b39', [w.encode('cp950') for w in _jt('["票價","參議","傑傑","濛濛","探獲","戚族","挌鬥"]')])
+        for w in _jl('["宵宵","軒闢","媚 ","[媚]","媚!","(繅)"]'):
+            at(_ru(w.encode('cp950')), w)
+        _eq('100°C', False, _dec(b'100\xb0C'), _ru(b'100\xb0C', '100°C'))
+        for ini_ok in (b'; \x92\nbEnable = 1\n', b'; \x92\nsMsg = \n', b'; \x92\nsMsg = 123\n'):
+            self.solo('IniOk39', {'SKSE/Plugins/po3_Tweaks.ini': ini_ok}, [])
+            ae(_jt('[true,[],0]'), ((fin_io := self.final())['ok'], fin_io['gate_problems'], sub2(fin_io, 'counts', 'mojibake_left')), ini_ok)
             self.reset()
-        self.solo("IniBad39", {"SKSE/Plugins/po3_Tweaks.ini": b"sMsg = \x92\n"}, [])
+        self.solo('IniBad39', {'SKSE/Plugins/po3_Tweaks.ini': b'sMsg = \x92\n'}, [])
         self.assert_blocked(mojibake_left=1)
-        at(
-            (("阱詮", False, False)) == ((tr.decode_text(b_jq := "阱詮".encode("cp950")), tr._is_cyr(b_jq), tr._raw_untrusted(b_jq)))
-            and (not (tr._is_cyr("並詹".encode("cp950"))) and not (tr._raw_q_only(b_mq := "马??".encode("gbk"), tr.decode_text(b_mq))))
-        )
+        at(_jt('["阱詮",false,false]') == (_dec((b_jq := b'\xa8\xc0\xb8\xe0')), _f18(b_jq), _ru(b_jq))
+            and (not _f18(b'\xa8\xc3\xb8\xe2') and (not _f25((b_mq := b'\xc2\xed??'), _dec(b_mq)))))
+
     def test_round40_r39_adversarial_regressions(self):
         self.reset()
-        ru_bad = ("[КИНЖАЛ]", "ГДЕ|", "Вор|", "КИНЖАЛ_", "БУЛАВА^", "ШЛЕМ`", "ПОСОХ\\", "[Лук]", "ГДЕ}", "ГДЕ@")
-        self.assert_raw_blocked("RuBad40", [s.encode("cp1251") for s in ru_bad])
-        for s in ("Где|", "Вор!", "Меч|", "МГц"): ae((s, False), (tr.decode_text(b := s.encode("cp1251")), tr._raw_untrusted(b, s)), s)
-        for ini_bad in (b"sMsg = 5\xb0C\n", b"; \x92\nsMsg = 5\xb0C\n"):
-            self.solo("IniBad40", {"SKSE/Plugins/po3_Tweaks.ini": ini_bad}, [])
-            self.assert_refused(self.final(), mojibake_left=1, msg=ini_bad)
+        self.assert_raw_blocked('RuBad40',
+            [s.encode('cp1251') for s in _jt('["[КИНЖАЛ]","ГДЕ|","Вор|","КИНЖАЛ_","БУЛАВА^","ШЛЕМ`","ПОСОХ\\\\","[Лук]","ГДЕ}","ГДЕ@"]')])
+        for s in _jl('["Где|","Вор!","Меч|","МГц"]'):
+            ae((s, False), (_dec((b := s.encode('cp1251'))), _ru(b, s)), s)
+        for ini_bad in (b'sMsg = 5\xb0C\n', b'; \x92\nsMsg = 5\xb0C\n'):
+            self.solo('IniBad40', {'SKSE/Plugins/po3_Tweaks.ini': ini_bad}, [])
+            self.ref(mojibake_left=1, msg=ini_bad)
             self.reset()
-        at("話話" not in tr._decode_stats()[6] and "杠杠" in tr._decode_stats()[4] and tr._raw_untrusted(b_hh := "話話".encode("cp950")))
-        self.solo("B5Redup40", {"B5Redup40.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [_ed("H0"), sub("FULL", b_hh + b"\0")]))])}, ["B5Redup40.esp"])
-        ae([], self.fill({}, "r40_m60")["files"])
+        at('話話' not in _f31()[6] and '杠杠' in _f31()[4] and _ru((b_hh := b'\xb8\xdc\xb8\xdc')))
+        self.solo('B5Redup40', {'B5Redup40.esp': _p1('WEAP', 2048, [_ed('H0'), sub('FULL', b_hh + b'\x00')])}, ['B5Redup40.esp'])
+        ae([], self.fill({}, 'r40_m60')['files'])
         self.assert_blocked(mojibake_left=1)
-        for w, enc in (("周锡玮", "gbk"), ("嵫釐", "cp950")): ae("EN", tr.classify_source(tr.decode_text(w.encode(enc))), w)
-        for w in ("媚-", "媚#", "媚%", "媚~", "媚|", "媚*", "<繅>"): at(tr._raw_untrusted(w.encode("cp950")), w)
+        for w, enc in _jl('[["周锡玮","gbk"],["嵫釐","cp950"]]'):
+            ae('EN', tr.classify_source(_dec(w.encode(enc))), w)
+        for w in _jl('["媚-","媚#","媚%","媚~","媚|","媚*","<繅>"]'):
+            at(_ru(w.encode('cp950')), w)
+
     def test_round41_r40_adversarial_regressions(self):
         self.reset()
-        ru_abbr = ("НПСа", "НПСу", "НПСы", "МСМа", "ФПСа", "ПВПа", "ТЭЦа", "СМСа", "ДПСу", "АПКу", "ГСВа")
-        at(tr._raw_untrusted("ГДЕ| ГДЕ|".encode("cp1251")))
-        self.assert_raw_blocked("RuAbbr41", [s.encode("cp1251") for s in ru_abbr])
-        for s in ("у НПСа", "НПСом", "ПКа", "Меч|"):
-            ae((s, False), (tr.decode_text(b := s.encode("cp1251")), tr._raw_untrusted(b, s)), s)
-        for w in ("並護", " 並護", "亞臨", "還願", "還願 還願", "還願, 並護"):
-            ae((w, False), (tr.decode_text(b := w.encode("cp950")), tr._raw_untrusted(b, w)), w)
-        for w in ("媚+", "媚/", "媚&", "媚=", "媚$", "媚@", "媚\\", "媚^", "媚_", "媚`", "_繅_", "$繅", "@繅"): at(tr._raw_untrusted(w.encode("cp950")), w)
-        for s in ("_КИНЖАЛ", "^БУЛАВА", "\\ПОСОХ", "`ШЛЕМ", "[КИНЖАЛ"): at(tr._raw_untrusted(s.encode("cp1251")), s)
-        gate = (("媚 1", "cp950"), ("周锡玮", "gbk"), ("繅 1", "cp950"), ("繅1", "cp950"), ("繅\x0b", "cp950"))
-        self.raw_weapons("Gate41", [s.encode(enc) for s, enc in gate])
-        self.install(self.fill({}, "r41_gate"), ["Gate41"], ["Gate41.esp"])
-        self.assert_refused(self.final(), english_left=2, mojibake_left=3)
+        at(_ru(b'\xc3\xc4\xc5| \xc3\xc4\xc5|'))
+        self.assert_raw_blocked('RuAbbr41',
+            [s.encode('cp1251') for s in _jt('["НПСа","НПСу","НПСы","МСМа","ФПСа","ПВПа","ТЭЦа","СМСа","ДПСу","АПКу","ГСВа"]')])
+        for s in _jl('["у НПСа","НПСом","ПКа","Меч|"]'):
+            ae((s, False), (_dec((b := s.encode('cp1251'))), _ru(b, s)), s)
+        for w in _jl('["並護"," 並護","亞臨","還願","還願 還願","還願, 並護"]'):
+            ae((w, False), (_dec((b := w.encode('cp950'))), _ru(b, w)), w)
+        for w in _jl('["媚+","媚/","媚&","媚=","媚$","媚@","媚\\\\","媚^","媚_","媚`","_繅_","$繅","@繅"]'):
+            at(_ru(w.encode('cp950')), w)
+        for s in _jl('["_КИНЖАЛ","^БУЛАВА","\\\\ПОСОХ","`ШЛЕМ","[КИНЖАЛ"]'):
+            at(_ru(s.encode('cp1251')), s)
+        self.raw_weapons('Gate41',
+            [s.encode(enc) for s,
+            enc in _bx('["\\u0001T",["\\u0001T","媚 1","cp950"],["\\u0001T","周锡玮","gbk"],["\\u0001T","繅 1","cp950"],["\\u0001T","繅1","cp950"],["\\u0001T","繅\\u00'
+            '0b","cp950"]]')])
+        self.install(self.fill({}, 'r41_gate'), ['Gate41'], ['Gate41.esp'])
+        self.ref(english_left=2, mojibake_left=3)
         self.reset()
+
     def test_round42_r41_adversarial_regressions(self):
         self.reset()
-        ru = ("ГГов", "ГГам", "ГГах", "ДМов", "ВРом", "ГМом", "ВДВами", "МОДСом", "ЦББЕом", "ЭНБСом", "ПВПшку", "ГГом", "ДМом", "на ГГов", "на МОДСом", "на ЦББЕом", "ГГой", "ГГую",
-              "НЁСа", "НЁСу", "МЁДа", "СЁЛа", "НЁСе", "НЁСи", "НЁСо", "НЁСы", "ПВПы", "НПСю", "НПСё", "НПСэ", "НПСь", "РПГю", "ГСВю", "ГУЛАГа", "ЦББЕМа",
-              "ДПСу°C", "АПКу°C", "ГСВа°C", "№№ НПСа", "№№ МСМа", "ГЖГЖ 1", "ГКЯп")
-        self.assert_raw_blocked("Ru42", [s.encode("cp1251") for s in ru])
-        for w, enc in (("並詹", "cp950"), ("藥類", "cp950"), ("還願", "cp950"), ("並護", "cp950"), ("擺譜兒", "cp950"), ("輾轉流傳", "cp950"), ("輾轉到", "cp950"), ("纖纖", "cp950"),
-                       ("人民团体", "gbk"), ("修格斯种族", "gbk"), ("七个", "gbk"), ("七种", "gbk"), ("于凌奎", "gbk"), ("了望台", "gbk"), ("МГц", "cp1251"), ("у НПСа", "cp1251"), ("НПСом", "cp1251"), ("ПКа", "cp1251"), ("Меч|", "cp1251")):
+        self.assert_raw_blocked('Ru42',
+            [s.encode('cp1251') for s in _jt('["ГГов","ГГам","ГГах","ДМов","ВРом","ГМом","ВДВами","МОДСом","ЦББЕом","ЭНБСом","ПВПшку","ГГом","ДМом","на ГГов","на МОДСом","на ЦББЕом",'
+            '"ГГой","ГГую","НЁСа","НЁСу","МЁДа","СЁЛа","НЁСе","НЁСи","НЁСо","НЁСы","ПВПы","НПСю","НПСё","НПСэ","НПСь","РПГю","ГСВю","ГУЛАГа","ЦББЕМа"'
+            ',"ДПСу°C","АПКу°C","ГСВа°C","№№ НПСа","№№ МСМа","ГЖГЖ 1","ГКЯп"]')])
+        for w, enc in _jl('[["並詹","cp950"],["藥類","cp950"],["還願","cp950"],["並護","cp950"],["擺譜兒","cp950"],["輾轉流傳","cp950"],["輾轉到","cp950"],["纖纖","cp950"],["人民团体","gb'
+            'k"],["修格斯种族","gbk"],["七个","gbk"],["七种","gbk"],["于凌奎","gbk"],["了望台","gbk"],["МГц","cp1251"],["у НПСа","cp1251"],["НПСом","cp1251"],["ПКа"'
+            ',"cp1251"],["Меч|","cp1251"]]'):
             self._ok_dec(w, enc)
-        for raw in ("還願 ".encode("cp950") + "ГДЕ|".encode("cp1251"), "還願 ".encode("cp950") + "Г|".encode("cp1251")):
-            at(tr._raw_untrusted(raw), raw)
-        b5 = [c for hi in range(0xA4, 0xFA) for lo in [*range(0x41, 0x5B), *range(0x61, 0x7B)] if len(c := bytes([hi, lo]).decode("cp950", "ignore")) == 1 and tr._is_cjk(c)]
-        silent = [(c, p) for c in b5 for p in (" 1", "1", "\x0b", "\x0c") if (d := tr.decode_text(b := c.encode("cp950") + p.encode())) != c + p and not tr._raw_untrusted(b, d) and tr.classify_source(d) not in ("EN", "ID")]
-        ae((4368, []), (len(b5), silent))
-        for w in (b"100\xb0C", b"45\xb0[N]", "Þór", "AÉ", "The Zoë® Inn", "Ale ´n Tale", "Ask Àvila about the job.", "Ask Šárka about it.", "Straže", "I´d"):
-            b = w if isinstance(w, bytes) else w.encode("cp1252")
-            ae((b.decode("cp1252").translate(tr._ASCII_PUNCT), False), (tr.decode_text(b), tr._raw_untrusted(b)), w)
-        pads = ("繅 1", "繅1", "繅\x0b", "繅\x0c", "縹 1", "縵1", "翳 1", "1 繅")
-        self.assert_raw_blocked("B5Pad42", [s.encode("cp950") for s in pads])
-        for s in ("НПСа??", "ДПСу??", "АПКу??", "ГСВа??", "ГДЕ|??"):
-            ae((True, False), (tr._raw_untrusted(b := s.encode("cp1251")), tr._raw_q_only(b, tr.decode_text(b))), s)
-        for w, enc in (("還願??", "cp950"), ("铁剑??", "gbk"), ("What’s that??", "cp1252")): at(tr._raw_q_only(b := w.encode(enc), tr.decode_text(b)), w)
+        for raw in (b'\xc1\xd9\xc4@ \xc3\xc4\xc5|', b'\xc1\xd9\xc4@ \xc3|'):
+            at(_ru(raw), raw)
+        b5 = [c for hi in range(164, 250) for lo in [*range(65, 91), *range(97, 123)] if len((c := bytes([hi, lo]).decode('cp950', 'ignore'))) == 1
+            and tr._is_cjk(c)]
+        silent = [(c, p) for c in b5 for p in _jt('[" 1","1","\\u000b","\\f"]') if (d := _dec((b := (c.encode('cp950') + p.encode())))) != c + p
+            and (not _ru(b, d)) and (tr.classify_source(d) not in {'EN', 'ID'})]
+        _eq(4368, [], len(b5), silent)
+        for w in _bx('["\\u0001T","\\u0001B100°C","\\u0001B45°[N]","Þór","AÉ","The Zoë® Inn","Ale ´n Tale","Ask Àvila about the job.","Ask Šárka about it.","S'
+            'traže","I´d"]'):
+            b = w if isinstance(w, bytes) else w.encode('cp1252')
+            ae((b.decode('cp1252').translate(tr._ASCII_PUNCT), False), (_dec(b), _ru(b)), w)
+        self.assert_raw_blocked('B5Pad42', [s.encode('cp950') for s in _jt('["繅 1","繅1","繅\\u000b","繅\\f","縹 1","縵1","翳 1","1 繅"]')])
+        for s in _jl('["НПСа??","ДПСу??","АПКу??","ГСВа??","ГДЕ|??"]'):
+            ae((True, False), (_ru((b := s.encode('cp1251'))), _f25(b, _dec(b))), s)
+        for w, enc in _jl('[["還願??","cp950"],["铁剑??","gbk"],["What’s that??","cp1252"]]'):
+            at(_f25((b := w.encode(enc)), _dec(b)), w)
+
     def test_round43_r42_adversarial_regressions(self):
         self.reset()
-        ru = ("ПВПю", "ПВПё", "ПВПь", "КГБё", "НЁСю", "НЁСэ", "НЁСь", "МЁДю", "СЁЛю", "ЦББЕМю", "ЦББЕМь", "ЦББЕМэ", "ЦББЕМё", "ГУЛАГё", "НЁСшку", "НЁСому", "МЁДшку", "МЁДому",
-              "СЁЛшку", "СЁЛого", "ГГём", "ГГёв", "ДМём", "ВРём", "МОДСём", "ЦББЕём", "ЭНБСём", "ГГного", "ДМного", "МОДСного", "ЦББЕного", "АБВГшник", "АБВГками",
-              "№№НПСа", "№№ДПСу", "№№АПКу", "№№ГСВа", "№№ГГов", "№№МОДСом", "ЦББЕа°C", "МОДСа°C", "УНПБа°C", "ЦББЕа№", "МОДСа№")
-        self.assert_raw_blocked("Ru43", [s.encode("cp1251") for s in ru])
-        for s in ("ПВПю??", "№№ДПСу??"):
-            ae((True, False), (tr._raw_untrusted(b := s.encode("cp1251")), tr._raw_q_only(b, tr.decode_text(b))), s)
-        for s in ("ББбб", "ИЛДому", "Трёх", " Трёх "): at(tr._raw_untrusted(s.encode("cp1251")), s)
-        for w, enc in (("矮人马铠", "gbk"), ("台湾版", "gbk"), ("台湾话", "gbk"), ("休戚相关", "gbk"), ("心脏瓣", "gbk"), ("修格斯种族", "gbk"), ("迁徙", "gbk"), ("观念", "gbk"), ("鼓舞", "gbk"), ("浪漫", "gbk"),
-                       ("修正", "cp950"), ("藥類", "cp950"), ("НПСом", "cp1251"), ("у НПСа", "cp1251"), ("МГц", "cp1251")):
+        self.assert_raw_blocked('Ru43',
+            [s.encode('cp1251') for s in _jt('["ПВПю","ПВПё","ПВПь","КГБё","НЁСю","НЁСэ","НЁСь","МЁДю","СЁЛю","ЦББЕМю","ЦББЕМь","ЦББЕМэ","ЦББЕМё","ГУЛАГё","НЁСшку","НЁСому","МЁДшку",'
+            '"МЁДому","СЁЛшку","СЁЛого","ГГём","ГГёв","ДМём","ВРём","МОДСём","ЦББЕём","ЭНБСём","ГГного","ДМного","МОДСного","ЦББЕного","АБВГшник","АБ'
+            'ВГками","№№НПСа","№№ДПСу","№№АПКу","№№ГСВа","№№ГГов","№№МОДСом","ЦББЕа°C","МОДСа°C","УНПБа°C","ЦББЕа№","МОДСа№"]')])
+        for s in ('ПВПю??', '№№ДПСу??'):
+            ae((True, False), (_ru((b := s.encode('cp1251'))), _f25(b, _dec(b))), s)
+        for s in _jl('["ББбб","ИЛДому","Трёх"," Трёх "]'):
+            at(_ru(s.encode('cp1251')), s)
+        for w, enc in _jl('[["矮人马铠","gbk"],["台湾版","gbk"],["台湾话","gbk"],["休戚相关","gbk"],["心脏瓣","gbk"],["修格斯种族","gbk"],["迁徙","gbk"],["观念","gbk"],["鼓舞","gbk"],["浪漫","g'
+            'bk"],["修正","cp950"],["藥類","cp950"],["НПСом","cp1251"],["у НПСа","cp1251"],["МГц","cp1251"]]'):
             self._ok_dec(w, enc)
-        for w in ("ýr", "út", "þa", "üs", "ÿa", "út.", "ÿa 1"): ae((w, False), (tr.decode_text(b := w.encode("cp1252")), tr._raw_untrusted(b, w)), w)
-        pads = ("鷗 1", "鸻 1")
-        self.assert_raw_blocked("Pad43", [s.encode("gbk") for s in pads])
+        for w in _jl('["ýr","út","þa","üs","ÿa","út.","ÿa 1"]'):
+            ae((w, False), (_dec((b := w.encode('cp1252'))), _ru(b, w)), w)
+        self.assert_raw_blocked('Pad43', [s.encode('gbk') for s in ('鷗 1', '鸻 1')])
+
     def test_round44_r43_adversarial_regressions(self):
         self.reset()
-        ru = ("№ЦББЕа", "№МОДСа", "№УНПБа", "№ДМу", "№ВРу", "№ЦББЕю", "№ЦББЕь", "№ЦББЕё", "Вода 10°C", "Вода 0°C", "СНЕГ 10°C", "ВОДА 10°C", "ЦББЕ 10°C", "№№ Амулет", "№№ ВОДА",
-              "№Меч", "Лук°C", "НПСа°°C", "ЦББЕа°°C", "ГСВа№№", "20°ЦББЕа", "20°МОДСа", "АЛВю ГГём", "Иэбз ГГём", "АЛВю ЦББЕём", "Иэбз ЦББЕём",
-              "ЁЖом", "ЁЖам", "ЁЖей", "ЁЖов", "АБЁа", "ГГЁа", "ГГЁю", "ГГЁм", "№ХЫо^", "№АПоI")
-        raws = [s.encode("cp1251") for s in ru] + ["ГГём ".encode("cp1251") + "浪漫".encode("gbk"), "宎 1".encode("gbk"), "渁".encode("gbk")]
-        self.assert_raw_blocked("Ru44", raws)
-        good = [(w, "gbk") for w in ("观念", "鼓舞", "挂念", "顾念", "矮人马铠", "台湾版", "休戚相关", "迁徙", "浪漫", "中 浪漫", "岩枪", "周台竹", "构鼓相", "剖腹")] + [(w, "cp950") for w in ("並護", "亞臨", "事例", "依依", "事", "亞", "並詹", "察覈", "藥典", "舊制", "薇睥", "凳亞噘")]
-        for w, enc in good + [("НПСом", "cp1251"), ("у НПСа", "cp1251")]:
+        self.assert_raw_blocked('Ru44',
+            [s.encode('cp1251') for s in _jt('["№ЦББЕа","№МОДСа","№УНПБа","№ДМу","№ВРу","№ЦББЕю","№ЦББЕь","№ЦББЕё","Вода 10°C","Вода 0°C","СНЕГ 10°C","ВОДА 10°C","ЦББЕ 10°C","№№ Амул'
+            'ет","№№ ВОДА","№Меч","Лук°C","НПСа°°C","ЦББЕа°°C","ГСВа№№","20°ЦББЕа","20°МОДСа","АЛВю ГГём","Иэбз ГГём","АЛВю ЦББЕём","Иэбз ЦББЕём","ЁЖ'
+            'ом","ЁЖам","ЁЖей","ЁЖов","АБЁа","ГГЁа","ГГЁю","ГГЁм","№ХЫо^","№АПоI"]')] + [b'\xc3\xc3\xb8\xec \xc0\xcb\xc2\xfe', b'\x8ca 1', b'\x9ca'])
+        for w, enc in [(w, 'gbk') for w in _jt('["观念","鼓舞","挂念","顾念","矮人马铠","台湾版","休戚相关","迁徙","浪漫","中 浪漫","岩枪","周台竹","构鼓相","剖腹"]')] + [(w,
+            'cp950') for w in _jt('["並護","亞臨","事例","依依","事","亞","並詹","察覈","藥典","舊制","薇睥","凳亞噘"]')] + _bx('[["\\u0001T","НПСом","cp1251"],["\\u0001T","у НПСа","cp1251"]]'):
             self._ok_dec(w, enc)
-        for w in ("þa 1", "þz 1", "ÿa 1", "Œuvre", "Ask Šárka about it.", "100°C", "Tier\xa0A", "\xa0C", "’s", "—A"):
-            ae((w.translate(tr._ASCII_PUNCT), False), (tr.decode_text(b := w.encode("cp1252")), tr._raw_untrusted(b)), w)
-        at(tr._raw_untrusted("浪漫 妹胳".encode("gbk")))
-        t0 = time.process_time()
-        tr._cyr_untrusted(b"\xb0\xb9" * 20000 + b"\x81", "")
-        self.assertLess(time.process_time() - t0, 0.5)
+        for w in _jl('["þa 1","þz 1","ÿa 1","Œuvre","Ask Šárka about it.","100°C","Tier\xa0A","\xa0C","’s","—A"]'):
+            ae((w.translate(tr._ASCII_PUNCT), False), (_dec((b := w.encode('cp1252'))), _ru(b)), w)
+        at(_ru(b'\xc0\xcb\xc2\xfe \xc3\xc3\xb8\xec'))
+        t0 = _pt()
+        tr._cyr_untrusted(b'\xb0\xb9' * 20000 + b'\x81', '')
+        at(_pt() - t0 < 0.5)
+
     def test_round45_r44_adversarial_regressions(self):
         self.reset()
-        p21 = ("Ветер°", "Зелье°", "Топор°", "Посох°", "Ветер№", "Зелье№", "Топор№", "Вода №№", "Амулет №№", "Свиток №№", "Кольцо №№", "Вода °°", "Вода°°", "Вода№№", "Амулет°°", "Амулет№№", "СНЕГ№№", "ЦББЕ°°", "МОДС°°")
-        p22 = ("Вода №°C", "Свиток №°C", "Амулет №°C", "10°№Вода", "10°№Свиток", "10°№Амулет", "«№ЦББЕа»", "«№МОДСа»", "«№ДМу»", "«№Ветер»", "«№Гроза»", "«Лук°»", "«Меч»№")
-        p23 = ("Лук°C АЛВю", "Лук°C Иэбз", "Вода 10°C иэиэ", "Вода 10°C Ёмдъ", "СНЕГ 10°C иэиэ", "№№ Амулет Ёмдъ")
-        raws = [s.encode("cp1251") for s in p21 + p22 + p23] + [a.encode("cp1251") + w.encode(e) for a, w, e in (("Лук°C ", "浪漫", "gbk"), ("СНЕГ 10°C ", "浪漫", "gbk"), ("ЕЧёт", "纔跟", "cp950"))]
-        self.assert_raw_blocked("Ru45", raws)
-        for b in ("观念 ".encode("gbk") + "並護".encode("cp950"), "薩捃".encode("cp950")): at(tr._raw_untrusted(b), b)
-        good = [(w, "gbk") for w in ("岩枪", "览前", "周台竹", "观念", "鼓舞", "矮人马铠", "台湾版", "休戚相关", "中 浪漫", "浪漫")] + [(w, "cp950") for w in ("察覈", "藥典", "並護", "事例")]
-        for w, enc in good: self._ok_dec(w, enc)
-        for unit, enc, size in (("藥典 ", "cp950", 100000), ("观念 ", "gbk", 100000), ("°№", "cp1251", 40000), ("10°№", "cp1251", 40000), ("«№", "cp1251", 40000)):
+        self.assert_raw_blocked('Ru45',
+            [s.encode('cp1251') for s in _jt('["Ветер°","Зелье°","Топор°","Посох°","Ветер№","Зелье№","Топор№","Вода №№","Амулет №№","Свиток №№","Кольцо №№","Вода °°","Вода°°","Вода№№'
+            '","Амулет°°","Амулет№№","СНЕГ№№","ЦББЕ°°","МОДС°°"]') + _jt('["Вода №°C","Свиток №°C","Амулет №°C","10°№Вода","10°№Свиток","10°№Амулет","«№ЦББЕа»","«№МОДСа»","«№ДМу»","«№Ветер»","«№Гроза»","«Лук°»","«Меч»№"]') + _jt('["Лук°C АЛВю","Лук°C Иэбз","Вода 10°C иэиэ","Вода 10°C Ёмдъ","СНЕГ 10°C иэиэ","№№ Амулет Ёмдъ"]')] + [a.encode('cp1251') + w.encode(e) for a, w, e in _bx('["\\u0001T",["\\u0001T","Лук°C ","浪漫","gbk"],["\\u0001T","СНЕГ 10°C ","浪漫","gbk"],["\\u0001T","ЕЧёт","纔跟","cp950"]]')])
+        for b in (b'\xb9\xdb\xc4\xee \xa8\xc3\xc5@', b'\xc2\xc4\xd1\xb8'):
+            at(_ru(b), b)
+        for w, enc in [(w, 'gbk') for w in _jt('["岩枪","览前","周台竹","观念","鼓舞","矮人马铠","台湾版","休戚相关","中 浪漫","浪漫"]')] + [(w,
+            'cp950') for w in _jt('["察覈","藥典","並護","事例"]')]:
+            self._ok_dec(w, enc)
+        for unit, enc, size in _jl('[["藥典 ","cp950",100000],["观念 ","gbk",100000],["°№","cp1251",40000],["10°№","cp1251",40000],["«№","cp1251",40000]]'):
             s = (unit.encode(enc) * size)[:size]
-            t0 = time.process_time()
-            tr._cyr_untrusted(s, tr.decode_text(s))
-            self.assertLess(time.process_time() - t0, 0.5, unit)
+            t0 = _pt()
+            tr._cyr_untrusted(s, _dec(s))
+            at(_pt() - t0 < 0.5, unit)
+
     def test_round46_r45_adversarial_regressions(self):
         self.reset()
-        p21 = ("Лук°", "Маг°", "Вор°", "Вор№", "Лёд°", "Мёд°", "Сон°", "Мир°", "Нож°", "Бог°", "Дух°", "Дом°", "Два°")
-        p22 = ("«Меч»№Вода", "«Лук»№Вода", "«Меч»°Вода", "«№°Вода»", "10°№°Меч", "Вода (°С)", "Урон (°С)", "СНЕГ (°С)", "Амулет (°С)", "Вода °С", "Жара 40°С", "«Лук °С»Меч")
-        p23 = ("[Вода] 10°C", "Вода_1 10°C", "[Амулет] 10°C", "[Лук] №№", "Лук_1 °°", "{СНЕГ} 10°C", "[Вода] (°С)")
-        raws = [s.encode("cp1251") for s in p21 + p22 + p23]
-        self.assert_raw_blocked("Ru46", raws)
-        good = [(w, "gbk") for w in ("岩枪", "览前", "中 浪漫", "矮人马铠", "台湾版", "休戚相关", "观念", "鼓舞", "台湾话", "电话", "说话", " 把评", "老鼠把")] + [(w, "cp950") for w in ("察覈", "並護", "還願", " 參並")]
-        for w, enc in good: self._ok_dec(w, enc)
-        for unit, size in (("»№°", 40000), ("°С", 40000), (" °С", 100000), ("«»№°", 100000), ("»°", 100000), ("10°№", 100000)):
-            s = (unit.encode("cp1251") * size)[:size]
-            t0 = time.process_time()
-            tr._CYR_SYM.sub(lambda m: b"\0" * len(m[0]), s)
-            tr._cyr_untrusted(s, tr.decode_text(s))
-            self.assertLess(time.process_time() - t0, 0.5, unit)
+        self.assert_raw_blocked('Ru46',
+            [s.encode('cp1251') for s in _jt('["Лук°","Маг°","Вор°","Вор№","Лёд°","Мёд°","Сон°","Мир°","Нож°","Бог°","Дух°","Дом°","Два°"]') + _jt('["«Меч»№Вода","«Лук»№Вода","«Меч»°Вода","«№°Вода»","10°№°Меч","Вода (°С)","Урон (°С)","СНЕГ (°С)","Амулет (°С)","Вода °С","Жара 40°С","«'
+            'Лук °С»Меч"]') + _jt('["[Вода] 10°C","Вода_1 10°C","[Амулет] 10°C","[Лук] №№","Лук_1 °°","{СНЕГ} 10°C","[Вода] (°С)"]')])
+        for w, enc in [(w, 'gbk') for w in _jt('["岩枪","览前","中 浪漫","矮人马铠","台湾版","休戚相关","观念","鼓舞","台湾话","电话","说话"," 把评","老鼠把"]')] + [(w,
+            'cp950') for w in _jt('["察覈","並護","還願"," 參並"]')]:
+            self._ok_dec(w, enc)
+        for unit, size in _jl('[["»№°",40000],["°С",40000],[" °С",100000],["«»№°",100000],["»°",100000],["10°№",100000]]'):
+            s = (unit.encode('cp1251') * size)[:size]
+            t0 = _pt()
+            tr._CYR_SYM.sub(lambda m: b'\x00' * len(m[0]), s)
+            tr._cyr_untrusted(s, _dec(s))
+            at(_pt() - t0 < 0.5, unit)
+
     def test_round47_r46_adversarial_regressions(self):
         self.reset()
-        good = [(w, "cp950") for w in ("使館過道", "使魔雷電", "使魔過道", "使館雷電", "使魔到達", "使館到達", "還願過道", "使魔團", "使魔墓", "使館圖", "還願對", "並護實", "還願 參", "並護 對", "[察覈]", "察覈_1")]
-        good += [(w, "gbk") for w in ("[骨行者]", "骨行者_1", "[云影]", "[修习]", "[修墓]", "[关了]", "[刮伤]", "[浪漫] 关门", "菅野", "紫砂")]
-        for w, enc in good: self._ok_dec(w, enc)
-        p46 = ("[Вода] 10°C", "Вода_1 10°C", "[Амулет] 10°C", "[Лук] №№", "Лук_1 °°", "{СНЕГ} 10°C", "[Вода] (°С)")
-        p22 = ("Вода «°С»", "«°С» Вода", "СНЕГ «°С»", "Вода («°С»)", "[Вода] «°С»", "Вода °С«тест»", "Жара °С—Лук", "Жара °С–Лук", "Меч—°С", "Вода (°с)", "Вода °с", "Жара (°с)", "СНЕГ (°с)", "Вода (°К)", "Вода (°Ф)", "Жара°«Лук»", "Жара№«Лук»", "Урон°«Лук»", "СНЕГ№«Лук»", "Меч—№Лук", "Меч–№Лук", "Меч…№Лук", "Лук°–Лук", "Лук°—Лук", "Меч…°С", "Меч–°С")
-        p23 = ("всё°", "всё№", "моё°", "моё№", "неё°", "неё№", "чьё°", "чьё№", "льё°", "ЯРЛ°", "ЯРЛ№", "ЭРА°", "ЭРА№", "ШАГ°", "ШАГ№", "ШУМ°", "ШУМ№", "ЮГА°", "ЩИТ°")
-        raws = [s.encode("cp1251") for s in p46 + p22 + p23]
-        self.assert_raw_blocked("Ru47", raws)
+        good = [(w, 'cp950') for w in _jt('["使館過道","使魔雷電","使魔過道","使館雷電","使魔到達","使館到達","還願過道","使魔團","使魔墓","使館圖","還願對","並護實","還願 參","並護 對","[察覈]","察覈_1"]')]
+        good += [(w, 'gbk') for w in _jt('["[骨行者]","骨行者_1","[云影]","[修习]","[修墓]","[关了]","[刮伤]","[浪漫] 关门","菅野","紫砂"]')]
+        for w, enc in good:
+            self._ok_dec(w, enc)
+        self.assert_raw_blocked('Ru47',
+            [s.encode('cp1251') for s in _jt('["[Вода] 10°C","Вода_1 10°C","[Амулет] 10°C","[Лук] №№","Лук_1 °°","{СНЕГ} 10°C","[Вода] (°С)"]') + _jt('["Вода «°С»","«°С» Вода","СНЕГ «°С»","Вода («°С»)","[Вода] «°С»","Вода °С«тест»","Жара °С—Лук","Жара °С–Лук","Меч—°С","Вода (°с)","Вода '
+            '°с","Жара (°с)","СНЕГ (°с)","Вода (°К)","Вода (°Ф)","Жара°«Лук»","Жара№«Лук»","Урон°«Лук»","СНЕГ№«Лук»","Меч—№Лук","Меч–№Лук","Меч…№Лук"'
+            ',"Лук°–Лук","Лук°—Лук","Меч…°С","Меч–°С"]') + _jt('["всё°","всё№","моё°","моё№","неё°","неё№","чьё°","чьё№","льё°","ЯРЛ°","ЯРЛ№","ЭРА°","ЭРА№","ШАГ°","ШАГ№","ШУМ°","ШУМ№","ЮГА°","ЩИТ°"]')])
+
     def test_round48_r47_adversarial_regressions(self):
         self.reset()
-        p21 = ("ВАШ°", "НАШ°", "ДУШ°", "ОСЬ°", "КЭШ°", "ТУШ°", "ЛЕЩ°", "ЛЕЩ№", "МОЩ°", "ЕЛЬ°", "КУШ°", "БОЯ°", "ДНЯ°", "ВАШ№", "ДУШ№", "ДНЯ№", "БОЯ№", "ЁРШ°", "ЁРШ№")
-        p32 = ("Жара °°С«Лук»", "Вода [°°С]", "Жара °°°С")
-        raws = [s.encode("cp1251") for s in p21 + p32]
-        self.assert_raw_blocked("Ru48", raws)
-        for w in ("下坠", "岩枪", "览前"): ae((w, False), (tr.decode_text(b := w.encode("gbk")), tr._raw_untrusted(b, w)), w)
-        for s in [(u.encode("cp1251") * n)[:n] for u, n in (("°°С", 40000), ("°°С", 100000), (" °°С«", 100000))] + [("Ж" + "°" * 40000 + "Сж").encode("cp1251")]:
-            t0 = time.process_time()
-            tr._CYR_SYM.sub(lambda m: b"\0" * len(m[0]), s)
-            tr._cyr_untrusted(s, tr.decode_text(s))
-            self.assertLess(time.process_time() - t0, 0.5, s[:8])
+        self.assert_raw_blocked('Ru48',
+            [s.encode('cp1251') for s in _jt('["ВАШ°","НАШ°","ДУШ°","ОСЬ°","КЭШ°","ТУШ°","ЛЕЩ°","ЛЕЩ№","МОЩ°","ЕЛЬ°","КУШ°","БОЯ°","ДНЯ°","ВАШ№","ДУШ№","ДНЯ№","БОЯ№","ЁРШ°","ЁРШ№"]') + _jt('["Жара °°С«Лук»","Вода [°°С]","Жара °°°С"]')])
+        for w in _jl('["下坠","岩枪","览前"]'):
+            ae((w, False), (_dec((b := w.encode('gbk'))), _ru(b, w)), w)
+        for s in [(u.encode('cp1251') * n)[:n] for u,
+            n in _bx('["\\u0001T",["\\u0001T","°°С",40000],["\\u0001T","°°С",100000],["\\u0001T"," °°С«",100000]]')] + [('Ж' + '°' * 40000 + 'Сж').encode('cp1251')]:
+            t0 = _pt()
+            tr._CYR_SYM.sub(lambda m: b'\x00' * len(m[0]), s)
+            tr._cyr_untrusted(s, _dec(s))
+            at(_pt() - t0 < 0.5, s[:8])
+
     def test_round49_r48_adversarial_regressions(self):
         self.reset()
-        p21 = ("МОЁ°", "МОЁ№", "НЕЁ°", "НЕЁ№", "ЧЬЁ°", "ЧЬЁ№", "Чьё°", "Чьё№", "ЁЖУ°", "ЁЖУ№", "ЁЛК°", "БАК°", "БАР№", "ДАЙ°", "ДАР№", "ВИН°", "ГУЛ°", "ГУТ°", "ЛИВ°")
-        raws = [s.encode("cp1251") for s in p21]
-        self.assert_raw_blocked("Ru49", raws)
-        for w, enc in (("鷗羅", "cp950"), ("阪酈", "cp950"), ("下坠", "gbk")): self._ok_dec(w, enc)
+        self.assert_raw_blocked('Ru49',
+            [s.encode('cp1251') for s in _jt('["МОЁ°","МОЁ№","НЕЁ°","НЕЁ№","ЧЬЁ°","ЧЬЁ№","Чьё°","Чьё№","ЁЖУ°","ЁЖУ№","ЁЛК°","БАК°","БАР№","ДАЙ°","ДАР№","ВИН°","ГУЛ°","ГУТ°","ЛИВ°"]')])
+        for w, enc in _jl('[["鷗羅","cp950"],["阪酈","cp950"],["下坠","gbk"]]'):
+            self._ok_dec(w, enc)
+
     def test_m4_live_profile_regressions(self):
-        fill = lambda d, name: (tr.save_dictionary(self.ctx.profile_dir / mt.LEARNED_FILE, d), self.fill(d, name))[1]
-        world = lambda full: record("WRLD", 0x800, [_ed("W0"), _fu(full)])
-        cell = record("CELL", 0x801, [_ed("C1")])
-        self.mod("WA", {"WA.esp": plugin_bytes([group("WRLD", world("World") + group(U32(0x800), cell, 1))])})
-        self.mod("WX", {"WX.esp": plugin_bytes([group("WRLD", world("World") + group(U32(0x800), cell + group(U32(0x801), group(U32(0x801), record("REFR", 0x01000803, [_fu("Marker")]), 8), 6), 1))], masters=["WA.esp"])})
-        self.mod(tr.CONFLICT_PATCH_MOD, {f"{tr.CONFLICT_PATCH_MOD}.esp": plugin_bytes([group("WRLD", world("天際"))], masters=["WA.esp"])})
-        mods = [tr.CONFLICT_PATCH_MOD, "WX", "WA"]
-        plugins = ["WA.esp", "WX.esp", f"{tr.CONFLICT_PATCH_MOD}.esp"]
-        self.reset(overwrite=False)
-        self.profile(mods, plugins)
-        res = fill({"Marker": "標記"}, "m4_patch")
-        ae(["WX.esp"], [f["source"] for f in res["files"]])
+        fill = lambda d, name: (tr.save_dictionary(self.lp(), d), self.fill(d, name))[1]
+        self.m1('WA', 'WA.esp', _pg('WRLD', (world := (lambda full: _ref('WRLD', 2048, 'W0', full)))('World') + group(b'\x00\x08\x00\x00',
+            (cell := record('CELL', 2049, [_ed('C1')])), 1)))
+        self.m1('WX', 'WX.esp', _pg('WRLD', world('World') + group(b'\x00\x08\x00\x00',
+            cell + group(b'\x01\x08\x00\x00', group(b'\x01\x08\x00\x00', record('REFR', 16779267, [_fu('Marker')]), 8), 6), 1), 'WA.esp'))
+        self.m1(_f1, f'{_f1}.esp', _pg('WRLD', world('天際'), 'WA.esp'))
+        self.rst()
+        self.profile((mods := [_f1, 'WX', 'WA']), (plugins := ['WA.esp', 'WX.esp', f'{_f1}.esp']))
+        res = fill({'Marker': '標記'}, 'm4_patch')
+        ae(['WX.esp'], plk(res['files'], 'source'))
         self.install(res, mods, plugins)
         fin = self.final()
-        at(fin["ok"], (fin["counts"], fin["gate_problems"]))
-        self.reset(overwrite=False)
-        for raw, txt in ((b"I always said \x81eRelease me\x81f, friend.", "I always said 'Release me', friend."), (b"He said \x81gHello there\x81h to me.", 'He said "Hello there" to me.'),
-                         (b"near Journeyman\x81fs Nook.", "near Journeyman's Nook.")):
-            ae((txt, False), (tr.decode_text(raw), tr._raw_untrusted(raw, txt)), raw)
-        for raw in (b"abc \x81e def ghi", b"Hello world \x81e\x81e\x81e", b"I said \x81eHello\x81f \x82\xa0 there friend", b"Caf\xe9 said \x81eHi\x81f to you",
-                    b"I said \x81eHello\x81f and \x81\x41 bye", b"\x81\x81eRelease me now", b"\x93\xfa\x96\x7b\x8c\xea", b"\x81eHi\x81f"):
-            at(tr._raw_untrusted(raw), raw)
-        self.solo("Sj", {"Sj.esp": plugin_bytes([group("BOOK", record("BOOK", 0x800, [_ed("B0"), _fu("Journal"), sub("DESC", b"I always said \x81eRelease me\x81f, friend.\0")]))])},
-                  ["Sj.esp"])
-        res = fill({"Journal": "日誌", "I always said 'Release me', friend.": "我總是說「放我走」，朋友。"}, "m4_sjis")
-        ae("我總是說「放我走」，朋友。", texts(Path(res["files"][0]["path"]))[("BOOK", 0x800, "DESC", 0)])
-        self.install(res, ["Sj"], ["Sj.esp"])
+        at(fin['ok'], gv(fin, 'counts gate_problems'))
+        self.rst()
+        for raw, txt in _bx('["\\u0001T",["\\u0001T","\\u0001BI always said \x81eRelease me\x81f, friend.","I always said \'Release me\', friend."],["\\u0001T","\\u0'
+            '001BHe said \x81gHello there\x81h to me.","He said \\"Hello there\\" to me."],["\\u0001T","\\u0001Bnear Journeyman\x81fs Nook.","near Jo'
+            'urneyman\'s Nook."]]'):
+            ae((txt, False), (_dec(raw), _ru(raw, txt)), raw)
+        for raw in _bx('["\\u0001T","\\u0001Babc \x81e def ghi","\\u0001BHello world \x81e\x81e\x81e","\\u0001BI said \x81eHello\x81f \x82\xa0 there friend","\\'
+            'u0001BCafé said \x81eHi\x81f to you","\\u0001BI said \x81eHello\x81f and \x81A bye","\\u0001B\x81\x81eRelease me now","\\u0001B\x93ú\x96'
+            '{\x8cê","\\u0001B\x81eHi\x81f"]'):
+            at(_ru(raw), raw)
+        self.solo('Sj',
+            {'Sj.esp': _plg('[[["G","BOOK",[["BOOK",2048,[["E","B0"],["F","Journal"],["DESC","\\u0001BI always said \x81eRelease me\x81f, friend.\\u0000"]]]]]],{}]')},
+            ['Sj.esp'])
+        res = fill(_jl('{"Journal":"日誌","I always said \'Release me\', friend.":"我總是說「放我走」，朋友。"}'), 'm4_sjis')
+        ae('我總是說「放我走」，朋友。', _ftx(sub2(res, 'files', 0))[_jt('["BOOK",2048,"DESC",0]')])
+        self.install(res, ['Sj'], ['Sj.esp'])
         fin = self.final()
-        at(fin["ok"] and fin["counts"]["mojibake_left"] == 0, (fin["counts"], fin["gate_problems"]))
-        prose = ("The Daedric Scourge of the Archmage Syrabane is one of the most popular relics of myth and fable. In Tamriel's ancient history, Syrabane saved all of the "
-                 "continent by judicious use of his ring and the power it gave him over the forces of magic and the wills of men.")
-        part = f"<p>魔族災禍</p>[pagebreak]<p>{prose}</p>"
-        en = f"<p>Daedric Scourge</p>[pagebreak]<p>{prose}</p>"
-        cn_map, en_map = {7: "<p>魔族災禍</p>[pagebreak]<p>魔族災禍是大法師賽拉班最受歡迎的神話聖物之一。</p>".encode()}, {7: en.encode()}
-        exp = "<p>魔神災禍</p>[pagebreak]<p>魔神災禍是大法師賽拉班最受歡迎的神話聖物之一。</p>"
-        ae(exp, tr._repair_string(7, part.encode(), {}, cn_map, en_map))
-        ae((None, None, None), (tr._repair_string(7, part.encode(), {}, cn_map, en_map, surface="plugin"), tr._repair_string(7, part.encode(), {},
-            {7: part.encode()}, en_map),
-                                              tr._repair_string(7, "<p>魔族災禍</p><p>Daedric Scourge of the Deadlands</p>".encode(), {}, cn_map, en_map)))
-        book = "<p>蛆蟲之王 曼尼馬克</p>" + "".join(f"[pagebreak]<p>第{i}頁，死靈法師之王的故事。</p>" for i in range(15))
-        quote = "<p>白河環繞的大城就此動工：</p><p>Thus began the building of the Great City, circled by the running of the White River...</p><p>這是古老的傳說。</p>"
-        for t in (book + "<p>Mannimarco Arkay</p>", book.replace("[pagebreak]", "[PageBreak]") + "<p>Mannimarco</p>", quote):
-            self.assertIsNone(tr._repair_string(9, t.encode(), {}, {9: book.replace("[pagebreak]", "").encode()}, {9: ("<p>King of Worms</p>" + "[pagebreak]<p>Page.</p>" * 15).encode()}), t)
-        ae(exp, tr._repair_string(7, part.encode(), {en: "<p>魔神災禍</p>[pagebreak]<p>另一個翻譯版本的內容。</p>"}, cn_map, en_map))
-        for bad in (b"   ", b"---", b"12345", b"OK", "テスト".encode(), "테스트".encode()): self.assertIsNone(tr._repair_string(7, part.encode(), {}, {7: bad}, en_map), bad)
-        src = ts.strings_file([(7, part), (8, "鐵劍")], "dlstrings")
-        data, changed = tr.repair_corrupted_strings(src, "dlstrings", {}, cn_map, en_map)
-        info = {"surface": "localized_strings", "relative": "Strings/update_english.dlstrings", "source": "unused", "source_sha256": tr.sha256_bytes(src), "sha256": tr.sha256_bytes(data)}
-        with pn(tr, "_official_bsa_strings", lambda *a: (cn_map, en_map)):
-            ae(({7: exp}, {("strings/update_english.dlstrings", 7): (part, exp)}), (changed,
-                tr._validated_resource_targets("strings/update_english.dlstrings", info, data, changed, {}, src, game=self.base)))
-            self.reset(overwrite=False)
-            self.solo("Upd", {"Update.esm": plugin_bytes([group("BOOK", record("BOOK", 0x800, [_ed("B7"), sub("DESC", U32(7))]))], localized=True), "Strings/Update_english.dlstrings": src},
-                      ["Update.esm"])
-            res = fill({en: "<p>魔神災禍</p>[pagebreak]<p>另一個翻譯版本的內容。</p>"}, "m4_partial")
-            out = next(r["path"] for r in res["resource_files"] if r["relative"].casefold() == "strings/update_english.dlstrings")
-            ae(exp, tr.decode_text(tr.parse_strings(rbytes(Path(out)), "dlstrings")[7]))
-            self.install(res, ["Upd"], ["Update.esm"])
+        at(fin['ok'] and sub2(fin, 'counts', 'mojibake_left') == 0, gv(fin, 'counts gate_problems'))
+        prose = "The Daedric Scourge of the Archmage Syrabane is one of the most popular relics of myth and fable. In Tamriel's ancient history, Syrabane saved all of the continent by judicious use of his ring and the power it gave him over the forces of magic and the wills of men."
+        cn_map = {7: '<p>魔族災禍</p>[pagebreak]<p>魔族災禍是大法師賽拉班最受歡迎的神話聖物之一。</p>'.encode()}
+        en_map = {7: (en := f'<p>Daedric Scourge</p>[pagebreak]<p>{prose}</p>').encode()}
+        exp = '<p>魔神災禍</p>[pagebreak]<p>魔神災禍是大法師賽拉班最受歡迎的神話聖物之一。</p>'
+        _eq(exp, None, None, None, _f12(7, (part := f'<p>魔族災禍</p>[pagebreak]<p>{prose}</p>').encode(), {}, cn_map, en_map),
+            _f12(7, part.encode(), {}, cn_map, en_map, surface='plugin'), _f12(7, part.encode(), {}, {7: part.encode()}, en_map),
+            _f12(7, b'<p>\xe9\xad\x94\xe6\x97\x8f\xe7\x81\xbd\xe7\xa6\x8d</p><p>Daedric Scourge of the Deadlands</p>', {}, cn_map, en_map))
+        for t in ((book := ('<p>蛆蟲之王 曼尼馬克</p>' + ''.join((f'[pagebreak]<p>第{i}頁，死靈法師之王的故事。</p>' for i in range(15))))) + '<p>Mannimarco Arkay</p>',
+            book.replace('[pagebreak]', '[PageBreak]') + '<p>Mannimarco</p>',
+            '<p>白河環繞的大城就此動工：</p><p>Thus began the building of the Great City, circled by the running of the White River...</p><p>這是古老的傳說。</p>'):
+            at(_f12(9, t.encode(), {}, {9: book.replace('[pagebreak]', '').encode()},
+                {9: ('<p>King of Worms</p>' + '[pagebreak]<p>Page.</p>' * 15).encode()}) is None, t)
+        ae(exp, _f12(7, part.encode(), {en: '<p>魔神災禍</p>[pagebreak]<p>另一個翻譯版本的內容。</p>'}, cn_map, en_map))
+        for bad in _bx('["\\u0001T","\\u0001B   ","\\u0001B---","\\u0001B12345","\\u0001BOK","\\u0001Bã\x83\x86ã\x82¹ã\x83\x88","\\u0001Bí\x85\x8cì\x8a¤í\x8a¸"]'):
+            at(_f12(7, part.encode(), {}, {7: bad}, en_map) is None, bad)
+        data, changed = _f10((src := _sf([(7, part), (8, '鐵劍')], 'dlstrings')), 'dlstrings', {}, cn_map, en_map)
+        info = mk('surface relative source source_sha256 sha256', 'localized_strings', 'Strings/update_english.dlstrings', 'unused', tr.sha256_bytes(src),
+            tr.sha256_bytes(data))
+        with pn(tr, '_official_bsa_strings', lambda *a: (cn_map, en_map)):
+            _eq({7: exp}, {('strings/update_english.dlstrings', 7): (part, exp)}, changed,
+                tr._validated_resource_targets('strings/update_english.dlstrings', info, data, changed, {}, src, game=self.base))
+            self.rst()
+            self.solo('Upd',
+                {'Update.esm': _plg('[[["G","BOOK",[["BOOK",2048,[["E","B7"],["DESC","\\u0001B\\u0007\\u0000\\u0000\\u0000"]]]]]],{"localized":true}]'),
+                'Strings/Update_english.dlstrings': src}, ['Update.esm'])
+            res = fill({en: '<p>魔神災禍</p>[pagebreak]<p>另一個翻譯版本的內容。</p>'}, 'm4_partial')
+            ae(exp,
+                _dec(_f7(rbytes(Path(next((r['path'] for r in res['resource_files'] if r['relative'].casefold() == 'strings/update_english.dlstrings')))),
+                'dlstrings')[7]))
+            self.install(res, ['Upd'], ['Update.esm'])
             fin = self.final()
-            at(fin["ok"] and not fin["gate_problems"] and not any("UNVERIFIED_FILL_OVERRIDE" in p for p in fin["gate_problems"]), (fin["counts"],
-                fin["gate_problems"]))
-            self.reset(overwrite=False)
-        ae("(總計 : T, 平均 : A, 最大 : M)", tr._ce_value_target("keyInfo", "(Total : T, Average : A, Max : M)"))
+            at(fin['ok'] and (not fin['gate_problems']) and (not any(('UNVERIFIED_FILL_OVERRIDE' in p for p in fin['gate_problems']))),
+                gv(fin, 'counts gate_problems'))
+            self.rst()
+        ae('(總計 : T, 平均 : A, 最大 : M)', tr._ce_value_target('keyInfo', '(Total : T, Average : A, Max : M)'))
         al = fs.load_allowlist()[0]
-        mcm = lambda t: {"surface": "mcm_config", "plugin": "mcm/config/skyui_se/config.json", "text": t}
-        ae((True, True, False), (fs._allowed(mcm("$SKI_INFO1{Space}"), al) is not None, fs._allowed(mcm("$3D Item"), al) is not None,
-            fs._allowed(mcm("$SKI_INFO1{Press Space now}"), al) is not None))
+        ae(_jt('[true,true,false]'), (fs._allowed((mcm := (lambda t: {'surface': 'mcm_config', 'plugin': 'mcm/config/skyui_se/config.json',
+            'text': t}))('$SKI_INFO1{Space}'), al) is not None, fs._allowed(mcm('$3D Item'), al) is not None,
+            fs._allowed(mcm('$SKI_INFO1{Press Space now}'), al) is not None))
+
 class ZeroLeakCounterexamples(unittest.TestCase):
+
     def test_inv10_gate_rejects_kana_hangul_big5_moji_order_and_pagebreak(self):
-        for zh in ("鐵劍ｱｲｱﾝ", "鐵劍ㇰ", "鐵劍 검", "嚙踝蕭鐵劍"): self.assertIsNotNone(tr.batch_problems("Iron Sword", zh), zh)
-        at(
-            (tr.batch_problems('%d of %s', '%s 的 %d') is not None) and (tr.batch_problems('A[pagebreak]B', '甲乙') is not None)
-            and (tr.batch_problems('%d of %s', '%d 之 %s') is None)
-        )
+        for zh in _jl('["鐵劍ｱｲｱﾝ","鐵劍ㇰ","鐵劍 검","嚙踝蕭鐵劍"]'):
+            at(_f32('Iron Sword', zh) is not None, zh)
+        at(_f32('%d of %s', '%s 的 %d') is not None and _f32('A[pagebreak]B', '甲乙') is not None and (_f32('%d of %s', '%d 之 %s') is None))
