@@ -89,14 +89,13 @@ def place_lod_plugins(names, is_master, tail=(), masters_of=None):
     head = head_m + head_r
     at = len(head_m)
     esm_list = _topo_band(cf_keep(rest, esm_deps), masters_of)
-    tail_list = _topo_band(cf_keep(rest, in_tail), masters_of)
     if LOD_ESM in found and masters_of is not None:
         if hoisted := _topo_band(cf_keep(head[at:], _close(head[at:], {m for n in (found[LOD_ESM], *esm_list) for m in ms(n)}, ms)), masters_of):
             head = head[:at] + hoisted + cf_excl(head[at:], cfs(hoisted))
             at += len(hoisted)
     if LOD_ESM in found: head[at:at] = [found[LOD_ESM], *esm_list]
     else: head += esm_list
-    return head + [found[k] for k in (LOD_ESP, OCCLUSION) if k in found] + tail_list
+    return head + [found[k] for k in (LOD_ESP, OCCLUSION) if k in found] + _topo_band(cf_keep(rest, in_tail), masters_of)
 def placement_problems(names, is_master, tail=(), masters_of=None):
     names = list(names)
     problems = []
@@ -128,10 +127,10 @@ def lock_lod_order(profile_dir, is_master, write_text, tail=(), masters_of=None,
         names = []
         active = {}
         for ln in (orig := rtext_s(path).splitlines()):
-            key = (name := (s := ln.strip()).lstrip('*').strip()).casefold()
-            if s and nsw(s, '#'):
+            key = (name := _X24(s := ln.strip()).strip()).casefold()
+            if s and _X292(s):
                 seen = key in active
-                active[key] = gf(active, key) or s.startswith('*')
+                active[key] = gf(active, key) or _X23(s)
                 if seen:
                     continue
                 slots.append(len(kept))
@@ -143,13 +142,14 @@ def lock_lod_order(profile_dir, is_master, write_text, tail=(), masters_of=None,
             rows = {n.casefold(): kept[i] for i, n in zip(slots, names)}
             keys = cfs(placed)
             drop = {i for i, n in zip(slots, names) if cfnin(n, keys) and (not ((k := cf(n)) in imp_keys or wraps(k, 'cc', _QT0)))}
+            def _keep(): return [ln for idx, ln in enumerate(kept) if idx not in drop]
             if not (shared := [n.casefold() for n in placed if cfin(n, rows)]):
-                kept = [ln for idx, ln in enumerate(kept) if idx not in drop] + placed
+                kept = _keep() + placed
             else:
                 for i, key in (at := dict(zip([i for i, n in zip(slots, names) if cfin(n, keys)], shared))).items():
                     kept[i] = rows[key]
                 if keys <= set(rows):
-                    kept = [ln for idx, ln in enumerate(kept) if idx not in drop]
+                    kept = _keep()
                 else:
                     after = {}
                     first = []
@@ -184,7 +184,7 @@ def post_lod_report(ctx, capacity_result, *, implicit, is_master, is_light, fing
         ap_('ORDER_DRIFT: the load order differs from the one LOD was generated for')
     extra = cf_excl(implicit, cfs(active))
     light = gi((counts := _X384(cap := (capacity_result or {}))),
-        'light') + (lights := (0 if (imp_in := bool(cap.get('implicit_included'))) else sum((bool(is_light(n)) for n in extra))))
+        'light') + (lights := (0 if (imp_in := gb(cap, 'implicit_included')) else sum((bool(is_light(n)) for n in extra))))
     if cap.get('issues'):
         ap_('PLUGIN_BUDGET_UNVERIFIED: %s active plugin(s) missing or unreadable' % vl(cap, 'issues'))
     if (full := (gi(counts, 'full') + (0 if imp_in else len(extra) - lights))) > FULL_LIMIT or light > LIGHT_LIMIT:
@@ -202,6 +202,66 @@ LOD_PATCH_ESP = "ModOps_LOD_Patch.esp"
 LOD_PATCH_SCHEMA = "modops.lod-patch.v1"
 _LOD_OV = (LOD_ESP, OCCLUSION)
 _CELL_WT = _QT5105
+_WRLD_MEMO = StatMemo(4096, copy_on_return=False)
+
+def _parse_world_terrain(path):
+    from modops_vfs_engine import iter_subrecords, read_tes4
+    import modops_conflict_patch as cp
+    with _X74(Path(path)) as f:
+        ms = (head := read_tes4(f, (sz := fsz(path))))['masters']
+        pn = pn_of(path)
+        parts = {}
+        ed = {}
+        skip = set()
+        def on_rec(fh, p, h, cnt, wk):
+            rt = h[:4]
+            if rt == b'WRLD' if wk is None else rt in (b'CELL', b'LAND'):
+                fl = _X508(h)
+                fk = cp.resolve(u32(h, 12), ms, pn)
+                if wk is None:
+                    sd = dict((subs := list(iter_subrecords(cp.read_record(fh, p, p + 24 + cnt, fl)[1]))))
+                    if b'WNAM' in sd and (sd.get(b'PNAM') or b'\x00')[0] & 1:
+                        skip.add(fk)
+                        return
+                    ed[fk] = cf(dec_l(sd[b'EDID'].rstrip(b'\x00'))) if b'EDID' in sd else ''
+                    push(parts, fk, ('W', fl & ~262144, sha256_json([dec_l(t) + sha256_bytes(v) for t, v in subs if t not in (b'OFST', b'MHDT')])))
+                elif wk not in skip: push(parts, wk, (dec_l(rt), *fk, fl & ~262144, sha256_bytes(fh.read(cnt))))
+        cp._grup_walk(f, head['start'], sz, on_rec, lambda h, wk: wk if wk is not None else (None if (gt_ := u32(h, 12)) == 0 and h[8:12] == b'WRLD'
+            else cp.resolve(_X508(h), ms, pn) if gt_ == 1 else False), None)
+    return [(wk, None, '') for wk in sorted(skip)] + [(wk, gs(ed, wk), sha256_json(rs)) for wk, rs in sitems(parts) if wk not in skip]
+
+def terrain_world_fingerprints(ctx, trees=None, *, exe_sha256='', options=None):
+    import modops_rules as mr
+    from modops_vfs_engine import bsa_inventory
+    tr = mr.scan(ctx) if trees is None else trees
+    found = mr.winners(mr.RULES['xlodgen'], tr)
+    lod_in = mr.inputs(ctx, {'files': r'lodsettings/[^/]+\.lod$', 'bsa': True, 'by_time': True}, tr)
+    lod_w = {k[12:-4] for k in lod_in if wraps(k, 'lodsettings/', '.lod')}
+    if amap(_X698, lod_in):
+        lod_w |= {nm[12:-4] for bk in lod_in if _X698(bk) and bk in found for r in try_or(lambda: bsa_inventory(sub2(found, bk, 0)), (), _E_OVS)
+            if wraps((nm := cfn(r)), 'lodsettings/', '.lod') and '/' not in nm[12:]}
+    ed_of = {}
+    per_w = {}
+    skip_w = set()
+    for n in uniq(cfl((*(__import__('modops').implicit_game_plugins(ctx) if _X48(ctx) else BASE_PLUGINS), *active_plugins_list(ctx.profile_dir)))):
+        if n in found:
+            ban((sums := mr._once('plugin', *(f := found[n])[:3], mr._groups, ctx, *f[3:5])[1]) is None, n)
+            if 'WRLD' in sums:
+                for wk, ed, ws in _WRLD_MEMO.get_or_compute(vp(f, 0), _parse_world_terrain):
+                    if ed is None: skip_w.add(wk) or per_w.pop(wk, None)
+                    elif wk not in skip_w: push(per_w, wk, (n, ws)) or (ed and ed_of.setdefault(wk, ed))
+    return {'global_terrain_fp': mr.digest(mr.inputs(ctx, {**mr.RULES['xlodgen'], 'types': ['LTEX', 'TXST_LAND']}, tr, options=options, exe=exe_sha256)),
+        'world_fps': {w: sha256_json(rs) for wk, rs in sitems(per_w) if (w := ed_of.get(wk, f'{wk[0]}:{wk[1]:x}')) and (not lod_w or w in lod_w)}}
+
+def reuse_clean_terrain_worlds(prev_out, work_out, clean_worlds):
+    want = cfs(clean_worlds)
+    for rel in ('meshes/terrain', 'textures/terrain'):
+        for d in (sdir(sr) if isd((sr := Path(prev_out, rel))) else ()):
+            if isd(d) and nsym(d) and ncf(d) in want:
+                mkdirs((dd := Path(work_out, rel, d.name)))
+                for f in sdir(d):
+                    if isf(f) and nsym(f) and nexi((dst := dd / f.name)): try_or(lambda: os.link(f, dst) or 1, 0, OSError) or shutil.copy2(f, dst)
+
 def build_lod_patch(ctx, order, visible, *, out_dir=None):
     import modops_conflict_patch as cp, modops_leveled as lv
     from modops_conflicts import stat_sha256
@@ -228,7 +288,7 @@ def build_lod_patch(ctx, order, visible, *, out_dir=None):
             return res('EMPTY', fp)
         if isf(esp_p) and g2(rec, 'files', LOD_PATCH_ESP) == sha256_bytes(esp_p.read_bytes()):
             return res('CURRENT', fp, _X306(rec), g0(rec, 'masters'))
-    meta = cp.scan_order(clean, visible)
+    meta = cp.scan_order(clean, visible, cache_dir=m2(ctx, 'modops/cache') if _X134(ctx) else None)
     pos = {cf(n): i for i, n in enumerate(clean)}
     by_r = {}
     items = []
@@ -258,7 +318,7 @@ def build_lod_patch(ctx, order, visible, *, out_dir=None):
                     for s, tg in ((OCCLUSION, 'MHDT'), (LOD_ESP, 'RNAM')):
                         if s in lh:
                             ds = rep_s(ds, rt, {tg}, dec_a(rof(s, rk), ot, {tg}))
-                    if OCCLUSION not in lh and nany((veq(x, 0, 'MHDT') for x in ds)) and (mh := dec_a(lr, ot, {'MHDT'})):
+                    if OCCLUSION not in lh and nany((_X149(x, 'MHDT') for x in ds)) and (mh := dec_a(lr, ot, {'MHDT'})):
                         ds = rep_s(ds, rt, {'MHDT'}, mh)
                 else:
                     ls = _X600(lr)

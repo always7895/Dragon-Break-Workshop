@@ -573,11 +573,13 @@ def gate(cand, runtime=RUNTIME):
         'contents_known') else 'BLOCKED_UNVERIFIED_SOURCE'
 
 def score(cand, current_id=None):
-    return W_QUALITY * min(3, max(0, gi0(cand, 'quality_tier'))) + round(W_CHT * min(1.0, max(0.0, float(g0(cand, 'cht_coverage'))))) + W_ESL * gb(cand,
+    qt = gi0(cand, 'quality_tier')
+    return W_QUALITY * (4 if qt == 4 else min(3, max(0, qt))) + round(W_CHT * min(1.0, max(0.0, float(g0(cand, 'cht_coverage'))))) + W_ESL * gb(cand,
         'esl') + W_SUPERSEDE * (current_id in gt(cand, 'supersedes')) + W_DEFECT * gi0(cand, 'known_defects') + W_SLOT * gi0(cand, 'full_slots')
 
 def rank(cand, current_id=None):
-    return (score(cand, current_id), max(3, gi0(cand, 'quality_tier')))
+    qt = gi0(cand, 'quality_tier')
+    return (score(cand, current_id) + W_QUALITY * (qt > 4), max(3, qt))
 
 @lru_cache(maxsize=4096)
 def _stems(text):
@@ -852,12 +854,13 @@ def audit_taxonomy_balance(entries, cfg=None):
         if sid:
             inc(sc, sid)
     tot = len(on) or 1
+    scale = max(1.0, (len(on) / 2500.0) ** 0.5)
     shares = {c: round(n / tot, 4) for c, n in cats.items()}
     return mk('schema total categories category_shares overweight_categories underweight_categories subcategories missing_subcategories thin_subcategories',
             'modops.taxonomy-balance.v1', len(on), cats, shares, {c: {'share': shares[c], 'max_share': q['max_share']} for c,
             q in quotas.items() if g0(shares, c) > q['max_share']}, {c: {'share': g0(shares, c), 'min_share': q['min_share']} for c,
             q in quotas.items() if g0(shares, c) < q['min_share']}, sc, [row[1] for row in subs if g0(sc, row[1]) == 0], [row[1] for row in subs if 0 < g0(sc,
-            row[1]) < row[3]])
+            row[1]) < int(round(row[3] * scale))])
 
 _HW_CEIL_M = _jl(
     '[["full","full","FULL_SLOTS",0],["light","light","LIGHT_SLOTS",0],["ref_handles","ref_handles","REF_HANDLES",1],'

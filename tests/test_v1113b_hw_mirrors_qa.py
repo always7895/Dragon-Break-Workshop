@@ -6,6 +6,8 @@ from fixture import FakeMO2, ROOT, ae, af, ain, at, md, po, put, rjson, rtxt, wj
 import modops_autogen as autogen, modops_combat_qa as cqa, modops_finalscan as fscan, modops_hardware as hw
 import modops_loggates as lg, modops_size as size, modops_sources as src, modops_toolpins as tpins
 import modops_uiqa as uiqa, modops_vfs_engine as vfs, modops_worldqa as wq
+import modops_models as _mm_mod
+_REAL_DETECT = _mm_mod.detect
 jl = json.loads
 
 
@@ -671,6 +673,138 @@ class TrackBCoordTests(FakeMO2, unittest.TestCase):
             at("QuestMod.seq" in sr_dry["seq_files"] and not (self.mo2 / "mods" / vfs.SEQ_MOD).exists())
         finally:
             self.ctx.dry = False
+
+    def test_v1114_models_translate_archive_and_fomod_gaps(self):
+        import zipfile, modops, modops_model_translate as mt, modops_models as mm
+        # 1. detect() tolerates custom listening ports from _own_port_engines() without KeyError and never hijacks System One port 9931
+        with po(mm, "_own_port_engines", {8781: "llamacpp", 9931: "llamacpp"}), \
+                po(mm, "_probe_ports", se=lambda ports, _pr: {p: getattr(p, "port", p) in (8781, 9931) for p in ports}), \
+                po(mm, "probe_local_models", se=lambda u, *_a, **_k: ["s1-only"] if ":9931" in u else ["m5-nano"]), \
+                po(mm, "_catalog_models", []), \
+                po(mm, "_settings", {}), \
+                po(mm, "skyrim_live", False), \
+                po(mm._hl, "vram_fence_active", False):
+            det = _REAL_DETECT()
+        af("error" in det)
+        p_llama = next(b for b in det["backends"] if b["name"] == "provider:llamacpp")
+        ae(("AVAILABLE", ["m5-nano"]), (p_llama["status"], p_llama["models"]))
+        with po(mm._hl, "vram_fence_active", True), po(mm, "skyrim_live", False), po(mm, "_port_open", False), po(mm, "_launch_argv", ["pwsh", "x.ps1"]):
+            ae("GPU_RESERVED_SKYRIM_LIVE", mm.ensure_executor_server("basalt")["reason"])
+        # 2. _choices() normalizes pi/harness:pi (preferring AVAILABLE) and translate_profile() auto-verifies agy canary / auto-wakes executor
+        pi_lst = {
+            "backends": [
+                {"name": "harness:pi", "status": "UNAVAILABLE", "reason": "LOCAL_PORT_CLOSED", "models": []},
+                {"name": "pi", "status": "AVAILABLE", "reason": "DOCUMENTED_NO_TOOLS", "models": ["local-basalt/m5"]},
+            ],
+            "jobs": {"translate": [{"backend": "harness:pi"}]},
+        }
+        ae([("pi", "", None)], list(mt._choices(pi_lst)))
+        unv_agy = {
+            "backends": [{"name": "agy", "status": "UNSAFE_TOOLS", "reason": "AGY_CANARY_NOT_VERIFIED", "models": []}],
+            "jobs": {"translate": [{"backend": "agy", "model": "gemini-4-neon-medium"}, {"backend": "pi"}]},
+        }
+        ok_pi = {
+            "backends": [
+                {"name": "agy", "status": "UNAVAILABLE", "reason": "SIGNED_OUT", "models": []},
+                {"name": "pi", "status": "AVAILABLE", "reason": "DOCUMENTED_NO_TOOLS", "models": ["local-basalt/m5"]},
+            ],
+            "jobs": {"translate": [{"backend": "agy", "model": "gemini-4-neon-medium"}, {"backend": "pi"}]},
+        }
+        events = []
+        dets = [unv_agy, {**unv_agy, "backends": [{"name": "agy", "status": "UNAVAILABLE", "reason": "SIGNED_OUT", "models": []}]}, ok_pi]
+        cat_p = self.base / "cat_v1114.json"
+        wjson(cat_p, {"scale": {"translate_batches_per_run": 1}})
+        tctx = SimpleNamespace(profile_dir=self.ctx.profile_dir, game=self.game, catalogue=cat_p, profile="ModOps-Main")
+        qplan = {
+            "learned": {}, "stale": set(), "completed": {}, "rules_id": "r1", "skipped_large": [],
+            "fixed": {}, "rejection_runs": {}, "enforced_index": {}, "dictionary": {}, "books": {},
+            "todo": [], "scan": SimpleNamespace(gaps=[]), "deferred": [], "batches": [], "ambiguous": {},
+            "state": {}, "state_path": self.ctx.profile_dir / "st.json",
+        }
+        with mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "0"}), \
+                po(mm, "detect", se=lambda **_k: dets.pop(0)), \
+                po(mm, "_resting", None), \
+                po(mm, "agy_isolation_canary", se=lambda *_a, **_k: events.append("canary") or {"status": "PASS"}), \
+                po(mm, "skyrim_live", False), \
+                po(mm._hl, "vram_fence_active", False), \
+                po(mm, "discover_launchers", [{"role": "executor"}, {"id": "basalt", "role": "executor"}]), \
+                po(mm, "ensure_executor_server", se=lambda tid: events.append(f"wake:{tid}") or {"ok": True}), \
+                po(mt, "_queue_plan", qplan), \
+                po(mt, "_save_rejections", None), \
+                po(mt, "_propose_recurring", 0):
+            res_tp = mt.translate_profile(tctx, report=lambda _m: None)
+        ae((["canary", "wake:basalt"], "COMPLETE"), (events, res_tp["status"]))
+        # Negative: VRAM fence active blocks auto-wake, and canary ModelGuardError/TIMEOUT never crash translate_profile
+        rests = []
+        with mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "0"}), \
+                po(mm, "detect", unv_agy), \
+                po(mm, "_resting", None), \
+                po(mm, "_rest", se=lambda *a: rests.append(a)), \
+                po(mm, "agy_isolation_canary", {"status": "UNSAFE_TOOLS", "reason": "TIMEOUT"}), \
+                po(mm, "skyrim_live", False), \
+                po(mm._hl, "vram_fence_active", True), \
+                po(mm, "ensure_executor_server", se=AssertionError("MUST_NOT_WAKE_UNDER_VRAM_FENCE")), \
+                po(mt, "sync_hand_dictionary", None):
+            res_fence = mt.translate_profile(tctx, report=lambda _m: None)
+        ae(("OFF", [("agy-check", "TIMEOUT", 21600)]), (res_fence["status"], rests))
+        with mock.patch.dict(os.environ, {"MODOPS_NO_MODEL_CONFIG": "0"}), \
+                po(mm, "detect", ok_pi | {"backends": [{"name": "agy", "status": "UNSAFE_TOOLS", "reason": "AGY_CANARY_NOT_VERIFIED", "models": []}, ok_pi["backends"][1]]}), \
+                po(mm, "_resting", None), \
+                po(mm, "agy_isolation_canary", se=mm.ModelGuardError("UNSAFE_TOOLS", "BOOM")), \
+                po(mt, "_queue_plan", qplan), \
+                po(mt, "_save_rejections", None), \
+                po(mt, "_propose_recurring", 0):
+            ae("COMPLETE", mt.translate_profile(tctx, report=lambda _m: None)["status"])
+        # 3. .rar file containing genuine ZIP magic extracts cleanly; non-archive .rar and Rar!+PK polyglot .zip fail ARCHIVE_MAGIC_MISMATCH; corrupt .zip raises BadZipFile
+        rar_zip = self.base / "misnamed.rar"
+        with zipfile.ZipFile(rar_zip, "w") as zf:
+            zf.writestr("meshes/spider.nif", b"NIFDATA")
+        modops._extract(rar_zip, out_rz := self.base / "out_rz")
+        ae(b"NIFDATA", (out_rz / "meshes/spider.nif").read_bytes())
+        put(bad_rar := self.base / "bad.rar", b"<html>nope</html>")
+        with self.assertRaisesRegex(modops.ModopsError, "ARCHIVE_MAGIC_MISMATCH"):
+            modops._extract(bad_rar, self.base / "out_bad")
+        put(poly_rar_zip := self.base / "evil.zip", b"Rar!\x1a\x07\x00" + b"\x00" * 32 + rar_zip.read_bytes())
+        with self.assertRaisesRegex(modops.ModopsError, "ARCHIVE_MAGIC_MISMATCH"):
+            modops._extract(poly_rar_zip, self.base / "out_poly")
+        put(corrupt_zip := self.base / "corrupt.zip", b"not a zip")
+        with self.assertRaises(zipfile.BadZipFile):
+            modops._extract(corrupt_zip, self.base / "out_corrupt")
+        # 4. _assemble_decided mixed-case destinations with absent fileDependency + 1-option dummy guide folder (and negative real missing 1-option payload)
+        fsrc = self.base / "fsrc"
+        put(fsrc / "01 A/Textures/a.dds", b"A")
+        put(fsrc / "02 B/textures/b.dds", b"B")
+        fxml = (
+            '<config><installSteps order="Explicit">'
+            '<installStep name="Guide"><optionalFileGroups order="Explicit">'
+            '<group name="Banner" type="SelectExactlyOne"><plugins order="Explicit">'
+            '<plugin name="Info"><files><folder source="no folder" destination=""/></files>'
+            '<typeDescriptor><type name="Optional"/></typeDescriptor></plugin>'
+            '</plugins></group></optionalFileGroups></installStep>'
+            '<installStep name="Main"><visible><dependencies><fileDependency file="Absent.esp" state="Missing"/></dependencies></visible>'
+            '<optionalFileGroups order="Explicit">'
+            '<group name="G1" type="SelectExactlyOne"><plugins order="Explicit">'
+            '<plugin name="Opt1"><files><file source="01 A/Textures/a.dds" destination="Textures/a.dds"/></files>'
+            '<typeDescriptor><type name="Optional"/></typeDescriptor></plugin></plugins></group>'
+            '<group name="G2" type="SelectExactlyOne"><plugins order="Explicit">'
+            '<plugin name="Opt2"><files><file source="02 B/textures/b.dds" destination="textures/b.dds"/></files>'
+            '<typeDescriptor><type name="Optional"/></typeDescriptor></plugin></plugins></group>'
+            '</optionalFileGroups></installStep></installSteps></config>'
+        )
+        put(fsrc / "fomod/ModuleConfig.xml", fxml)
+        md(fstg := self.base / "fstg")
+        absent = set()
+        ch = modops._assemble_decided(
+            fsrc, fstg, {}, {"name": "MixCase", "modid": 9, "fileid": 9, "curated": True}, None,
+            active_file=lambda r: False and absent.add(r) or (absent.add(r) or False),
+            installed_file=lambda _r: False, absent=absent,
+        )
+        ae((3, True, True), (len(ch), (fstg / "Textures/a.dds").is_file(), (fstg / "Textures/b.dds").is_file()))
+        fbad = self.base / "fbad"
+        put(fbad / "base.dds", b"X")
+        put(fbad / "fomod/ModuleConfig.xml", fxml.replace('source="no folder"', 'source="00 Data/MissingRealPayload"'))
+        with self.assertRaisesRegex(modops.ModopsError, "missing or linked payload"):
+            modops.assemble_fomod(fbad, self.base / "fbad_out", {}, {"name": "Broken1Opt", "curated": True})
 
 
 if __name__ == "__main__":

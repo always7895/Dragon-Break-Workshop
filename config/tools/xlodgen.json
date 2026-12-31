@@ -76,16 +76,16 @@
       }
     },
     {
-      "why": "4K screen: 1024 on LOD4 and LOD8, 512 further away.",
+      "why": "4K screen: 1024 on LOD4 and LOD8 diffuse, scaled normals on LOD8-32 for faster cold builds.",
       "values": {
         "TerrainDiffuseSizeLOD4": 1024,
         "TerrainDiffuseSizeLOD8": 1024,
         "TerrainDiffuseSizeLOD16": 512,
         "TerrainDiffuseSizeLOD32": 512,
         "TerrainNormalSizeLOD4": 1024,
-        "TerrainNormalSizeLOD8": 1024,
-        "TerrainNormalSizeLOD16": 512,
-        "TerrainNormalSizeLOD32": 512
+        "TerrainNormalSizeLOD8": "512",
+        "TerrainNormalSizeLOD16": "256",
+        "TerrainNormalSizeLOD32": "256"
       }
     },
     {
@@ -141,6 +141,15 @@
         "TerrainNormalBakeMaps": 1,
         "TerrainNormalBakeSpecs": 0,
         "TerrainVertexColorMultiplier": "1.00"
+      }
+    },
+    {
+      "why": "Skip baking unseen distant terrain quads on LOD8-32 while keeping full LOD4 near-field geometry.",
+      "values": {
+        "OptimizeUnseenLOD4": "0",
+        "OptimizeUnseenLOD8": "1",
+        "OptimizeUnseenLOD16": "1",
+        "OptimizeUnseenLOD32": "1"
       }
     },
     {

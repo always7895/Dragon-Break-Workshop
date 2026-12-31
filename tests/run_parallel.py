@@ -267,13 +267,22 @@ def _discover_module_targets(tests_dir, module_name, _temp_dir=""):
             return [[module_name]]
     shardable = []
     unshardable = []
+    weights = {}
     for name in classes:
         tests, hook, is_tc, opaque = _chain(tests_dir, module_name, name, index)
         if opaque:
             # A base the AST cannot see may bring tests or be the TestCase: never drop them by method-sharding.
             return [[module_name]]
         if is_tc and tests:
-            (unshardable if hook else shardable).extend(f"{module_name}.{name}.{m}" for m in tests)
+            cls_w = {
+                m.name: sum(1 for _ in ast.walk(m))
+                for m in classes[name].body
+                if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name.startswith("test")
+            }
+            for m in tests:
+                tid = f"{module_name}.{name}.{m}"
+                weights[tid] = cls_w.get(m, 10)
+                (unshardable if hook else shardable).append(tid)
     if not shardable:
         return [[module_name]]
     chunks = min(SHARD_MAX_CHUNKS, max(2, BATCH_WEIGHT_OVERRIDES.get(module_name, 10000) // 1200))
@@ -281,7 +290,16 @@ def _discover_module_targets(tests_dir, module_name, _temp_dir=""):
     shard_lim = 1 if one_per else (max(2, (len(shardable) + chunks - 1) // chunks) if is_heavy else SHARD_SIZE)
     if len(shardable) <= shard_lim:
         return [[module_name]]
-    targets = [shardable[i:i + shard_lim] for i in range(0, len(shardable), shard_lim)]
+    if is_heavy and not one_per:
+        n_b = max(2, (len(shardable) + shard_lim - 1) // shard_lim)
+        buckets = [[0, []] for _ in range(n_b)]
+        for tid in sorted(shardable, key=lambda t: (-weights.get(t, 10), t)):
+            b = min(buckets, key=lambda item: item[0])
+            b[0] += weights.get(tid, 10)
+            b[1].append(tid)
+        targets = [b[1] for b in buckets if b[1]]
+    else:
+        targets = [shardable[i:i + shard_lim] for i in range(0, len(shardable), shard_lim)]
     if unshardable:
         targets.append(unshardable)
     return targets
@@ -356,24 +374,58 @@ def changed_modules(tests_dir, base="HEAD"):
 
 
 _WORKER_CODE = (
-    "import contextlib, io, json, os, pathlib, sys, tempfile, traceback, unittest\n"
+    "import builtins, contextlib, importlib.machinery, io, json, os, pathlib, sys, tempfile, traceback, unittest\n"
     "from unittest import mock\n"
     "tdir, out_s = sys.argv[1], sys.stdout\n"
     "os.chdir(tdir)\n"
     "if tdir not in sys.path:\n"
     "    sys.path.insert(0, tdir)\n"
     "import fixture, modops_shared\n"
-    "for _p in sorted((pathlib.Path(tdir).parent / 'tools').glob('*.py')):\n"
-    "    __import__(_p.stem)\n"
     "base_env, base_path, base_mods = os.environ.copy(), sys.path[:], set(sys.modules)\n"
+    "_BASE_ENV = base_env.copy()\n"
     "stdlib_roots = frozenset(sys.stdlib_module_names)\n"
+    "_SYS_CTRS = frozenset((id(builtins.__dict__), id(sys.modules), id(sys.path), id(sys.meta_path), id(sys.argv)))\n"
     "snaps = {}\n"
-    "for mn, mod in list(sys.modules.items()):\n"
-    "    if mod is not None and (mn == 'fixture' or mn.startswith('modops')):\n"
-    "        md = mod.__dict__\n"
-    "        ctrs = {k: (type(v), v.copy()) for k, v in md.items() if not k.startswith('__') and type(v) in (dict, list, set)}\n"
-    "        vals = {k: v for k, v in md.items() if not k.startswith('__') and k not in ctrs}\n"
-    "        snaps[mn] = (set(md), ctrs, vals)\n"
+    "def _snap(mn):\n"
+    "    if mn in snaps or (mod := sys.modules.get(mn)) is None:\n"
+    "        return\n"
+    "    md = mod.__dict__\n"
+    "    ctrs = {k: (type(v), v.copy()) for k, v in md.items() if not k.startswith('__') and type(v) in (dict, list, set) and id(v) not in _SYS_CTRS and (type(v) is not dict or '__name__' not in v)}\n"
+    "    vals = {k: v for k, v in md.items() if not k.startswith('__') and k not in ctrs}\n"
+    "    snaps[mn] = (set(md), ctrs, vals)\n"
+    "    base_mods.add(mn)\n"
+    "for mn in list(sys.modules):\n"
+    "    if mn == 'fixture' or mn.startswith('modops'):\n"
+    "        _snap(mn)\n"
+    "_orig_find = importlib.machinery.PathFinder.find_spec\n"
+    "class _SnapLoader:\n"
+    "    def __init__(self, inner, mn):\n"
+    "        self._inner, self._mn = inner, mn\n"
+    "    def create_module(self, spec):\n"
+    "        return self._inner.create_module(spec) if hasattr(self._inner, 'create_module') else None\n"
+    "    def exec_module(self, mod):\n"
+    "        rc = getattr(modops_shared, '_REGISTERED_CACHES', None)\n"
+    "        n0 = len(rc) if isinstance(rc, list) else -1\n"
+    "        self._inner.exec_module(mod)\n"
+    "        if not mock._patch._active_patches and os.environ == _BASE_ENV:\n"
+    "            _snap(self._mn)\n"
+    "            if n0 >= 0 and (ss := snaps.get('modops_shared')) is not None and '_REGISTERED_CACHES' in ss[1]:\n"
+    "                rc_snap = ss[1]['_REGISTERED_CACHES'][1]\n"
+    "                for cb in rc[n0:]:\n"
+    "                    if cb not in rc_snap:\n"
+    "                        rc_snap.append(cb)\n"
+    "    def __getattr__(self, k):\n"
+    "        return getattr(self._inner, k)\n"
+    "class _SnapFinder:\n"
+    "    @classmethod\n"
+    "    def find_spec(cls, name, path=None, target=None):\n"
+    "        if name not in snaps and (name == 'fixture' or name.startswith('modops')):\n"
+    "            spec = _orig_find(name, path, target)\n"
+    "            if spec is not None and spec.loader is not None and not isinstance(spec.loader, _SnapLoader):\n"
+    "                spec.loader = _SnapLoader(spec.loader, name)\n"
+    "            return spec\n"
+    "        return None\n"
+    "sys.meta_path.insert(0, _SnapFinder)\n"
     "_KEEP_LRU = frozenset(('_han_tables', '_decode_stats', '_tables', '_qa_tables'))\n"
     "def _reset():\n"
     "    mock.patch.stopall()\n"
@@ -421,6 +473,7 @@ _WORKER_CODE = (
     "    buf = io.StringIO()\n"
     "    ok, ran, skipped = False, None, 0\n"
     "    os.environ['TEMP'] = os.environ['TMP'] = sub\n"
+    "    _BASE_ENV = os.environ.copy()\n"
     "    try:\n"
     "        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):\n"
     "            suite = unittest.defaultTestLoader.loadTestsFromNames(req['targets'])\n"

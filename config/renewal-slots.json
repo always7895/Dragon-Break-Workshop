@@ -77,385 +77,385 @@
       "id": "1.1",
       "category": "1 Fixes, engine and SKSE frameworks",
       "name": "Engine, Crash & Script Fixes",
-      "pattern": "\\b(?:engine fixes|bug fixes|scrambled|crash|fix(?:es)?|ussep|usmp|uosc|uscccp|latency|disk cache|loadaccel|faster)\\b",
+      "pattern": "\\b(?:engine fixes|bug ?fix(?:es)?|scrambled|crash|fix(?:es|ed)?|ussep|usmp|uosc|uscccp|latency|disk cache|loadaccel|faster|baked goods|micro[- ]?optimiz|recursion|jitter|flicker|memory|stutter|unpaused|decompression|actor limit|navmesh|bug|stability|performance|clean|revert|restore|correct)\\b",
       "min_target": 20
     },
     {
       "id": "1.2",
       "category": "1 Fixes, engine and SKSE frameworks",
       "name": "SKSE Libraries & Distributors",
-      "pattern": "\\b(?:address library|skypatcher|jcontainers|mcm helper|light placer|spid|kid|bos|base object swapper|model swapper|mergemapper|fuz ro|papyrus|powerof3|po3|oif|luma)\\b",
+      "pattern": "\\b(?:address library|skypatcher|jcontainers|mcm helper|light placer|spid|kid|bos|base object swapper|model swapper|mergemapper|fuz ro|papyrus|powerof3|powerofthree|po3|oif|object impact|luma|skse|commonlib|dll|extender|util(?:s|ities)?|framework|library|distributor|swapper|injector|dispatcher|consoleutil|mfg|scaleform|prisma|behavior data|payload|formlist|flm|keyword|animation queue|paired animation|dtry|container|script|hook|api|resource)\\b",
       "min_target": 15
     },
     {
       "id": "1.3",
       "category": "1 Fixes, engine and SKSE frameworks",
       "name": "Patch Hubs, CHT & Generated",
-      "pattern": "\\b(?:patch hub|cht|translation|generated|output|conflict patch|face forward|overlay)\\b",
+      "pattern": "\\b(?:patch hub|cht|translation|generated|output|conflict patch|face forward|overlay|patch(?:es)?|compatibility|consistency|integration|bridge|synthesis|compendium|bundle|addon|add-?on|settings? loader|merged|support|esl|zh[-_]?tw|traditional chinese|tweak|unification|combo|hub|aio)\\b",
       "min_target": 10
     },
     {
       "id": "2.1",
       "category": "2 UI, HUD, QoL",
       "name": "Core Menus, Inventory & MCM QoL",
-      "pattern": "\\b(?:skyui|quickloot|nordic ui|mcm|inventory|bestiary|btps|third person selection|i4|ocf|icon|wait menu|favorites|tween|cursor|font|which key)\\b",
+      "pattern": "^(?!.*\\b(?:truehud|hud|widget|wheeler|minimap|compass|crosshair|world map|fwmf|map marker|atlas|paper map|smoothcam|camera|photo mode|kontrol|gamepad|free ?cam)\\b).*\\b(?:skyui|quickloot|nordic ui|mcm|inventory|bestiary|btps|third person selection|i4|ocf|icon|wait menu|favorites|tween|cursor|font|which key|menu|interface|settings? loader|dialogue|barter|crafting|container|magic menu|sleep|level ?up|renam|search|sort|filter|auto read|read notes|book|blurbs?|loading screen|tooltip|description|modex|morehud|more informative|scaleform|dear diary|untarnished|edge ui|theme|skin|console|clear|notification|slider|configurable|ui|text|note|letter|scroll|spell|item|equip|favor|quick|auto|toggle|display|list|page|tab)\\b",
       "min_target": 15
     },
     {
       "id": "2.2",
       "category": "2 UI, HUD, QoL",
       "name": "HUD, Widgets, Wheels & Minimap",
-      "pattern": "\\b(?:truehud|hud|widget|wheeler|minimap|compass|oxygen|reticle|matter of time|bar|meter)\\b",
+      "pattern": "\\b(?:truehud|hud|widget|wheeler|minimap|compass|oxygen|reticle|matter of time|bar|meter|crosshair|floating|damage|health ?bar|stamina|magicka|boss ?bar|clock|time|status|buff|debuff|cooldown|indicator|subtitle|caption|radar|wheel|quick ?slot|detection|stealth|overlay|counter|alert|prompt|notification)\\b",
       "min_target": 10
     },
     {
       "id": "2.3",
       "category": "2 UI, HUD, QoL",
       "name": "World Maps, Markers & Journal",
-      "pattern": "\\b(?:world map|fwmf|map marker|atlas|journal|local map|paper map)\\b",
+      "pattern": "\\b(?:world map|fwmf|map marker|atlas|journal|local map|paper map|map|waypoint|fast travel|clear those locations|quest log|tracker|completionist|cartograph|beacon|location|discover|marker|road)\\b",
       "min_target": 8
     },
     {
       "id": "2.4",
       "category": "2 UI, HUD, QoL",
       "name": "Camera, Controls & Photo Mode",
-      "pattern": "\\b(?:directional movement|smoothcam|camera|photo mode|kontrol|hotkey|gamepad|aiming)\\b",
+      "pattern": "\\b(?:directional movement|smoothcam|camera|photo mode|kontrol|hotkey|gamepad|aiming|zoom|fov|free ?cam|first person|third person|1st person|3rd person|head ?track|lock-?on|controller|mouse|keybind|input|toggle|screenshot|cinematic|conversation|scroll|deadzone|sensitivity|key|button|control|sprint|walk|look|view|rotate|pan|tilt)\\b",
       "min_target": 8
     },
     {
       "id": "3.1",
       "category": "3 Textures: landscape, architecture, clutter",
       "name": "Base Mesh, SMIM & True PBR Foundations",
-      "pattern": "\\b(?:smim|vanilla pbr|high poly project|pgpatcher|parallaxgen|base mesh|aio.*pbr)\\b",
+      "pattern": "^(?!.*\\b(?:dyndolod|texgen|xlodgen|lods?|billboards?|occlusion)\\b).*\\b(?:smim|vanilla pbr|high poly project|pgpatcher|parallaxgen|base mesh|aio.*pbr|pbr.*aio|assorted mesh|skyrim 202x|static mesh|mesh(?:es)? improvement|project clarity|skyland aio)\\b",
       "min_target": 6
     },
     {
       "id": "3.2",
       "category": "3 Textures: landscape, architecture, clutter",
       "name": "Landscape, Terrain, Snow & Roads",
-      "pattern": "\\b(?:landscape|terrain|snow|road|mountain|rock|cave|ice|glacier|coast|ground|dirt|mud)\\b",
+      "pattern": "^(?!.*\\b(?:dyndolod|texgen|xlodgen|lods?|billboards?|occlusion)\\b).*\\b(?:landscape|terrain|snow|road|mountain|rock|cave|ice|glacier|coast|ground|dirt|mud|soil|sand|ash|volcanic|tundra|marsh|swamp|mine|cliff|boulder|pebble|gravel|cobble|pathway|trail|stone|icicle|moss|shore|riverbed|ravine|fjord|quarry|lava|crater|geysers?|sulfur)\\b",
       "min_target": 15
     },
     {
       "id": "3.3",
       "category": "3 Textures: landscape, architecture, clutter",
       "name": "Cities, Farmhouses, Forts & Ruins",
-      "pattern": "\\b(?:whiterun|solitude|riften|windhelm|markarth|farmhouse|fort|ruin|nordic|dwemer|castle|volkihar|sovngarde|apocrypha|cairn|arch|statue|bridge|temple|wall|door|fyx)\\b",
+      "pattern": "^(?!.*\\b(?:dyndolod|texgen|xlodgen|lods?|billboards?|occlusion)\\b).*\\b(?:whiterun|solitude|riften|windhelm|markarth|farmhouse|fort|ruin|nordic|dwemer|castle|volkihar|sovngarde|apocrypha|cairn|arch|statue|bridge|temple|wall|door|fyx|falkreath|morthal|dawnstar|winterhold|riverwood|rorikstead|ivarstead|dragon bridge|helgen|solstheim|raven rock|tel mithryn|high hrothgar|sky haven|college|palace|keep|tower|mill|inn|tavern|house|hall|manor|shack|cabin|barrow|tomb|crypt|dungeon|shrine|altar|gate|fence|pillar|window|roof|floor|tile|brick|beam|post|dock|pier|lighthouse|city|town|village|settlement|market|stall|well|forge|smelter|sawmill|stable|ship|boat|wreck|fresco|mosaic|imperial|stockade|wooden|plank|stair|balcony|courtyard|sewer|canal|cathedral|monument|obelisk|totem|archway|hearth|fireplace|chimney)\\b",
       "min_target": 25
     },
     {
       "id": "3.4",
       "category": "3 Textures: landscape, architecture, clutter",
       "name": "Furniture, Clutter, Food & Props",
-      "pattern": "\\b(?:clutter|furniture|table|chair|bench|barrel|crate|pot|bowl|food|potion|book|rug|banner|sign|candle|lantern|coin|chest|sack|halffaces|hfs|elsopa|js |rally)\\b",
+      "pattern": "^(?!.*\\b(?:dyndolod|texgen|xlodgen|lods?|billboards?|occlusion)\\b).*\\b(?:clutter|furniture|table|chair|bench|barrel|crate|pot|bowl|food|potion|book|rug|banner|sign|candle|lantern|coin|chest|sack|halffaces|hfs|elsopa|js |rally|bed|bedroll|pelt|hide|cowhide|bone|skull|horn|tusk|bag|satchel|notice board|anvil|cart|wagon|tent|camp|ore|vein|ingot|gem|soul gem|scroll|quill|ink|letter|note|painting|tapestry|flag|key|lock|chain|rope|bucket|basket|jar|bottle|goblet|cup|mug|plate|silverware|bread|cheese|meat|fish|sweetroll|pie|apple|herb|ingredient|web|egg|nest|cocoon|blood|coal|firewood|hay|straw|leather|cloth|fabric|wool|linen|silk|coffin|urn|brazier|chandelier|sconce|torch|lamp|bellows|grindstone|workbench|tanning|enchanting|alchemy|ring|amulet|axe|sword|bow|shield|weapon|armor|armour|staff|dagger|crown|circlet|mask|helm|boot|glove|robe|cloak|shroud|executioner|block|millstone|platter|dish|spoon|fork|knife|tankard|flagon|keg|cask|shelf|wardrobe|drawer|desk|throne|carpet|curtain|pillow|blanket|haystack|woodpile|cage|gallows|target|dummy|mannequin|rack|plaque|display|stand|case|trophy|box|strongbox|pouch|purse|jewelry|necklace|dragon claw|elder scroll|black book|barenziah|paragon|lexicon|centurion|dynamo|spider|pbr|complex material|parallax|high poly|retexture|4k|2k|8k|hd|remake|remastered|replacer|mesh(?:es)?|textures?|kanjs|ren'?s|praedy|wizkid|skyland|tomato|vanaheimr|johnrose|wskeever|xavbio|cathedral|rustic|gamwich|frankly|amidianborn)\\b",
       "min_target": 30
     },
     {
       "id": "3.5",
       "category": "3 Textures: landscape, architecture, clutter",
       "name": "LOD Models, Billboards & Outputs",
-      "pattern": "\\b(?:dyndolod|texgen|xlodgen|lod|billboard|occlusion|erm)\\b",
+      "pattern": "\\b(?:dyndolod|texgen|xlodgen|lods?|billboards?|occlusion|erm|distant|hybrid|srg|acmos)\\b",
       "min_target": 6
     },
     {
       "id": "4.1",
       "category": "4 Lighting, weather, water, sky",
       "name": "Shaders, Upscaling & HDR",
-      "pattern": "\\b(?:community shaders|theo.?s render|sky sync|hdr|cubemap|shader|dlss|upscal|post.?process)\\b",
+      "pattern": "\\b(?:community shaders|theo.?s render|sky sync|hdr|cubemap|shader|dlss|upscal|post.?process|reshade|lut|tonemap|ibl|ssgi|ssao|skylight|subsurface|translucency|frame gen|fsr|xess|dlaa|taa|anti-?alias|enb|evlas|render|pipeline|reflection|specular|parallax)\\b",
       "min_target": 5
     },
     {
       "id": "4.2",
       "category": "4 Lighting, weather, water, sky",
       "name": "Lighting, Light Placer & Fire",
-      "pattern": "\\b(?:lux|cs light|light placer|embers|fire|flame|torch|candle|lantern|brazier|particle|window|hearth)\\b",
+      "pattern": "\\b(?:lux|cs light|light placer|embers|fire|flame|torch|candle|lantern|brazier|particle|window|hearth|light(?:s|ing)?|glow(?:ing)?|shadow|lamp|sconce|chandelier|campfire|bonfire|furnace|lava|magma|spark|ash|interior|exterior|sunlight|moonlight|godray|ray|volumetric|bloom|flare|luminous|oil|burn|bright|dark|illuminat)\\b",
       "min_target": 12
     },
     {
       "id": "4.3",
       "category": "4 Lighting, weather, water, sky",
       "name": "Weather, Fog, Clouds & Rain",
-      "pattern": "\\b(?:weather|azurite|fog|cloud|rain|storm|wind|rainbow|r\\.a\\.s\\.s|wetness|splash)\\b",
+      "pattern": "\\b(?:weather|azurite|fog|cloud|rain|storm|wind|rainbow|r\\.a\\.s\\.s|wetness|splash|mist|haze|snow(?:fall|storm)?|blizzard|hail|drizzle|lightning|thunder|puddle|wet|climate|overcast|breeze|gust|dust|mote|obsidian|cathedral|vivid|dolomite|wander|solstice|autumn|winter|atmosphere|ambient)\\b",
       "min_target": 10
     },
     {
       "id": "4.4",
       "category": "4 Lighting, weather, water, sky",
       "name": "Water, Sky, Stars & Spell VFX",
-      "pattern": "\\b(?:water|sea|waterfall|sky|moon|star|galaxy|aurora|sun|frost|vfx|spark|smoke|steam|magic.*fx|fec)\\b",
+      "pattern": "\\b(?:water|sea|waterfall|sky|moon|star|galaxy|aurora|sun|frost|vfx|spark|smoke|steam|magic.*fx|fec|ice|floe|glacier|wave|foam|ripple|river|lake|ocean|stream|pond|skybox|nebula|constellation|eclipse|dawn|dusk|sunset|sunrise|twilight|night|rune|spell|magic|shock|ward|enchant|soul gem|wing|fairy|wisp|firefly|breath|blood|impact|effect|fx|visual|dragon|weapon|animated|trail|aura|projectile|mesh|texture|4k|2k|pbr|retexture|replacer)\\b",
       "min_target": 15
     },
     {
       "id": "5.1",
       "category": "5 Flora, trees, grass",
       "name": "Trees, Forests & 3D Tree LODs",
-      "pattern": "\\b(?:tree|forest|wild lands|notwl|ulvenwald|bark|pine|maple|juniper|willow|birch|aspen|blubbo)\\b",
+      "pattern": "^(?!.*\\b(?:seasons?|seasonal|unfrozen|autumn|winter|spring|summer|biome)\\b).*\\b(?:tree|forest|wild lands|notwl|ulvenwald|bark|pine|maple|juniper|willow|birch|aspen|blubbo|stump|log|lumber|firewood|wood|branch|root|leaf|leaves|foliage|canopy|sapling|cedar|spruce|oak|fir|yew|cypress|redwood|alder|rowan|driftwood|grove|glade|happy little|nature|falkreath|rift|reach|dead tree|fallen tree|woods|timber|trunk)\\b",
       "min_target": 10
     },
     {
       "id": "5.2",
       "category": "5 Flora, trees, grass",
       "name": "Grass Overhauls & Grass Cache",
-      "pattern": "\\b(?:grass|floral fields|ngio|veydosebrom|folkvangr|verdant)\\b",
+      "pattern": "^(?!.*\\b(?:seasons?|seasonal|unfrozen|autumn|winter|spring|summer|biome)\\b).*\\b(?:grass|floral fields|ngio|veydosebrom|folkvangr|verdant|skoglendi|meadow|lawn|turf|field|pasture|weed|sedge|groundcover|precache|cache)\\b",
       "min_target": 6
     },
     {
       "id": "5.3",
       "category": "5 Flora, trees, grass",
       "name": "Wild Flora, Flowers, Fungi & Crops",
-      "pattern": "\\b(?:flora|plant|flower|mushroom|fungi|fern|shrub|ivy|moss|crop|wheat|cabbage|nirnroot|deathbell|lavender|thicket|clover)\\b",
+      "pattern": "^(?!.*\\b(?:seasons?|seasonal|unfrozen|autumn|winter|spring|summer|biome)\\b).*\\b(?:flora|plant|flower|mushroom|mushrooms|fungi|fern|shrub|ivy|moss|crop|wheat|cabbage|nirnroot|deathbell|lavender|thicket|clover|toadstool|spore|vine|creeper|reed|cattail|lily|kelp|seaweed|coral|lichen|briar|thistle|nightshade|canis|jazbay|snowberry|cotton|dragon.?s tongue|creep cluster|gourd|leek|potato|tomato|garlic|pumpkin|apple|berr(?:y|ies)|bush(?:es)?|hedge|bramble|herb|ingredient|alchemy|botany|garden|greenhouse|orchard|planter|harvest|vegetation|drjacopo|mari'?s|rally'?s|waterplant|barnacle|clam|3d|pbr|retexture|4k|2k|hd|mesh|replacer|overhaul|bos|spid|remastered|improved|better)\\b",
       "min_target": 15
     },
     {
       "id": "5.4",
       "category": "5 Flora, trees, grass",
       "name": "Seasons & Biome Integration",
-      "pattern": "\\b(?:season|seasonal|unfrozen|autumn|winter|spring|biome)\\b",
+      "pattern": "\\b(?:season|seasonal|unfrozen|autumn|winter|spring|summer|biome|fall|thaw|bloom|snowy|icy|iceberg|frost|solstheim|ashland|swamp|marsh|tundra|climate|regional|ecosystem|mist)\\b",
       "min_target": 5
     },
     {
       "id": "6.1",
       "category": "6 NPC and creature appearance, AI, behaviour",
       "name": "Bodies, Skeletons, Skin & Physics",
-      "pattern": "\\b(?:cbbe|3ba|himbo|hdt|fsmp|smp|xpmsse|xp32|skeleton|bodyslide|racemenu|cbpc|skin|bnp|body)\\b",
+      "pattern": "^(?!.*\\b(?:child(?:ren)?|orphan|adoption|fish|underwater|marine|aquatic|mudcrab|horker|slaughterfish|whale|shark)\\b).*\\b(?:cbbe|3ba|himbo|hdt|fsmp|smp|xpmsse|xp32|skeleton|bodyslide|racemenu|cbpc|skin|bnp|body|ub[ep]|bhunp|unp|morph|tattoo|complexion|muscle|feet|foot|hand|nail|physics|jiggle|collision|bone|rig|high poly head|hph|cotr|freckles|wrinkle|sweat|tan)\\b",
       "min_target": 10
     },
     {
       "id": "6.2",
       "category": "6 NPC and creature appearance, AI, behaviour",
       "name": "Faces, Hair, Eyes & Expressions",
-      "pattern": "\\b(?:hair|eye|beard|brow|face|facial|lip|expression|smile|teeth|mouth|warpaint|scar)\\b",
+      "pattern": "^(?!.*\\b(?:child(?:ren)?|orphan|adoption|fish|underwater|marine|aquatic|creature|monster|animal|mihail|4thunknown|dragon|horse|mount)\\b).*\\b(?:hair|eye|beard|brow|face|facial|lip|expression|smile|teeth|mouth|warpaint|scar|wig|eyebrow|eyelash|iris|pupil|fang|tusk|horn|ear|tail|feather|makeup|lipstick|blush|tint|facetint|facegen|head|portrait|mfg|blink|emotion|mood)\\b",
       "min_target": 10
     },
     {
       "id": "6.3",
       "category": "6 NPC and creature appearance, AI, behaviour",
       "name": "Adult NPC Visual Overhauls",
-      "pattern": "\\b(?:easynpc|modpocalypse|faithful faces|children of the|npc overhaul|nithi|pandorable|kalilies|bijin|resplendent|overhaul.*npc)\\b",
+      "pattern": "^(?!.*\\b(?:child(?:ren)?|orphan|adoption|ai overhaul|more to say|lines expansion|guard dialogue|rdo|dialogue|chatty|reaction|creature|monster|animal|mihail|4thunknown|dragon|horse|mount|wolf|bear|bird|dog|cat|fish|underwater|marine|aquatic)\\b).*\\b(?:easynpc|modpocalypse|faithful faces|children of the|npc overhaul|nithi|pandorable|kalilies|bijin|resplendent|overhaul.*npc|makeover|visual|beauty|appearance|women|men|males?|females?|citizens?|guards?|bandits?|mages?|priests?|merchants?|bards?|jarls?|housecarls?|companions?|dawnguard|volkihar|thieves|brotherhood|college|stormcloak|imperial|thalmor|nord|dunmer|altmer|bosmer|redguard|breton|khajiit|argonian|orc|serana|lydia|aela|mjoll|ysolda|frea|elisif|astrid|cicero|ulfric|tullius|delphine|esbern|balgruuf|northbourne|courageous|pride of skyrim|dibella'?s blessing|sons of nirn|tragedian|coldsun|pan'?s|diverse|diversity|refined|reimagined|npc)\\b",
       "min_target": 15
     },
     {
       "id": "6.4",
       "category": "6 NPC and creature appearance, AI, behaviour",
       "name": "Child NPC Visuals & Adoption",
-      "pattern": "\\b(?:rs children|simple children|child(?:ren)?|kid|kids|adoption|hearthfire multiple)\\b",
+      "pattern": "\\b(?:rs children|simple children|child(?:ren)?|kid|kids|adoption|hearthfire multiple|orphan|boy|girl|bab(?:y|ies)|youth|teen|urchin|honorhall|bairn|prince and the pauper|tk children|babette|lucia|sofie|blaise|alesan|braith|lars|aventus|mila|dorthe|frodnar|sissel)\\b",
       "min_target": 5
     },
     {
       "id": "6.5",
       "category": "6 NPC and creature appearance, AI, behaviour",
       "name": "NPC Routine AI & Social Dialogue",
-      "pattern": "\\b(?:ai overhaul|more to say|lines expansion|guard dialogue|rdo|sleeping|chatty|echoes of oblivion|stallholder|npc.*ai|reaction)\\b",
+      "pattern": "^(?!.*\\b(?:fish|underwater|marine|aquatic|mihail|4thunknown|creature|monster|animal|dragon|horse|mount|wolf|bear|troll|draugr|spider)\\b).*\\b(?:ai overhaul|more to say|lines expansion|guard dialogue|rdo|sleeping|chatty|echoes of oblivion|stallholder|npc.*ai|reaction|ai\\b|behaviou?r|routine|schedule|dialogue|conversation|talk|chat|greet|comment|banter|line|voice|speech|social|tavern|inn|sandbox|crowd|citizen|villager|traveler|patrol|flee|run for your lives|populated|relationship|friendship|marriage|spouse|collision|bump|scene|gossip|rumor|immersive|follower|companion|service|merchant)\\b",
       "min_target": 12
     },
     {
       "id": "6.6",
       "category": "6 NPC and creature appearance, AI, behaviour",
       "name": "Land Creatures, Wildlife & Monsters",
-      "pattern": "\\b(?:mihail|4thunknown|creature|monster|animal|fluffworks|skytest|wolf|bear|troll|draugr|spider|giant|mammoth|sabre|deer|fox|bird|butterfly|grahl|ghoul|goblin|golem)\\b",
+      "pattern": "^(?!.*\\b(?:underwater|depths of skyrim|sea of spirits|fish|salmon|slaughterfish|horker|mudcrab|whale|shark|marine|aquatic|crab|clam|oyster|barnacle|dolphin|walrus|seal|otter|dreugh)\\b).*\\b(?:mihail|4thunknown|creature|monster|animal|fluffworks|skytest|wolf|wolves|bear|troll|draugr|spider|giant|mammoth|sabre|deer|fox|bird|butterfly|grahl|ghoul|goblin|golem|dragon|horse|mount|pony|steed|chocobo|elk|stag|moose|goat|cow|bull|ox|chicken|rooster|hen|pig|boar|sheep|ram|rabbit|hare|rat|skeever|dog|hound|husky|cat|feline|bat|owl|hawk|eagle|crow|raven|seagull|duck|goose|swan|pheasant|bee|moth|insect|bug|beetle|firefly|frog|toad|snake|lizard|turtle|chaurus|falmer|spriggan|hagraven|wispmother|atronach|daedra|dremora|scamp|clannfear|daedroth|ogrim|xivilai|lich|skeleton|zombie|undead|vampire|werewolf|werebear|gargoyle|netch|silt strider|guar|kagouti|alit|cliff racer|ash hopper|riekling|lurker|seeker|dwemer|automaton|centurion|sphere|construct|minotaur|ogre|imp|wraith|ghost|spectre|shade|pet|summon|wildlife|fauna|predator|prey|herd|pack|flock|swarm|repopulate|fluffy|fur|4k|2k|pbr|retexture|hd|replacer|overhaul)\\b",
       "min_target": 20
     },
     {
       "id": "6.7",
       "category": "6 NPC and creature appearance, AI, behaviour",
       "name": "Underwater, Marine & Aquatic Wildlife",
-      "pattern": "\\b(?:underwater|depths of skyrim|sea of spirits|fish|salmon|slaughterfish|horker|mudcrab|whale|shark|marine|aquatic|kelp|coral)\\b",
+      "pattern": "\\b(?:underwater|depths of skyrim|sea of spirits|fish|salmon|slaughterfish|horker|mudcrab|whale|shark|marine|aquatic|kelp|coral|crab|clam|oyster|barnacle|sea|ocean|coast|shore|river|lake|angler|trout|carp|pike|bass|cod|perch|eel|squid|octopus|jellyfish|starfish|urchin|dolphin|walrus|seal|otter|dreugh)\\b",
       "min_target": 8
     },
     {
       "id": "7.1",
       "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
       "name": "Core Combat, Stamina, Poise & Gore",
-      "pattern": "\\b(?:precision|poise|dodge|dismember|sanguine|decapitat|impact|unblockable|blade and blunt|valhalla|parry|block|stamina|gore|combat overhaul)\\b",
+      "pattern": "^(?!.*\\b(?:mounted|horse|riding|saddle|creature anim|dragon|giant|troll|wolf|bear|werewolf|vampire lord|gargoyle|sabre cat)\\b).*\\b(?:precision|poise|dodge|dismember|sanguine|decapitat|impact|unblockable|blade and blunt|valhalla|parry|block|stamina|gore|combat overhaul|combat|attack|power attack|hitstop|stagger|recoil|knockback|knockdown|ragdoll|death|killmove|finisher|execution|blood|wound|injury|bleed|crit|critical|deflect|riposte|counter|bash|clash|locational|damage|reach|archery|brawl|unarmed|martial|kick|punch|backstab|tactical|aggression)\\b",
       "min_target": 12
     },
     {
       "id": "7.2",
       "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
       "name": "Behavior Engines, Movesets & SCAR",
-      "pattern": "\\b(?:pandora|open animation replacer|\\boar\\b|bfco|scar|moveset|payload|amr|animation motion|for honor|elden|katana|scythe|twinblade|rapier|quarterstaff)\\b",
+      "pattern": "^(?!.*\\b(?:mounted|horse|riding|saddle|creature anim|dragon|giant|troll|wolf|bear|werewolf|vampire lord|gargoyle|sabre cat|first person|1st[- ]?person|cfpao|sigma|jellyfish|parkour|clamber|underdog|sprint|locomotion|idle|swim|jump|walk|run|sneak|sit|sleep|eat|drink|pray|dance|emote)\\b).*\\b(?:pandora|open animation replacer|\\boar\\b|bfco|scar|moveset|payload|amr|animation motion|for honor|elden|katana|scythe|twinblade|rapier|quarterstaff|\\bdar\\b|sword|greatsword|axe|battleaxe|mace|warhammer|hammer|dagger|spear|halberd|pike|lance|glaive|polearm|club|flail|whip|claw|bow|crossbow|staff|staves|magic|cast(?:ing)?|spell|shout|one[- ]?hand|two[- ]?hand|1h\\b|2h\\b|dual|shield|verolevi|kg |adxp|mco|combo|stance|equip|unequip|sheath|draw|holster|ied|behavior|nemesis|fnis|tk dodge|dmco|skysa|hkx|cata\\b|weapon|scimitar)\\b",
       "min_target": 20
     },
     {
       "id": "7.3",
       "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
       "name": "1st-Person, Locomotion & Idles",
-      "pattern": "\\b(?:sigma|jellyfish|cfpao|first person|parkour|clamber|underdog|sprint|locomotion|vanargand|leviathan|goetia|idle|swim|jump|walk|run|sneak.*anim)\\b",
+      "pattern": "^(?!.*\\b(?:mounted|horse|riding|saddle|creature anim|dragon|giant|troll|wolf|bear|werewolf|vampire lord|gargoyle|sabre cat)\\b).*\\b(?:sigma|jellyfish|cfpao|first person|parkour|clamber|underdog|sprint|locomotion|vanargand|leviathan|goetia|idle|swim|jump|walk|run|sneak|1st[- ]?person|3rd[- ]?person|third[- ]?person|camera|movement|motion|jog|crouch|stealth|roll|evade|step|sidestep|dash|land(?:ing)?|fall(?:ing)?|climb|vault|mantle|wade|sit(?:ting)?|chair|bench|sleep|bed|eat|drink|craft|smith|forge|mine|chop|read|book|write|pray|kneel|salute|wave|dance|emote|gesture|torch|lantern|interact|open|loot|harvest|pick|lockpick|turn|pivot|lean|head|look|female|male|catwalk|feminine|masculine|merchant|bard|guard|injured|exhausted|cold|rain|wind|underwater|aim|vertical|bob|sway|inertia|transition|anim(?:ation)?s?)\\b",
       "min_target": 20
     },
     {
       "id": "7.4",
       "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
       "name": "Creature, Dragon & Mounted Combat",
-      "pattern": "\\b(?:mounted|horse|riding|saddle|creature anim|dragon.*anim|werewolf.*anim|vampire.*anim|gargoyle|sabre cat.*anim)\\b",
+      "pattern": "\\b(?:mounted|horse|riding|saddle|creature anim|dragon|werewolf|vampire|gargoyle|sabre cat|mount|steed|equestrian|gallop|trot|canter|reins|dismount|wyrm|giant|troll|wolf|wolves|bear|spider|draugr|falmer|chaurus|spriggan|hagraven|atronach|daedra|dremora|mammoth|sabre|skeever|mudcrab|horker|centurion|riekling|lurker|netch|werebear|lich|skeleton|animal|beast|monster|creature|wings?|fly|flight)\\b",
       "min_target": 10
     },
     {
       "id": "8.1",
       "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
       "name": "Perks, Skills & Leveling",
-      "pattern": "\\b(?:adamant|hand to hand|perk|skill|uncapper|experience|leveling|fury)\\b",
+      "pattern": "^(?!.*\\b(?:spell.?craft|sorcerer|scroll|staves|staff|tome|grimoire|enchant|soul gem|crime|bounty|prison|jail|reputation|stealth|sneak|lockpick|pickpocket)\\b).*\\b(?:adamant|hand to hand|perk|skill|uncapper|experience|leveling|fury|class|attribute|stat|xp\\b|level|train(?:er|ing)?|mastery|proficiency|progression|uncap|respec|legendary|character creation|alternate perspective|alternate start)\\b",
       "min_target": 6
     },
     {
       "id": "8.2",
       "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
       "name": "Magic, Spells & Distribution",
-      "pattern": "\\b(?:mysticism|triumvirate|spell|magic|darenii|kittytail|necrom|natura|abyss|arcane|desecration|stellaris|vulcano|arclight|bloodmoon|inquisition|lunaris|tacticast|conjuration)\\b",
+      "pattern": "^(?!.*\\b(?:spell.?craft|sorcerer|scroll|staves|staff|tome|grimoire|transcrib|inscrib|scribe|enchant|soul gem|disenchant)\\b).*\\b(?:mysticism|triumvirate|spell|magic|darenii|kittytail|necrom|natura|abyss|arcane|desecration|stellaris|vulcano|arclight|bloodmoon|inquisition|lunaris|tacticast|conjuration|destruction|restoration|alteration|illusion|mystic|fire|frost|shock|lightning|shadow|holy|sun|necromanc|summon|bound|ward|cloak|rune|telekinesis|teleport|portal|mark|recall|levitat|heal|ritual|magicka|mana|cast|wizard|mage|sorcer|warlock|druid|cleric|paladin|pyromanc|cryomanc|electromanc|hemomanc|chronomanc)\\b",
       "min_target": 15
     },
     {
       "id": "8.3",
       "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
       "name": "Spellcrafting, Scrolls & Staves",
-      "pattern": "\\b(?:spell.?craft|sorcerer|scroll|staves|staff|tome|grimoire)\\b",
+      "pattern": "\\b(?:spell.?craft|sorcerer|scroll|staves|staff|tome|grimoire|transcrib|inscrib|scribe|calligraph|research|lectern|wand|rod|scepter|catalyst|parchment|ink|quill|arachnomanc)\\b",
       "min_target": 5
     },
     {
       "id": "8.4",
       "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
       "name": "Alchemy, Potions & Poisons",
-      "pattern": "\\b(?:apothecary|alchemy|potion|poison|ingredient|tolerance|herbal)\\b",
+      "pattern": "\\b(?:apothecary|alchemy|potion|poison|ingredient|tolerance|herbal|alchemist|cauldron|mortar|pestle|elixir|tonic|philter|draught|brew|distill|extract|vial|flask|bottle|herb|reagent|antidote|disease|venom|toxin|acid|oil|salve|balm|poultice|bandage|medicine|skooma|moon sugar|drug|addiction|toxicity)\\b",
       "min_target": 6
     },
     {
       "id": "8.5",
       "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
       "name": "Enchanting & Soul Gems",
-      "pattern": "\\b(?:thaumaturgy|enchant|soul gem|disenchant)\\b",
+      "pattern": "\\b(?:thaumaturgy|enchant(?:ing|ment|ed|er)?|soul gem|disenchant|soul|gem|black star|azura|recharge|charge|runic|sigil|glyph|imbu|infus|artificer|relinquish)\\b",
       "min_target": 5
     },
     {
       "id": "8.6",
       "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
       "name": "Smithing, Tempering & Durability",
-      "pattern": "\\b(?:smithing|temper|durability|honed metal|forge|smelt|mining|craft|degrad|repair)\\b",
+      "pattern": "\\b(?:smithing|temper|durability|honed metal|forge|smelt|mining|craft|degrad|repair|blacksmith|anvil|grindstone|workbench|tanning|ore|vein|ingot|metal|leather|tailor|salvage|breakdown|meltdown|recycle|sharpen|whetstone|wear|tear|blueprint|schematic|recipe|jewelcraft|fletch|carpentr|woodwork)\\b",
       "min_target": 6
     },
     {
       "id": "8.7",
       "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
       "name": "Economy, Trade, Currency & Loot",
-      "pattern": "\\b(?:trade|barter|c\\.o\\.i\\.n|economy|vendor|gold|merchant|loot|container|treasure|economy)\\b",
+      "pattern": "\\b(?:trade|barter|c\\.o\\.i\\.n|economy|vendor|gold|merchant|loot|container|treasure|septim|coin|money|bank|tax|rent|mortgage|loan|invest|business|shop|store|market|auction|stall|price|cost|value|sell|buy|reward|salary|wage|scarcity|less\\b|leveled|chest|barrel|crate|urn|corpse|drop|relic|artifact|hoard|vault|safe|strongbox|stash|wealth|caravan|smuggl)\\b",
       "min_target": 8
     },
     {
       "id": "8.8",
       "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
       "name": "Survival, Camping, Cooking & Travel",
-      "pattern": "\\b(?:starfrost|gourmet|journeyman|candlehearth|campsite|campfire|survival|hunting|fishing|cooking|wash|bath|sleep|bed|carriage|travel)\\b",
+      "pattern": "^(?!.*\\b(?:crime|bounty|prison|jail|reputation|stealth|sneak|lockpick|pickpocket|arena|obis|lawless|madmen|boss|encounter zone|dragon war)\\b).*\\b(?:starfrost|gourmet|journeyman|candlehearth|campsite|campfire|survival|hunting|fishing|cooking|wash|bath|sleep|bed|carriage|travel|food|meal|eat|drink|water|alcohol|mead|wine|ale|beer|tea|coffee|soup|stew|bread|cheese|meat|bake|butter|churn|oven|hearth|warmth|cold|heat|wet|hunger|thirst|fatigue|exhaust|rest|inn|tavern|tent|bedroll|chop|forage|gather|skin|butcher|carcass|fish|angling|bait|ferry|boat|ship|stable|wayshrine|signpost|lantern|torch|backpack|carry|weight|encumbrance|needs|hygiene|dirt|soap|swim|wade|wound|oif|bos|interactive|immersive|roleplay|steward|farm|crop|harvest)\\b",
       "min_target": 10
     },
     {
       "id": "8.9",
       "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
       "name": "Stealth, Lockpicking & Thievery",
-      "pattern": "\\b(?:stealth|sneak|lockpick|security overhaul|thieves guild|pickpocket|crime.*stealth|barbarian.*lock)\\b",
+      "pattern": "\\b(?:stealth|sneak|lockpick|security overhaul|thieves guild|pickpocket|crime.*stealth|barbarian.*lock|thief|thieves|rogue|assassin|burglar|heist|lock|key|trap|tripwire|detect|detection|visibility|noise|muffle|invisib|chameleon|backstab|ambush|disguise|fence|stolen|steal|pilfer|cutpurse|distract|whistle|smoke bomb|caltrop)\\b",
       "min_target": 8
     },
     {
       "id": "8.10",
       "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
       "name": "Crime, Bounty, Prison & Reputation",
-      "pattern": "\\b(?:crime|bounty|prison|jail|reputation|shadow of skyrim|nemesis|justice|guard.*bounty|narc)\\b",
+      "pattern": "\\b(?:crime|bounty|prison|jail|reputation|shadow of skyrim|nemesis|justice|guard.*bounty|narc|guard|arrest|fine|yield|surrender|witness|report|murder|assault|trespass|theft|robbery|outlaw|fugitive|wanted|execution|gallows|escape|breakout|law|order|court|trial|fame|infamy|honor|renown|karma|morality|mercy|spare|knockout|non-?lethal|nifty ai)\\b",
       "min_target": 6
     },
     {
       "id": "8.11",
       "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
       "name": "Standing Stones, Races, Religion & Shouts",
-      "pattern": "\\b(?:mundus|aetherius|pilgrim|stormcrown|scion|manbeast|standing stone|religion|shrine|shout|vampire|werewolf|dragon aspect)\\b",
+      "pattern": "\\b(?:mundus|aetherius|pilgrim|stormcrown|scion|manbeast|standing stone|religion|shrine|shout|vampire|werewolf|dragon aspect|thu.?um|word wall|dragon soul|greybeard|paarthurnax|divine|daedra|daedric|aedra|god|goddess|deity|altar|blessing|prayer|pray|worship|faith|wintersun|temple|priest|cult|talos|akatosh|arkay|dibella|julianos|kynareth|mara|stendarr|zenithar|boethiah|clavicus|hermaeus|hircine|malacath|mehrunes|mephala|meridia|molag|namira|nocturnal|peryite|sanguine|sheogorath|vaermina|all-?maker|stone|birthsign|constellation|race|racial|lycanthrop|werebear|lich|boon|curse)\\b",
       "min_target": 8
     },
     {
       "id": "8.12",
       "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
       "name": "Encounter Zones, Bosses & Dragon Combat AI",
-      "pattern": "\\b(?:arena|obis|dragon war|dragons use thu|boss|potema|world eater|tsundal|lawbringer|encounter zone|enemy|eeos|bandit|forsworn|restless dead|madmen|convenient horses)\\b",
+      "pattern": "\\b(?:arena|obis|dragon war|dragons use thu|boss|potema|world eater|tsundal|lawbringer|encounter zone|enemy|enemies|eeos|bandit|forsworn|restless dead|madmen|convenient horses|lawless|encounter|spawn|ambush|patrol|raid|war|battle|skirmish|siege|civil war|stormcloak|imperial|thalmor|dawnguard|silver hand|necromancer|warlock|witch|cultist|draugr|falmer|dwemer|giant|troll|hagraven|dragon priest|dragon|undead|monster|creature|difficulty|hardcore|lethal|deadly|brutal|tough|tactical|scale|scaling|delevel|uncap|zone|dungeon|rebalance|balance|damage|health|armor|resist|weakness|combat|scourge|follower|party|horse|mount|skypatcher|spid|kid|overhaul|tweak|gameplay)\\b",
       "min_target": 12
     },
     {
       "id": "9.1",
       "category": "9 Quests, new lands, dungeons, followers",
       "name": "Major Quest Campaigns & New Lands",
-      "pattern": "\\b(?:vigilant|unslaad|glenmoril|dac0da|beyond reach|bruma|wyrmstooth|sirenroot|forgotten city|project aho|falskaar|moonpath|warden of the coast|saints and seducers|new land|quest)\\b",
+      "pattern": "^(?!.*\\b(?:quest expansion|jayserpa|missives|notice board|sidequest|extended encounters|headhunter|nimwraith|radiant|ebqo|alternate perspective|alternate start|player home|breezehome|cottage|hearthfire|homestead|manor|house|follower|companion)\\b).*\\b(?:vigilant|unslaad|glenmoril|dac0da|beyond reach|bruma|wyrmstooth|sirenroot|forgotten city|project aho|falskaar|moonpath|warden of the coast|saints and seducers|new land|quest|helgen reborn|clockwork|carved brink|wheels of lull|gray cowl|grey cowl|midwood|rigmor|undeath|tools of kagrenac|lotd|legacy of the dragonborn|isle|island|realm|continent|worldspace|campaign|saga|chronicle|chapter|adventure|story|lore|tale|expedition|odyssey|voyage|journey|akavir|atmora|morrowind|cyrodiil|hammerfell|high rock|elsweyr|valenwood|summerset|black marsh|orsinium|oblivion|coldharbour|apocrypha|aetherius|sovngarde|blackreach|friend in mead)\\b",
       "min_target": 15
     },
     {
       "id": "9.2",
       "category": "9 Quests, new lands, dungeons, followers",
       "name": "Vanilla Quest Expansions & Encounters",
-      "pattern": "\\b(?:quest expansion|jayserpa|missives|notice board|sidequest|extended encounters|headhunter|nimwraith|soul cairn|radiant|ebqo|change in management)\\b",
+      "pattern": "^(?!.*\\b(?:player home|breezehome|cottage|hearthfire|homestead|manor|house|follower|companion)\\b).*\\b(?:quest expansion|jayserpa|missives|notice board|sidequest|extended encounters|headhunter|nimwraith|soul cairn|radiant|ebqo|change in management|alternate perspective|alternate start|ending|choice|consequence|delay|bounty|contract|mission|guild|faction|companions|college|winterhold|thieves|dark brotherhood|civil war|dawnguard|dragonborn|main quest|blades|paarthurnax|bards|daedric|world encounter|random encounter|roadside|grief|good death|old orc|hidden gems|saving|stendarr|carcette|application|kidnapping|velehk|forgotten names|house of horrors|innocence lost|whispering door|nilheim|caught red handed|only cure|taste of death|heart of dibella|destroy|at your own pace|timing|not so fast|objectives|rumor|gossip)\\b",
       "min_target": 15
     },
     {
       "id": "9.3",
       "category": "9 Quests, new lands, dungeons, followers",
       "name": "Dungeons, Cities & Location Overhauls",
-      "pattern": "\\b(?:dungeon|easierrider|hammet|environs|jk.?s |cotn|cities of the north|spaghetti|unmarked locations|town|village|settlement|fort takeover)\\b",
+      "pattern": "^(?!.*\\b(?:player home|breezehome|cottage|hearthfire|homestead|manor|house|follower|companion)\\b).*\\b(?:dungeon|easierrider|hammet|environs|jk.?s |cotn|cities of the north|spaghetti|unmarked locations|town|village|settlement|fort takeover|ryn'?s|ruin|barrow|crypt|tomb|cavern|cave|grotto|mine|fort|tower|keep|castle|citadel|sanctuary|temple|shrine|monastery|abbey|valley|pass|peak|mountain|forest|glade|marsh|coast|bay|harbor|port|bridge|road|outpost|camp|inn|tavern|mill|farm|ranch|estate|walls? of|gates? of|whiterun|solitude|windhelm|riften|markarth|falkreath|morthal|dawnstar|winterhold|riverwood|rorikstead|ivarstead|dragon bridge|karthwasten|shor.?s stone|kynesgrove|helgen|solstheim|raven rock|tel mithryn|saarthal|karthspire|goldenglow|halted stream|robber.?s gorge|bleakwind|alchemist.?s shack|secunda.?s kiss|azura|iggath|capital|great cit|great town|great village|redbag|clefj|rodryk|interior|exterior|border|hold|region|landmark|statue|monument|graveyard|cemetery|dock|ship|wreck|lighthouse|watchtower|lair|den|hideout|arena|bathhouse|museum|library|guildhall|brittleshin|ascend|hidden peaks|ancient|poi|location)\\b",
       "min_target": 15
     },
     {
       "id": "9.4",
       "category": "9 Quests, new lands, dungeons, followers",
       "name": "Player Homes & Hearthfire Homesteads",
-      "pattern": "\\b(?:player home|breezehome|cottage|hearthfire|homestead|manor|house|jaxonz|positioner|bookshel|home is your home|lakeview|heljarchen|windstad)\\b",
+      "pattern": "\\b(?:player home|breezehome|cottage|hearthfire|homestead|manor|house|jaxonz|positioner|bookshel|home is your home|lakeview|heljarchen|windstad|home|cabin|shack|lodge|villa|palace|retreat|haven|refuge|abode|dwelling|residence|quarters|apartment|loft|room|mead hall|longhouse|farmhouse|farmstead|plantation|hjerim|honeyside|proudspire|vlindrel|severin|myrwatch|tundra|shadowfoot|bloodchill|hendraheim|gallows|goldenhills|armory|treasury|vault|storage|decorate|furnish|adopt|family|spouse|steward|housecarl|garden|greenhouse|kitchen|bedroom|basement|cellar|attic|bath|sauna)\\b",
       "min_target": 8
     },
     {
       "id": "9.5",
       "category": "9 Quests, new lands, dungeons, followers",
       "name": "Custom Followers, Frameworks & Banter",
-      "pattern": "\\b(?:follower|companion|inigo|lucien|auri|xelzaz|remiel|redcap|kaidan|3dnpc|interesting npcs|hoth|teldryn|taliesin|serana|nebarra|banter|val serano|gore|fight with me)\\b",
+      "pattern": "\\b(?:follower|companion|inigo|lucien|auri|xelzaz|remiel|redcap|kaidan|3dnpc|interesting npcs|hoth|teldryn|taliesin|serana|nebarra|banter|val serano|gore|fight with me|mercenary|bodyguard|ally|recruit|party|squad|nff|nether|vayne|yoana|sofia|vilja|mirai|recorder|arissa|khash|lucifer|ifd|lydia|sda|erandur|mjoll|aela|frea|cicero|jenassa|marcurio|erik|kharjo|jzargo|brelyna|onmund|illia|aranea|derkeethus|borgakh|uthgerd|faendal|sven|thogra|bjorn|m'?rissi|daegon|skeever|meeko|vigilance|barbas|pet|npc|voiced|dialogue|commentary|romance)\\b",
       "min_target": 15
     },
     {
       "id": "10.1",
       "category": "10 Audio, music, immersion",
       "name": "Core Soundscape, Acoustics & SFX",
-      "pattern": "\\b(?:audio overhaul|immersive sounds|regional sounds|reverb|acoustic|sound record|srd|airgetlam|clofas|satafinix|sfx|sound|footstep|impact.*sound|parry.*sfx|castigate|dwemer imperium)\\b",
+      "pattern": "^(?!.*\\b(?:bards?|got talent|lute|flute|drum|instrument|tavern song|minstrel|music|soundtrack|chapter ii|soule|northerner diaries|playlist|ost|voice|voiced|voices|dbvo|revoiced|talkative|enigma|dialogue|xvasynth|splice|lines expansion)\\b).*\\b(?:audio overhaul|immersive sounds|regional sounds|reverb|acoustic|sound record|srd|airgetlam|clofas|satafinix|sfx|sound|footstep|impact|parry|castigate|dwemer imperium|audio|fx\\b|noise|ambient|ambience|atmosphere|echo|crackl|wind|rain|thunder|storm|water|waterfall|fire|flame|torch|bird|insect|cricket|wolf|howl|roar|growl|dragon|creature|monster|animal|horse|hoof|carriage|armor|weapon|sword|axe|mace|bow|arrow|shield|hit|slash|swing|bash|block|magic|spell|cast|shout|lockpick|door|gate|chest|coin|gold|ui\\b|menu|level|quest|discover|blacksmith|forge|anvil|alchemy|enchant|cook|mine|chop|eat|drink|sleep|book|page|potion|glass|metal|wood|stone|snow|ice|nature|wilderness|city|dungeon|cave|ruin|combat|stealth|silent|silence|quiet|mute|volume|mix|remaster|immersive|immersion|animated|interaction|actions?|object|boon|library|position)\\b",
       "min_target": 15
     },
     {
       "id": "10.2",
       "category": "10 Audio, music, immersion",
       "name": "Music & Dynamic Music Frameworks",
-      "pattern": "\\b(?:music|soundtrack|chapter ii|soule|northerner diaries|playlist|ost)\\b",
+      "pattern": "^(?!.*\\b(?:bards?|got talent|lute|flute|drum|instrument|tavern song|minstrel)\\b).*\\b(?:music|soundtrack|chapter ii|soule|northerner diaries|playlist|ost|musical|melody|song|songs|theme|score|track|tracks|concert|orchestra|symphony|symphonic|choir|chant|hymn|lullaby|morrowind|oblivion|daggerfall|eso|witcher|celtic|medieval|fantasy|mtd|distributor|yggdrasil|nyghtfall|melodies|around the fire)\\b",
       "min_target": 8
     },
     {
       "id": "10.3",
       "category": "10 Audio, music, immersion",
       "name": "Voices, Revoices & Player Voice (DBVO)",
-      "pattern": "\\b(?:voice|dbvo|revoiced|talkative|enigma|dialogue|xvasynth|splice|geralt|triss|audio util)\\b",
+      "pattern": "^(?!.*\\b(?:bards?|got talent|lute|flute|drum|instrument|tavern song|minstrel)\\b).*\\b(?:voice|dbvo|revoiced|talkative|enigma|dialogue|xvasynth|splice|geralt|triss|audio util|voiced|voices|lines|speech|talk|chatter|whisper|scream|grunt|cough|laugh|brawl|taunt|insult|greeting|farewell|commentary|banter|narration|narrator|npc|guard|bandit|forsworn|vampire|draugr|daedra|daedric|dremora|falmer|giant|troll|hagraven|spriggan|follower|companion|merchant|innkeeper|citizen|child|player|fuz|lip|elevenlabs|actor|actress|soundset)\\b",
       "min_target": 12
     },
     {
       "id": "10.4",
       "category": "10 Audio, music, immersion",
       "name": "Bard Songs & Playable Instruments",
-      "pattern": "\\b(?:bard|got talent|lute|flute|drum|instrument|tavern song|minstrel)\\b",
+      "pattern": "\\b(?:bard|bards|got talent|lute|flute|drum|instrument|tavern song|minstrel|harp|lyre|horn|warhorn|bell|chime|gong|fiddle|violin|cello|pipe|bagpipe|ocarina|whistle|sing|singer|singing|ballad|shanty|anthem|carol|perform|performance)\\b",
       "min_target": 6
     },
     {
       "id": "11.1",
       "category": "11 Armour, weapons, items (distributed by SPID/KID)",
       "name": "Armours, Faction Outfits & Cloaks",
-      "pattern": "\\b(?:armou?r|sentinel|legion|pulcharmsolis|cloak|outfit|cloth|robe|cuirass|plate|helmet|boot|gauntlet|reforged|faction)\\b",
+      "pattern": "^(?!.*\\b(?:weapon|sword|axe|mace|bow|quiver|shield|dagger|spear|katana|staff|greatsword|jewelry|amulet|ring|circlet|backpack|bandolier|equipment display|ied)\\b).*\\b(?:armou?r|armou?ry|sentinel|legion|pulcharmsolis|cloak|outfit|cloth|robe|cuirass|plate|helmet|helm|boot|gauntlet|reforged|faction|set|gear|equipment|attire|garb|vestment|tunic|dress|gown|skirt|pants|trousers|shirt|jacket|coat|vest|cape|mantle|scarf|shawl|hood|cowl|hat|cap|mask|visor|pauldron|shoulder|bracer|vambrace|glove|greaves|shoe|sandal|fur|pelt|leather|chainmail|mail|scale|brigandine|lamellar|breastplate|hauberk|surcoat|tabard|mage|wizard|archmage|priest|monk|assassin|thief|ranger|scout|hunter|knight|paladin|crusader|templar|mercenary|barbarian|viking|nord|nordic|imperial|stormcloak|dawnguard|vampire|thalmor|elven|dwarven|dwemer|orcish|ebony|glass|stalhrim|daedric|dragonbone|dragonscale|steel|iron|chitin|bonemold|velothi|dunmer|redguard|breton|khajiit|argonian|akaviri|blades|nightingale|dark brotherhood|mashup)\\b",
       "min_target": 20
     },
     {
       "id": "11.2",
       "category": "11 Armour, weapons, items (distributed by SPID/KID)",
       "name": "Weapons, Shields, Bows & Artifacts",
-      "pattern": "\\b(?:weapon|sword|axe|mace|bow|quiver|shield|dagger|spear|artificer|artefakes|artifact|dawnbreaker|katana|staff|greatsword|leanwolf|unique)\\b",
+      "pattern": "^(?!.*\\b(?:jewelry|amulet|ring|circlet|backpack|bandolier|equipment display|ied|necklace|pendant|earring|bracelet)\\b).*\\b(?:weapon|sword|axe|mace|bow|quiver|shield|dagger|spear|artificer|artefakes|artifact|dawnbreaker|katana|staff|greatsword|leanwolf|unique|arsenal|blade|longsword|shortsword|broadsword|claymore|bastard|wakizashi|tanto|odachi|scimitar|sabre|saber|cutlass|rapier|estoc|falchion|gladius|spatha|dirk|knife|stiletto|kukri|waraxe|battleaxe|hatchet|tomahawk|halberd|poleaxe|bardiche|glaive|naginata|lance|pike|trident|javelin|flail|morningstar|warhammer|hammer|maul|club|cudgel|quarterstaff|staves|wand|scepter|scythe|sickle|whip|claw|knuckle|cestus|longbow|shortbow|recurve|greatbow|crossbow|arbalest|arrow|bolt|buckler|targe|kite|heater|pavise|relic|legendary|believable|reforging|heavy armory|royal armory|silver|bronze|mithril|billyro|volendrung|wabbajack|spellbreaker|chrysamere|umbra|goldbrand|keening|sunder|wraithguard|rueful|wuuthrad|chillrend|dragonbane|zephyr|auriel|anathros|blinding light)\\b",
       "min_target": 15
     },
     {
       "id": "11.3",
       "category": "11 Armour, weapons, items (distributed by SPID/KID)",
       "name": "Jewelry, Backpacks, Displays & SPID/KID",
-      "pattern": "\\b(?:jewelry|amulet|ring|circlet|backpack|bandolier|equipment display|ied|spid|kid|spelltome|wearable|appropriate outfits)\\b",
+      "pattern": "\\b(?:jewelry|amulet|ring|circlet|backpack|bandolier|equipment display|ied|spid|kid|spelltome|wearable|appropriate outfits|necklace|pendant|earring|bracelet|torc|brooch|pin|gem|jewel|crown|tiara|diadem|glasses|monocle|eyepatch|blindfold|belt|sash|pouch|pouches|satchel|bag|pack|scabbard|sheath|strap|sling|holster|lantern|torch|skypatcher|bos|distribut|leveled|item|loot|scroll|book|potion|coin|key|slot|layer|visible|back|hip|waist|3ba|cbbe|himbo|smp|hdt|fsmp)\\b",
       "min_target": 15
     }
   ],
@@ -2306,7 +2306,7 @@
         {
           "id": "better-dynamic-snow",
           "name": "Better Dynamic Snow SE",
-          "quality_tier": 3,
+          "quality_tier": 2,
           "plugins": [
             "Better Dynamic Snow SE.esp"
           ],
@@ -2321,7 +2321,11 @@
             "Simplicity of Snow.esp"
           ],
           "save_safe": false,
-          "modid": 56235
+          "modid": 56235,
+          "esl": true,
+          "supersedes": [
+            "better-dynamic-snow"
+          ]
         }
       ]
     },
@@ -2401,7 +2405,8 @@
           "id": "fried-female-skin",
           "name": "Fried's Female Skin Textures - 4k Female Skin Textures and Complexions",
           "quality_tier": 1,
-          "save_safe": true
+          "save_safe": true,
+          "modid": 23506
         },
         {
           "id": "bnp-female-skin",
@@ -2431,7 +2436,8 @@
           "id": "fried-male-skin",
           "name": "Fried's Male Skin Textures - 4k Male Skin Textures and Complexions",
           "quality_tier": 1,
-          "save_safe": true
+          "save_safe": true,
+          "modid": 23854
         },
         {
           "id": "bnp-male-skin",
@@ -4107,6 +4113,286 @@
           "save_safe": false
         }
       ]
+    },
+    {
+      "slot_id": "guard-dialogue",
+      "category": "6 NPC and creature appearance, AI, behaviour",
+      "nexus_category": "Immersion",
+      "search_terms": [
+        "Guard Dialogue Overhaul"
+      ],
+      "save_safe_default": false,
+      "known_candidates": [
+        {
+          "id": "gdo-22075",
+          "modid": 22075,
+          "name": "Guard Dialogue Overhaul SE",
+          "quality_tier": 2,
+          "plugins": [
+            "Guard Dialogue Overhaul.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "gdo-kid-149164",
+          "modid": 149164,
+          "name": "Guard Dialogue Overhaul - KID conversion - Keyword Item Distributor",
+          "quality_tier": 3,
+          "esl": true,
+          "supersedes": [
+            "gdo-22075"
+          ],
+          "plugins": [
+            "Guard Dialogue Overhaul_ESL.esp"
+          ],
+          "save_safe": false
+        }
+      ]
+    },
+    {
+      "slot_id": "bandit-overhaul",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "nexus_category": "Overhauls",
+      "search_terms": [
+        "Lawless Bandit Overhaul"
+      ],
+      "save_safe_default": false,
+      "known_candidates": [
+        {
+          "id": "obis-4145",
+          "modid": 4145,
+          "name": "OBIS SE - Organized Bandits In Skyrim Special Edition",
+          "quality_tier": 2,
+          "plugins": [
+            "OBIS SE.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "lawless-88080",
+          "modid": 88080,
+          "name": "Lawless - A Bandit Overhaul",
+          "quality_tier": 3,
+          "esl": true,
+          "supersedes": [
+            "obis-4145"
+          ],
+          "plugins": [
+            "Bandit War - Simonrim.esp"
+          ],
+          "save_safe": false
+        }
+      ]
+    },
+    {
+      "slot_id": "forsworn-overhaul",
+      "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+      "nexus_category": "Overhauls",
+      "search_terms": [
+        "Madmen Forsworn Overhaul"
+      ],
+      "save_safe_default": false,
+      "known_candidates": [
+        {
+          "id": "madmen-98579",
+          "modid": 98579,
+          "name": "Madmen - A Forsworn Overhaul",
+          "quality_tier": 3,
+          "esl": true,
+          "plugins": [
+            "Madmen.esp"
+          ],
+          "save_safe": false
+        }
+      ]
+    },
+    {
+      "slot_id": "footprints-distribution",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "nexus_category": "Immersion",
+      "search_terms": [
+        "SPID for Footprints"
+      ],
+      "save_safe_default": false,
+      "known_candidates": [
+        {
+          "id": "footprints-3808",
+          "modid": 3808,
+          "name": "Footprints",
+          "quality_tier": 2,
+          "plugins": [
+            "Footprints.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "footprints-spid-54924",
+          "modid": 54924,
+          "name": "SPID for Footprints",
+          "quality_tier": 3,
+          "esl": true,
+          "supersedes": [
+            "footprints-3808"
+          ],
+          "plugins": [
+            "Footprints.esp"
+          ],
+          "save_safe": false
+        }
+      ]
+    },
+    {
+      "slot_id": "gore-dismemberment",
+      "exclusive": false,
+      "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+      "nexus_category": "Combat",
+      "search_terms": [
+        "Sanguine Symphony",
+        "Dismembering Framework"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "enhanced-blood-2357",
+          "modid": 2357,
+          "name": "Enhanced Blood Textures",
+          "quality_tier": 1,
+          "save_safe": false
+        },
+        {
+          "id": "sanguine-symphony-148388",
+          "modid": 148388,
+          "name": "Sanguine Symphony",
+          "quality_tier": 3,
+          "supersedes": [
+            "enhanced-blood-2357"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "dismembering-framework-126203",
+          "modid": 126203,
+          "name": "Dismembering Framework",
+          "quality_tier": 3,
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "object-impact-framework",
+      "category": "1 Fixes, engine and SKSE frameworks",
+      "nexus_category": "Utilities",
+      "search_terms": [
+        "Object Impact Framework"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "oif-149484",
+          "modid": 149484,
+          "name": "Object Impact Framework (OIF)",
+          "quality_tier": 2,
+          "dll": true,
+          "runtimes": [
+            "1.6.1170"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "oif-unofficial-191138",
+          "modid": 191138,
+          "name": "Object Impact Framework (OIF) - Unofficial Update",
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "supersedes": [
+            "oif-149484"
+          ],
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "mod-item-spawner",
+      "category": "2 UI, HUD, QoL",
+      "nexus_category": "Utilities",
+      "search_terms": [
+        "Modex"
+      ],
+      "save_safe_default": true,
+      "known_candidates": [
+        {
+          "id": "additemmenu-17563",
+          "modid": 17563,
+          "name": "AddItemMenu - Ultimate Mod Explorer",
+          "quality_tier": 1,
+          "dll": true,
+          "runtimes": [
+            "1.5.97"
+          ],
+          "save_safe": true
+        },
+        {
+          "id": "modex-spawner",
+          "name": "Modex - A Mod Explorer Menu",
+          "quality_tier": 3,
+          "dll": true,
+          "runtimes": [
+            "1.6.1170",
+            "1.7.104"
+          ],
+          "supersedes": [
+            "additemmenu-17563"
+          ],
+          "save_safe": true
+        }
+      ]
+    },
+    {
+      "slot_id": "audio-isc-modern",
+      "category": "10 Audio, music, immersion",
+      "nexus_category": "Audio",
+      "search_terms": [
+        "Immersive Sounds Compendium SkyPatcher"
+      ],
+      "save_safe_default": false,
+      "known_candidates": [
+        {
+          "id": "isc-523",
+          "modid": 523,
+          "name": "Immersive Sounds - Compendium",
+          "quality_tier": 2,
+          "plugins": [
+            "Immersive Sounds - Compendium.esp"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "isc-srd-78446",
+          "modid": 78446,
+          "name": "(ISC SRDified) Immersive Sounds Compendium - Sound Record Distributor",
+          "quality_tier": 3,
+          "esl": true,
+          "supersedes": [
+            "isc-523"
+          ],
+          "save_safe": false
+        },
+        {
+          "id": "isc-skypatcher-108151",
+          "modid": 108151,
+          "name": "Immersive Sounds Compendium - SkyPatcher",
+          "quality_tier": 3,
+          "esl": true,
+          "supersedes": [
+            "isc-523"
+          ],
+          "save_safe": false
+        }
+      ]
     }
   ],
   "tier_expansion_categories": [
@@ -4560,7 +4846,78 @@
     "133758": "DX - Enhanced urn - clamped duplicate FormID",
     "89414": "Unresolved FormID [FE193811] in mihailwatcheronly.esp (breaks DynDOLOD)",
     "70591": "InitTESThread ucrtbase.dll null-deref crash on BGSKeyword ConjureMagicChest.esp",
-    "173841": "Unresolved internal HDPT TextureSet FormIDs 0x801..0x805 in Contundris - WeelBones Ria Overhaul.esp (crashes EasyNPC)"
+    "173841": "Unresolved internal HDPT TextureSet FormIDs 0x801..0x805 in Contundris - WeelBones Ria Overhaul.esp (crashes EasyNPC)",
+    "32821": "SOTA_PURITY: Death Star and Destroyed Planet Moons Replacer (non-lore sci-fi meme)",
+    "22879": "SOTA_PURITY: Megalophobia huge moons joke replacer overlapping Better Moons",
+    "133580": "SOTA_PURITY: Spells of Silly meme/joke spell mod",
+    "78603": "SOTA_PURITY: Sonderbains Genshin Equip Animations non-lore anime crossover",
+    "25317": "SOTA_PURITY: Macho Dragons meme replacer",
+    "10004": "SOTA_PURITY: Death Star Moon 2K non-lore meme",
+    "58433": "SOTA_PURITY: Borderlands cel-shaded style retexture breaks 4K PBR realism",
+    "58672": "SOTA_PURITY: Borderlands cel-shaded style retexture breaks 4K PBR realism",
+    "58506": "SOTA_PURITY: Borderlands cel-shaded style retexture breaks 4K PBR realism",
+    "58520": "SOTA_PURITY: Borderlands cel-shaded style retexture breaks 4K PBR realism",
+    "58789": "SOTA_PURITY: Borderlands cel-shaded style retexture breaks 4K PBR realism",
+    "58968": "SOTA_PURITY: Borderlands cel-shaded style retexture breaks 4K PBR realism",
+    "58962": "SOTA_PURITY: Borderlands cel-shaded style retexture breaks 4K PBR realism",
+    "77330": "SOTA_PURITY: Clown Music meme replacer",
+    "119695": "SOTA_PURITY: Lockpicking Fart meme SFX",
+    "100825": "SOTA_PURITY: Fart Song meme audio",
+    "22364": "SOTA_PURITY: Nirnroot Nyancat meme audio",
+    "67904": "SOTA_PURITY: silly billy dragon meme audio",
+    "16158": "SOTA_PURITY: OOFing Mudcrabs meme audio",
+    "33738": "SOTA_PURITY: Cum Nerevar meme mod",
+    "84364": "SOTA_PURITY: Genshin Perk UI non-lore crossover",
+    "86916": "SOTA_PURITY: Master Chief DBVO non-lore crossover voice pack",
+    "99674": "SOTA_PURITY: Persona 5 DBVO non-lore crossover voice pack",
+    "101970": "SOTA_PURITY: Persona 5 DBVO non-lore crossover voice pack",
+    "176354": "SOTA_PURITY: Not lore friendly moons non-lore replacer",
+    "98351": "SOTA_PURITY: Majora's Mask Moon non-lore crossover",
+    "85286": "SOTA_PURITY: Watcha Sayyy meme death SFX",
+    "72047": "SOTA_PURITY: Bad to the Bone meme SFX",
+    "80247": "SOTA_PURITY: Skyrim BOOM meme SFX",
+    "75718": "SOTA_PURITY: Classic Toon Sounds cartoon meme SFX",
+    "142507": "SOTA_PURITY: Minimized Textures for Mod Authors and Potato PC Users",
+    "91098": "SOTA_PURITY: SSETUPP DisplayTweaks Utra Performance Pack overrides tuned DisplayTweaks",
+    "110610": "SOTA_PURITY: Skyrim Special Edition Performance INI overrides tuned INI",
+    "61709": "SOTA_PURITY: Performance and Stability Guide non-mod documentation",
+    "162047": "SOTA_PURITY: FSMP Performance Personal Settings degrades physics fidelity",
+    "38719": "SOTA_PURITY: Eyes and Staves of Magnus HD SE author-marked outdated",
+    "136220": "SOTA_PURITY: Karat DBVO author-marked Dis-Continued",
+    "100160": "SOTA_PURITY: SmoothCam Game Cine Preset Old version archive",
+    "98990": "SOTA_PURITY: Water in Wells Downscale degrades 4K textures",
+    "98988": "SOTA_PURITY: Animated Forge Water 1k downscale textures",
+    "56337": "SOTA_PURITY: Ru's Butter 1K low-res texture",
+    "8729": "SOTA_PURITY: Remove Water Splash visual stripper",
+    "39815": "SOTA_PURITY: Remove Hay clutter stripper",
+    "31738": "SOTA_PURITY: Tree Bird Sound Removed ambient audio stripper",
+    "107879": "SOTA_PURITY: No UI Sounds audio stripper",
+    "112639": "SOTA_PURITY: Disable notifications UX stripper",
+    "92228": "SOTA_PURITY: Praedy's Fort Dawnguard Old school Parallax superseded by PBR",
+    "23506": "SOTA_PURITY: Fried's Female Skin Textures superseded by BnP Female Skin 4K",
+    "23854": "SOTA_PURITY: Fried's Male Skin Textures superseded by BnP Male Skin 4K",
+    "128573": "SOTA_PURITY: Lore Friendly 3D Complex Grass conflicts with Freak's Floral Fields",
+    "140626": "SOTA_PURITY: ATHEUZZ Vanilla Complex Grass 1K conflicts with Freak's Floral Fields",
+    "64238": "SOTA_PURITY: Complex Grass Field conflicts with Freak's Floral Fields",
+    "85416": "SOTA_PURITY: ECPLW ENB Complex Particle Lights superseded by CS 2.x + Light Placer",
+    "68843": "SOTA_PURITY: Optimized meshes for ENB lights superseded by CS 2.x + Light Placer",
+    "24108": "SOTA_PURITY: ENB Particle Lights Dwemer Lanterns superseded by CS 2.x + Light Placer",
+    "108252": "SOTA_PURITY: Hearthfire Oven with ENB addon superseded by CS 2.x + Light Placer",
+    "101110": "SOTA_PURITY: WiZkiD ENB compatibility patch superseded by CS 2.x + Light Placer",
+    "107970": "SOTA_PURITY: WiZkiD Hagraven Clutter BDS Fix legacy Better Dynamic Snow patch",
+    "83970": "SOTA_PURITY: LamasTinyHUD Nordic Reskin orphan without LamasTinyHUD",
+    "83721": "SOTA_PURITY: LamasTinyHUD SkyUI Reskin orphan without LamasTinyHUD",
+    "30290": "SOTA_PURITY: True Death Instant kill cheat spell",
+    "31903": "SOTA_PURITY: Weightless Ingredients balance-breaking cheat",
+    "88821": "SOTA_PURITY: Full Combat Regeneration balance-breaking cheat",
+    "33206": "SOTA_PURITY: No Regen Delay balance-breaking cheat",
+    "106409": "SOTA_PURITY: Disable Bashing for NPCs combat balance breaker",
+    "64543": "SOTA_PURITY: Disable NPC Regen combat balance breaker",
+    "198262": "SOTA_PURITY: Leo's Open Shaders Preset for absent NAT III weather",
+    "201789": "SOTA_PURITY: MAOMAO CS2.0 Preset competing shader preset",
+    "100742": "SOTA_PURITY: HPH Succubus Preset filler character preset",
+    "160454": "SOTA_PURITY: Competing TrueHUD Preset",
+    "155304": "SOTA_PURITY: Haugbui orphan patch without Haugbui base"
   },
   "blocked_names": {
     "Map Marker Framework": "2.2.2 hook CTD",
@@ -4614,7 +4971,10 @@
     "\\b(?:cheat room|god mode ring|pose pack|screenshot studio|console\\s+(?:bat|batch|command)s?\\s+file|\\bbat\\s+file\\b)\\b",
     "(?s:^(?!.*(?:\\b(?:CHT|Traditional Chinese|zh[-_]tw)\\b|繁體|繁中)).*\\bFont Replacer\\b)",
     "(?s:^(?!.*\\b(?:CBBE|3BA|3BBB|HIMBO|vanilla|HPH)\\b).*\\b(?:BHUNP|UUNP)\\b)",
-    "(?s:^(?!.*\\bBFCO\\b).*\\b(?:ADXPMCO|MCODXP|Nemesis[\\s_-]*PCEA2?|FNIS[\\s_-]*PCEA2?)\\b)"
+    "(?s:^(?!.*\\bBFCO\\b).*\\b(?:ADXPMCO|MCODXP|Nemesis[\\s_-]*PCEA2?|FNIS[\\s_-]*PCEA2?)\\b)",
+    "(?:-\\s*outdated\\b|\\bdis-?continued\\b|\\(\\s*old\\s+version\\s+for\\s+archive)",
+    "\\b(?:potato\\s+pc|minimized\\s+textures|u(?:l)?tra\\s+performance\\s+pack|performance\\s+(?:ini|guide)|stability\\s+guide)\\b",
+    "\\b(?:borderlands\\s+style|macho\\s+dragons|death\\s+star|clown\\s+music|lockpicking\\s+fart|fart\\s+song|nyancat|oofing\\s+mudcrabs|cum\\s+nerevar|silly\\s+billy|spells\\s+of\\s+silly|not\\s+lore\\s+friendly|majora'?s\\s+mask|earth'?s\\s+moon|genshin|persona\\s+5|master\\s+chief)\\b"
   ],
   "platform_keys": [
     [
@@ -4854,6 +5214,74 @@
     [
       "(?i)\\b(?:keep\\s+it\\s+clean|bathing\\s+in\\s+skyrim|dirt\\s+and\\s+blood)\\b",
       "(?i)(?:keep\\s+it\\s+clean(?:\\s*[-:]\\s*a\\s+bathing\\s+mod)?|bathing\\s+in\\s+skyrim|dirt\\s+and\\s+blood)"
+    ],
+    [
+      "(?i)\\bpersonalized\\s+music\\b",
+      "(?i)personalized\\s+music(?:\\s*[-:]?\\s*skyrim(?:\\s+special\\s+edition)?)?"
+    ],
+    [
+      "(?i)(?:\\bpc\\s+head\\s+tracking\\b|\\bpcht\\b)",
+      "(?i)pc\\s+head\\s+tracking(?:\\s+and\\s+voice\\s+type)?"
+    ],
+    [
+      "(?i)\\bjk'?s\\s+(?:interiors?|the\\s+bannered\\s+mare|dragonsreach|blue\\s+palace|belethor'?s|arcadia'?s|riverwood|winking\\s+skeever|bee\\s+and\\s+barb|sleeping\\s+giant|palace\\s+of\\s+the\\s+kings|ragged\\s+flagon|radiant\\s+raiment|bits\\s+and\\s+pieces|angeline'?s|candlehearth|elgrim'?s|mistveil|new\\s+gnisis|pawned\\s+prawn|sadri'?s|silver-?blood|understone|white\\s+phial|arnleif|haelga'?s|jorrvaskr|bards\\s+college|castle\\s+dour)\\b",
+      "(?i)jk'?s\\s+(?:interiors?\\s+aio|the\\s+bannered\\s+mare|dragonsreach|blue\\s+palace|belethor'?s\\s+general\\s+goods|arcadia'?s\\s+cauldron|riverwood|winking\\s+skeever|bee\\s+and\\s+barb|sleeping\\s+giant\\s+inn|palace\\s+of\\s+the\\s+kings|ragged\\s+flagon|radiant\\s+raiment|bits\\s+and\\s+pieces|angeline'?s\\s+aromatics|candlehearth\\s+hall|elgrim'?s\\s+elixirs|mistveil\\s+keep|new\\s+gnisis\\s+cornerclub|pawned\\s+prawn|sadri'?s\\s+used\\s+wares|silver-?blood\\s+inn|understone\\s+keep|white\\s+phial|arnleif\\s+and\\s+sons|haelga'?s\\s+bunkhouse|jorrvaskr|bards\\s+college|castle\\s+dour)"
+    ],
+    [
+      "(?i)\\bcathedral\\s+armory\\b(?!\\s+for\\s+cc\\b)",
+      "(?i)cathedral\\s*[-:]?\\s*armory"
+    ],
+    [
+      "(?i)\\bextensible\\s+follower\\s+framework\\b",
+      "(?i)extensible\\s+follower\\s+framework(?:\\s*[-:]?\\s*eff)?"
+    ],
+    [
+      "(?i)\\bbrotherhood\\s+of\\s+old\\b",
+      "(?i)(?:the\\s+)?brotherhood\\s+of\\s+old"
+    ],
+    [
+      "(?i)\\bthunderchild\\b",
+      "(?i)thunderchild(?:\\s*[-:]?\\s*epic\\s+shouts(?:\\s+and\\s+immersion)?)?"
+    ],
+    [
+      "(?i)(?:^holidays\\s*[-:]|\\bfor\\s+holidays\\b|\\bholidays\\s+(?:patch|fix|addon|add-?on|random\\s+start))",
+      "(?i)holidays"
+    ],
+    [
+      "(?i)\\bnat(?:\\.enb|\\s+iii|\\s+3)\\b",
+      "(?i)nat(?:\\.enb\\s+iii|\\s+iii|\\s+3)"
+    ],
+    [
+      "(?i)\\b(?:simple\\s+)?wearable\\s+lanterns?\\b",
+      "(?i)(?:simple\\s+)?wearable\\s+lanterns?"
+    ],
+    [
+      "(?i)\\banimated\\s+armou?ry\\b",
+      "(?i)animated\\s+armou?ry(?:\\s*[-:]?\\s*(?:dar|oar|new\\s+weapons).*)?"
+    ],
+    [
+      "(?i)\\blamastinyhud\\b",
+      "(?i)lamastinyhud"
+    ],
+    [
+      "(?i)^(?!.*\\b(?:r\\.a\\.s\\.s|obis)\\b).*\\bwet\\s+and\\s+cold\\b",
+      "(?i)wet\\s+and\\s+cold(?:\\s+(?:se|sse|ae))?"
+    ],
+    [
+      "(?i)\\bthe\\s+great\\s+(?:towns?\\s+and\\s+cities|cit(?:y|ies)\\s+of|village\\s+of|town\\s+of)\\b",
+      "(?i)the\\s+great\\s+(?:towns?\\s+and\\s+cities|cit(?:y|ies)\\s+of\\s+\\w+|village\\s+of\\s+\\w+|town\\s+of\\s+\\w+)"
+    ],
+    [
+      "(?i)^(?!.*\\bsentinel\\b).*\\bimmersive\\s+armou?rs\\b",
+      "(?i)immersive\\s+armou?rs(?:\\s+(?:se|sse|ae))?"
+    ],
+    [
+      "(?i)^(?!.*weapons\\s+armor\\s+clothing\\s+and\\s+clutter\\s+fixes\\s*-\\s*skypatcher).*\\bwaccf\\b",
+      "(?i)weapons\\s+armor\\s+clothing\\s+and\\s+clutter\\s+fixes"
+    ],
+    [
+      "(?i)\\bhaugbui\\b",
+      "(?i)haugbui(?:\\s*[-:]?\\s*a\\s+draugr\\s+overhaul)?"
     ]
   ],
   "free_cc": [
@@ -5057,7 +5485,7 @@
     ]
   ],
   "curation_traps": {
-    "visual_downgrade_extra": "(?i)\\b(?:no\\s+more\\s+radial\\s+blur|remove\\s+radial\\s+blur|moar\\s+fps|paramount\\s*-\\s*fps\\s+galore|remove\\s+underwater\\s+grass|(?:underwater|city)\\s+grass\\s+remover|remove\\s+dust\\s+fog\\s+smoke|street\\s+cleaning\\s*-\\s*city\\s+fps|city\\s+fps\\s+helper)\\b",
+    "visual_downgrade_extra": "(?i)\\b(?:no\\s+more\\s+radial\\s+blur|remove\\s+radial\\s+blur|moar\\s+fps|paramount\\s*-\\s*fps\\s+galore|remove\\s+underwater\\s+grass|(?:underwater|city)\\s+grass\\s+remover|remove\\s+dust\\s+fog\\s+smoke|street\\s+cleaning\\s*-\\s*city\\s+fps|city\\s+fps\\s+helper|potato\\s+pc|minimized\\s+textures|u(?:l)?tra\\s+performance|performance\\s+(?:pack|ini|guide|personal\\s+settings)|stability\\s+guide|remove\\s+water\\s+splash|remove\\s+hay|tree\\s+bird\\s+sound\\s+removed|no\\s+ui\\s+sounds|disable\\s+notifications|old\\s+school\\s+parallax)\\b",
     "bad_dll_modids": [
       51310,
       157287,
@@ -5104,10 +5532,47 @@
         "reason": "STACK_CONFLICT",
         "cand": "(?i)^(?:relighting\\s+skyrim|luminosity\\s+lighting\\s+overhaul)\\b",
         "active": "(?i)^lux\\b"
+      },
+      {
+        "reason": "STACK_CONFLICT",
+        "cand": "(?i)\\b(?:complex\\s+grass\\s+field|vanilla\\s+complex\\s+grass|lore\\s+friendly\\s+3d\\s+complex\\s+grass)\\b",
+        "active": "(?i)\\bfreak'?s\\s+floral\\s+fields\\b"
+      },
+      {
+        "reason": "STACK_CONFLICT",
+        "cand": "(?i)\\b(?:enb\\s+complex\\s+particle\\s+lights|enb\\s+particle\\s+lights|optimized\\s+meshes\\s+for\\s+enb\\s+lights|ecplw|with\\s+enb\\s+and\\s+smoke)\\b",
+        "active": "(?i)\\b(?:community\\s+shaders|light\\s+placer)\\b"
+      },
+      {
+        "reason": "STACK_CONFLICT",
+        "cand": "(?i)\\bfried'?s\\s+(?:female|male)\\s+skin\\b",
+        "active": "(?i)\\bbnp\\s+(?:female|male)\\s+skin\\b"
+      },
+      {
+        "reason": "STACK_CONFLICT",
+        "cand": "(?i)^(?!.*nordic-?ish).*\\btruehud\\b.*\\bpreset\\b",
+        "active": "(?i)\\bnordic-?ish\\s*-\\s*a\\s+truehud\\s+preset\\b"
+      },
+      {
+        "reason": "STACK_CONFLICT",
+        "cand": "(?i)^(?!.*modern\\s+camera\\s+preset)(?!.*settings?\\s+loader).*?(?:\\bsmoothcam\\b.*(?:\\bpreset\\b|\\bcam\\b|\\bcine)|\\b(?:zeuscam|swayecam|sswayecam|easyease|taz'?s\\s+smoothcam|sepia\\s+smoothcam|mizuna.*smoothcam)\\b)",
+        "active": "(?i)\\bsmoothcam\\s*-\\s*modern\\s+camera\\s+preset\\b"
+      },
+      {
+        "reason": "STACK_CONFLICT",
+        "cand": "(?i)^(?!.*(?:triss|geralt|player\\s+gestures|headtracking|framework|settings?\\s+loader|voice\\s+over\\s+2)).*(?:\\bdbvo\\b.*\\b(?:pack|voice|dis-?continued)\\b|\\b(?:voice\\s+pack|voicepack)\\b.*\\bdbvo\\b|\\bdbvo\\b$)",
+        "active": "(?i)\\b(?:triss\\s+dbvo\\s+pack|geralt\\s+dbvo\\s+pack)\\b"
+      },
+      {
+        "reason": "STACK_CONFLICT",
+        "cand": "(?i)\\b(?:cinematic\\s+music\\s+replacer|atmospheric\\s+music|soulsborne\\s+music|medieval\\s+tavern\\s+music|dragon\\s+music\\s+replacer|oblivion\\s+death\\s+music|music\\s+replacer)\\b",
+        "active": "(?i)\\bmusic\\s+type\\s+distributor\\b"
       }
     ],
     "music_non_mtd_active": "(?i)\\bmusic\\s+type\\s+distributor\\b",
-    "music_non_mtd_cand": "(?i)\\b(?:immersive\\s+music|symphonic\\s+soundtrack|yggdrasil\\s+music|chapter\\s+ii\\b.*\\bmusic\\b|personalized\\s+music|fantasy\\s+soundtrack\\s+project|nyghtfall|music\\s+(?:overhaul|replacer|soundtrack))\\b"
+    "music_non_mtd_cand": "(?i)\\b(?:immersive\\s+music|symphonic\\s+soundtrack|yggdrasil\\s+music|chapter\\s+ii\\b.*\\bmusic\\b|personalized\\s+music|fantasy\\s+soundtrack\\s+project|nyghtfall|music\\s+(?:overhaul|replacer|soundtrack))\\b",
+    "filler_extra": "(?i)\\b(?:farts?\\s+of|lockpicking\\s+fart|fart\\s+song|clown\\s+music|nyancat|macho\\s+dragons|death\\s+star|borderlands\\s+style|cel[- ]?shaded|genshin|persona\\s+5|master\\s+chief|oofing\\s+mudcrabs|cum\\s+nerevar|silly\\s+billy|spells\\s+of\\s+silly|megalophobia|not\\s+lore\\s+friendly|majora'?s\\s+mask|earth'?s\\s+moon|watcha\\s+say+|bad\\s+to\\s+the\\s+bone|skyrim\\s+boom|classic\\s+toon\\s+sounds|lgbtq\\s+(?:dawnstar|hold|pride)|succubus\\s+preset|cs\\s*2\\.?0?\\s+preset|open\\s+shaders\\s+preset|lut\\s+preset|hph\\s+preset|instant\\s+kill|weightless\\s+ingredients|full\\s+combat\\s+regeneration|no\\s+regen\\s+delay|disable\\s+bashing\\s+for\\s+npcs|disable\\s+npc\\s+regen)\\b",
+    "stale_extra": "(?i)(?:-\\s*outdated\\b|\\bdis-?continued\\b|\\(\\s*old\\s+version\\b[^)]*\\))"
   },
   "engine_fixes_toml_blocklist": [
     108069,
@@ -5136,6 +5601,30 @@
     39397,
     100661,
     92334,
-    49751
+    49751,
+    86502,
+    87816,
+    93209,
+    99548,
+    112739,
+    112762,
+    112763,
+    114114,
+    130375,
+    135817,
+    139185,
+    139352,
+    140199,
+    148123,
+    149011,
+    150755,
+    153542,
+    154578,
+    156952,
+    157076,
+    179371,
+    180146,
+    180147,
+    188628
   ]
 }

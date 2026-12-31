@@ -1171,14 +1171,16 @@ def detect(*, settings=None, include_models=True, model_catalog=None, port_probe
                         url = local_url('http://' + raw_u.strip().removeprefix('http://').replace('0.0.0.0', '127.0.0.1', 1))
                         engines.setdefault((p := _port(url)), (f'local-{p}', *(('ollama', url) if key == 'OLLAMA_HOST' else ('openai',
                             url if urlsplit(url).path else url + '/v1'))))
+        s1_ports = {p for _, u, _ in s1 if (p := _port(u))}
         if ask and not port_probe:
             try:
                 for port, kind in _own_port_engines().items():
-                    if sub2(engines, port, 0) != kind:
-                        engines[port] = [kind, 'ollama' if (ol := kind == 'ollama') else 'openai', f'http://127.0.0.1:{port}' + '/v1' * (not ol)]
+                    if port not in s1_ports and (engines.get(port) or ('',))[0] != kind:
+                        engines[port] = [kind, 'ollama' if (ol := kind == 'ollama') else 'openai',
+                            f'http://127.0.0.1:{port}' + ('/api/v1' if kind == 'lemonade' else '/v1' * (not ol))]
             except _E_OSUBV:
                 pass
-        probed = _probe_ports([*engines, *(_port(u) for _, u, _ in s1)], probe)
+        probed = _probe_ports([*engines, *s1_ports], probe)
         taken = plks((items := _entry_list(config, 'providers', 'id')), 'id')
         urls = {gs_o(i, 'base_url').rstrip('/') for i in items}
         for port, (kind, proto, url) in engines.items():
@@ -1186,7 +1188,7 @@ def detect(*, settings=None, include_models=True, model_catalog=None, port_probe
                 if (found := _local_order(probe_local_models(url, proto)) if ask else []) or not ask:
                     ap_d(items, 'id protocol base_url models supports_vision', kind, proto, url, found,
                         any(_model_has_vision(m, kind) for m in found or ('',)))
-                taken |= {kind}
+                    taken |= {kind}
         providers = _provider_entries({**config, 'providers': items})
         live = [(r, urlsplit(sub2(r, 'provider_config', 'base_url'))) for r in providers if _av(r)]
         up = _probe_ports(plk(live, 1),
@@ -1596,7 +1598,7 @@ def ensure_executor_server(target='basalt', *, env=None, launcher_roots=None, po
         if not (up := ((port_probe or _port_open)(spec['port']) and probe_local_models((su := spec['url']), spec['protocol'], http_get=http_get))):
             return
         res = mk('ok id url model started', True, target, su, spec['model'], started)
-        if warmup and geq(spec, 'protocol', 'openai') and (not skyrim_live()):
+        if warmup and geq(spec, 'protocol', 'openai') and not (skyrim_live() or _hl.vram_fence_active()):
             with _SE:
                 if is_dict((resp := (http_post or _http_json)(su + '/chat/completions', payload=mk('model stream max_tokens messages',
                     up[0] if is_list(up) else spec['model'], False, 1, _WARMUP_MSGS), timeout=max(5.0,
@@ -1604,7 +1606,8 @@ def ensure_executor_server(target='basalt', *, env=None, launcher_roots=None, po
                     res['warmed'] = True
         return res
     dl = mono() + float(timeout)
-    if (r := ready(False)) or is_dict((argv := _launch_argv(target, spec['port'], env, launcher_roots))) or (ng(spec, 'cpu_only') and skyrim_live()):
+    if (r := ready(False)) or is_dict((argv := _launch_argv(target, spec['port'], env, launcher_roots))) or (ng(spec, 'cpu_only')
+            and (skyrim_live() or _hl.vram_fence_active())):
         return r or (argv if is_dict(argv) else ok_r(False, 'GPU_RESERVED_SKYRIM_LIVE'))
     with _SE:
         (spawner or _spawn_detached)(argv)

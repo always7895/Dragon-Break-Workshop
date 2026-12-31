@@ -25,7 +25,7 @@ class Hooks:
         read_text=None, pick=None, finish=None):
         upd_k(self.__dict__, 'now sleep fetch_json finish lease launch uia pick terminate read_text', now, sleep, fetch_json, finish
             or close_finished, lease or require_desktop_lease, launch, uia, pick or (lambda exe, what,
-            timeout: (set_grass_lod if is_dict(what) else pick_worldspaces)(exe, what, timeout)), terminate or (lambda pid: terminate_tree(pid,
+            timeout, **kw: (set_grass_lod if is_dict(what) else pick_worldspaces)(exe, what, timeout, **kw)), terminate or (lambda pid: terminate_tree(pid,
             runner=subprocess.run)), read_text or (lambda path: _try(lambda: rtext(Path(path)), '', OSError)))
 
 def comfy_idle(fetch_json, url=COMFY_QUEUE_URL):
@@ -160,7 +160,7 @@ def check_final_log(hooks, tool, *, attempts=3, pause=2):
     for i in range(attempts):
         text = _read_log_candidate(hooks, tool['log_path'])
         _ae((hit := ((bad.search(text) if bad else None) or (fail.search(text) if fail else None))),
-            'LOG_ERROR: {}: {}'.format(tool['label'], hit and vstrip(hit, 0)[:300]))
+            'LOG_ERROR: {}: {}'.format(tool['label'], hit and _X440(hit)[:300]))
         if not (missing := [p for p in req if not _rsearch(p, text, _RM)]):
             return req
         if i + 1 < attempts:
@@ -223,17 +223,24 @@ class Form:
     def click(self, h):
         self.send(h, 245, name='PostMessageW')
 
-def tick_worldspaces(form, first):
-    names = []
-    for i in range(form.send((box := sub2(form.kids, 'TCheckListBox', 0)), 395)):
-        names.append(form.text(box, 393, i))
-        if i >= first:
+def tick_worldspaces(form, first, only=None):
+    box = sub2(form.kids, 'TCheckListBox', 0)
+    names = [form.text(box, 393, i) for i in range(form.send(box, 395))]
+    want = None if only is None else cfs(only)
+    hits = {i for i, txt in enumerate(names) if (toks := txt.split()) and cfin(toks[0], want)} if want is not None else None
+    if want is not None and not hits:
+        return []
+    for i in range(len(names)):
+        if (i >= first) if want is None else ((i in hits) != (i < first)):
             form.send(box, 390, i)
             form.send(box, 258, 32)
     return names
 
-def pick_worldspaces(exe, worlds, timeout, **api):
-    names = tick_worldspaces((form := Form(exe, 'TfrmLODGen', timeout, **api)), 1)
+def pick_worldspaces(exe, worlds, timeout, *, only=None, **api):
+    names = tick_worldspaces((form := Form(exe, 'TfrmLODGen', timeout, **api)), 1, only=only)
+    if only is not None and not names:
+        form.send(form.top, 16, name='PostMessageW')
+        return []
     _ae((absent := [w for w in worlds if nany((n.startswith(w + ' ') for n in names))]),
         f'UI_STEP_FAILED: xlodgen: worldspace not listed: {jc(absent)}')
     form.click(form.find('Generate'))
@@ -257,10 +264,8 @@ def set_grass_lod(exe, want, timeout, *, sleep=time.sleep, **api):
     def place(h):
         form.call('GetWindowRect', form.W.BOOL, (form.W.HWND, _cvp), h, _byref((r := form.W.RECT())))
         return (r.top, r.left)
-    mt, ml = sub2((combos := {h: (place(h), [form.text(h, 328, i).rstrip('%') for i in range(form.send(h, 326))]) for h in form.kids['TComboBox']}),
-            (mode := next((h for h, (_, items) in combos.items() if items == ['1', '2']))), 0)
-    for h, value in ((mode, want['mode']), (max((h for h, ((top, left), _) in combos.items() if top == mt and left < ml), key=lambda h: sub2(combos, h,
-            0)[1]), want['density'])):
+    mt, ml = sub2((combos := {h: (place(h), [form.text(h, 328, i).rstrip('%') for i in range(form.send(h, 326))]) for h in form.kids['TComboBox']}), (mode := next((h for h, (_, items) in combos.items() if items == ['1', '2']))), 0)
+    for h, value in ((mode, want['mode']), (max((h for h, ((top, left), _) in combos.items() if top == mt and left < ml), key=lambda h: sub2(combos, h, 0)[1]), want['density'])):
         _ae((sv := str(value)) not in (its := sub2(combos, h, 1)), 'UI_STEP_FAILED: grass LOD value %s is not offered' % sv)
         form.send(h, 334, its.index(sv))
         form.send(form.call('GetParent', form.W.HWND, (form.W.HWND,), h), 273, 1 << 16 | form.call('GetDlgCtrlID', _cint, (form.W.HWND,), h) & 65535, h)
@@ -289,13 +294,17 @@ def run_gui_tool(hooks, tool, *, evidence_path):
                 return run_ui(hooks, {**b, 'steps': steps}, f'{label} {tag}')
             ui([{'op': 'wait_window'}, *gl(tool, 'setup_steps'), *gl(tool, 'start_steps')], 'start')
             if (what := (_c0('worlds') or _c0('grass'))):
-                hooks.pick(tool['exe'], what, base['timeout'])
+                only = _c0('only_worlds') if ndict(what) else None
+                if hooks.pick(tool['exe'], what, base['timeout'], **({'only': only} if only else {})) == [] and only:
+                    if callable(ga(proc, 'wait')) and not _wait_process_exit(proc, min(15, exit_wait)):
+                        hooks.terminate(proc.pid)
+                    upd_k(evidence, 'status skipped_worlds', 'SUCCESS', True)
+                    return evidence
             seen = []
             dialog = (lambda: seen.append(t) or t if (t := _try(lambda: probe(dict(base)), '', Exception)) else '') if callable((probe := ga(hooks.uia,
                 'dialog'))) else None
-            look = (lambda: (hooks.finish(tool['exe']), dialog and dialog())[1]) if _c0('worlds') else dialog
             outcome = wait_for_log(hooks, tool['log_path'], _c0('success_regex'), _c0('failure_regex'), deadline, process=proc,
-                poll_seconds=int(_c0('poll_seconds', 5)), dialog=look)
+                poll_seconds=int(_c0('poll_seconds', 5)), dialog=((lambda: (hooks.finish(tool['exe']), dialog and dialog())[1]) if _c0('worlds') else dialog))
             if outcome == 'EXITED' and _c0('worlds') and log_confirms_completion(hooks, tool):
                 outcome = 'SUCCESS'
             evidence['log_outcome'] = outcome
@@ -340,9 +349,14 @@ def run_gui_tool(hooks, tool, *, evidence_path):
         evidence['seconds'] = r1(hooks.now() - started)
         _try(lambda: write_json(Path(evidence_path), evidence, indent=1), None, OSError)
 
-def _tree_hashes(root):
+def _tree_hashes(root, *, ctx=None):
+    if (cp := m2(ctx, 'modops/tool-inputs/stat-hashes.marshal') if ctx is not None and _X134(ctx) else None):
+        hash_cache(cp)
     paths = lflt(isf, sorted(grglob(root)))
-    return dict(zip((relp(p, root) for p in paths), hash_files_many(paths)))
+    out = {relp(p, root): h for p, h in zip(paths, hash_files_many(paths))}
+    if cp and _X358(ctx):
+        hash_cache(cp, save=True)
+    return out
 
 def _retry_replace(src, dst):
     for wait in _QT0:
@@ -379,7 +393,7 @@ def install_output(ctx, snapshot, restore, produced, mod_name, *, schema, finger
         try:
             rm_tree(stage)
             if move and _try(lambda: nsym(produced) and _S_ISDIR((st := os.lstat(produced)).st_mode)
-                    and not gaf(st, 'st_file_attributes') & 1024 and st.st_dev == os.stat(stage.parent).st_dev, False, OSError):
+                    and not _X131(st) & 1024 and st.st_dev == os.stat(stage.parent).st_dev, False, OSError):
                 try:
                     os.replace(produced, stage)
                     moved = True
@@ -390,7 +404,7 @@ def install_output(ctx, snapshot, restore, produced, mod_name, *, schema, finger
             if (schema == 'modops.lod-auto.v1' and (geq(extra or {}, 'tool', 'dyndolod') or cf_start(mod_name,
                     'dyndolod output'))) and (pruned := __import__('modops_lod').prune_orphan_underside_nifs(stage, ctx)):
                 pfm('[lod] pruned {} orphan underside NIF(s) without LOD32 terrain: {}', len(pruned), jc(pruned[:4]))
-            keep_file_times(stage, target, new_hashes=(files := _tree_hashes(stage)),
+            keep_file_times(stage, target, new_hashes=(files := _tree_hashes(stage, ctx=ctx)),
                     old_hashes=gad((old_rec := (read_json_dict(target / receipt_name) if isd(target) else {})), 'files'), old_stats=gad(old_rec, 'file_stat'))
             write_json(stage / receipt_name, {'schema': schema, 'input_fingerprint': fingerprint, 'files': files,
                     'file_stat': {rel: [(st := (stage / rel).stat()).st_size, st.st_mtime_ns] for rel in files if isf(stage / rel)}, **(extra or {})},
@@ -454,9 +468,9 @@ def check_terrain(out, worlds, texconv, *, runner=run_hidden):
     for path in [*(base := Path(out)).glob('[Tt]extures/[Tt]errain/*/*.dds'), *base.glob('[Mm]eshes/[Tt]errain/*/*.btr')]:
         if not (m := _QR103.fullmatch(path.name)):
             continue
-        have.add((cfk(m, 1), vi(m, 2), (kind := (cf(m[3] or '') + '.' + cfk(m, 4)))))
+        have.add((_X466(m), _X158(m), (kind := (cf(m[3] or '') + '.' + cfk(m, 4)))))
         if kind == '.dds':
-            push(tiles, cfk(m, 1), path)
+            push(tiles, _X466(m), path)
     _ae((gaps := ['{} LOD{} {}'.format(w, n, k) for w in worlds for n in _QT300 for k in _QT973 if (cf(w), n, k) not in have]),
             'TERRAIN_INCOMPLETE: {} missing, first: {}'.format(len(gaps), gaps[0] if gaps else ''))
     colours = tile_colours((files := [p for rows in tiles.values() for p in rows]), texconv, runner=runner)

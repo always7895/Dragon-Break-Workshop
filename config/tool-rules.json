@@ -37,7 +37,7 @@
   "texgen": {
    "label": "TexGen",
    "receipt": {"mod": "TexGen Output*", "file": ".modops-autogen.json", "field": "tool_inputs", "enabled": ["lod_generation", "automation", "enabled"]},
-   "types": ["STAT", "TREE", "TXST", "GRAS"],
+   "types": ["STAT", "TREE", "TXST_WORLD", "GRAS"],
    "files": "textures/(architecture|landscape|lod|terrain|dungeons|plants|trees|dlc01|dlc02)/.*\\.dds$|textures/pbr/(architecture|landscape|lod|terrain|dungeons|plants|trees|dlc01|dlc02)/.*\\.dds$",
    "bsa": true,
    "ignore": ["DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*", "EasyNPC*", "ModOps - CHT Fill*", "ModOps - CHT Lstring Repair*", "ModOps - Conflict Patch*", "ModOps - Face Forward*", "ModOps - Classic MCM Globals*"],
@@ -46,7 +46,7 @@
   "dyndolod": {
    "label": "DynDOLOD",
    "receipt": {"mod": "DynDOLOD Output*", "file": ".modops-autogen.json", "field": "tool_inputs", "enabled": ["lod_generation", "automation", "enabled"]},
-   "types": ["WRLD", "STAT", "TREE", "ACTI", "MSTT", "FURN", "CONT", "DOOR", "FLOR", "LIGH", "TXST", "LTEX", "GRAS", "MATO"],
+   "types": ["WRLD", "STAT", "TREE", "ACTI", "MSTT", "FURN", "CONT", "DOOR", "FLOR", "LIGH", "TXST_WORLD", "LTEX", "GRAS", "MATO"],
    "files": "(?:(?:meshes|textures)/(?:lod|dyndolod|terrain)|dyndolod)/|seasons/(?!mainformswap_[a-z0-9_]+\\.ini$)",
    "bsa": true,
    "ignore": ["DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*", "EasyNPC*", "ModOps - CHT Fill*", "ModOps - CHT Lstring Repair*", "ModOps - Conflict Patch*", "ModOps - Face Forward*", "ModOps - Classic MCM Globals*"],
@@ -58,7 +58,7 @@
    "output": "xLODGen*Output*",
    "receipt": {"mod": "xLODGen*Output*", "file": ".modops-autogen.json", "field": "tool_inputs", "enabled": ["lod_generation", "automation", "enabled"], "failed": ["modops-lod-auto.json", "tools", "xlodgen", "tried"]},
    "facts": {"moved ground": ["modops-conflict-patch.json", "world", "ground_moved"]},
-   "types": ["WRLD", "LAND", "LTEX", "TXST"],
+   "types": ["WRLD", "LAND", "LTEX", "TXST_LAND"],
    "files": "textures/(pbr/)?(landscape|dlc01/landscape|dlc02/landscape)/.*\\.dds$",
    "bsa": true,
    "ignore": ["DynDOLOD Output*", "TexGen Output*", "xLODGen*Output*", "EasyNPC*", "ModOps - CHT Fill*", "ModOps - CHT Lstring Repair*", "ModOps - Conflict Patch*", "ModOps - Face Forward*", "ModOps - Classic MCM Globals*"],

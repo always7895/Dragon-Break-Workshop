@@ -3,6 +3,93 @@
   "translation_mod": "CHT - Updated Mod Translations 20260925",
   "keep_disabled": [],
   "fomod_choices": {
+    "2959:15942": [
+      "Replace all armours. / Replaces all armours."
+    ],
+    "19043:62358": [
+      "Options / Smooth Water / Standalone"
+    ],
+    "28804:196230": [
+      "Main File / Choose version / Cobblestones"
+    ],
+    "30917:116114": [
+      "Mod Options / Texture Options / Dragon Chiseled"
+    ],
+    "36203:141309": [
+      "Step 1 / Item groups / Open containers",
+      "Step 1 / Item groups / Bottles",
+      "Step 1 / Item groups / Potions and Poisons",
+      "Step 1 / Item groups / Ingredient bowls",
+      "Step 1 / Item groups / Flat food",
+      "Step 1 / Item groups / Drum and Candlesticks",
+      "Step 1 / Item groups / Dwemer",
+      "Step 1 / Item groups / Collectibles"
+    ],
+    "47530:622394": [
+      "Step Moon Choice / Do you want my moons ? / Yes",
+      "Step Moons / Moon Options / Glow with vanilla size",
+      "Step Moons / Werewolf Perk Menu Moon / Option 1",
+      "Step Night Sky Choice / Do you want my night sky ? / Yes",
+      "Step Night Sky PC or Console / PC or Console / PC",
+      "Step Night Sky PC / Nebulas / V2 option 1",
+      "Step Night Sky PC / Galaxy / New Saturated",
+      "Step Night Sky PC / Stars / Star Shape 2",
+      "Step Auroras Choice / Do you want my auroras / Yes",
+      "Step Auroras / Aurora Options / V2",
+      "Step Auroras / Resources / Resources"
+    ],
+    "62784:260421": [
+      "Custom / Not Important Information / Don't read this",
+      "Custom / for? / Female"
+    ],
+    "78189:329833": [
+      "Clutter Selection / Choice / Total Randomization",
+      "Bloody Tankards / Choice / Randomization"
+    ],
+    "81616:344614": [
+      "Which Mod? / Live Rabbit Replacer",
+      "Which Mod? / Hanging Dead Rabbit Replacer"
+    ],
+    "88138:761382": [
+      "ESP / White Stag Mesh / Reindeer",
+      "Reindeer / White Stag Textures / Vanilla",
+      "Cows / Textures / Vanilla",
+      "Horses / AE Base",
+      "Vale Deer / Yes",
+      "Vale Cat / Vanilla",
+      "Arctic Fox / Yes",
+      "Husky / Vanilla"
+    ],
+    "88963:595213": [
+      "Install C.O.C.K.S Support? / Yes (Author's Choice)"
+    ],
+    "91012:392605": [
+      "Install Guide / VDT - Jump Idle Animations SE",
+      "Female Style Option / Female Style Option / Miri Style"
+    ],
+    "92922:410887": [
+      "Version Select / Festival Flags of Skyrim / SMIM - Farmhouse Ropes"
+    ],
+    "101101:506852": [
+      "Base Install / Items / Dragon Priest Masks",
+      "Base Install / Items / Dragon Priest Weapons",
+      "Base Install / Items / Miraak",
+      "Base Install / Items / Cultists",
+      "Base Install / Dragon Priests NPCs / Dragon Priests Vanilla",
+      "Mask Options / Morokei Mask / Elven Gold",
+      "Mask Options / Nahkriin Mask / Gilded Ebony"
+    ],
+    "112063:475172": [
+      "Lux Via + Northern Roads / New Directions for Road Signs (Lux Via + Northern Roads)"
+    ],
+    "127050:532764": [
+      "Silence by Music Type Continued... / Silence by Music Type / Dungeon Cleared Music"
+    ],
+    "137558:607429": [
+      "Swaps of Skyrim - Cups Goblets to Candles / Random",
+      "Swaps of Skyrim - Lanterns From OFF to ON / Random",
+      "Swaps of Skyrim - Sujamma and Shein to Candles / Random"
+    ],
     "1439:9861": [
       "Force / Realistic",
       "Ragdolls / Cretures Only"
