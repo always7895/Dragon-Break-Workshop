@@ -213,21 +213,19 @@ def _parse_world_terrain(path):
         parts = {}
         ed = {}
         skip = set()
+        _res = lambda fid: try_or(lambda: cp.resolve(fid, ms, pn), (pn, fid), cp.Skip)
         def on_rec(fh, p, h, cnt, wk):
             rt = h[:4]
             if rt == b'WRLD' if wk is None else rt in (b'CELL', b'LAND'):
-                fl = _X508(h)
-                fk = cp.resolve(u32(h, 12), ms, pn)
+                fl, fk = _X508(h), _res(u32(h, 12))
                 if wk is None:
                     sd = dict((subs := list(iter_subrecords(cp.read_record(fh, p, p + 24 + cnt, fl)[1]))))
-                    if b'WNAM' in sd and (sd.get(b'PNAM') or b'\x00')[0] & 1:
-                        skip.add(fk)
-                        return
+                    if b'WNAM' in sd and (sd.get(b'PNAM') or b'\x00')[0] & 1: return skip.add(fk)
                     ed[fk] = cf(dec_l(sd[b'EDID'].rstrip(b'\x00'))) if b'EDID' in sd else ''
                     push(parts, fk, ('W', fl & ~262144, sha256_json([dec_l(t) + sha256_bytes(v) for t, v in subs if t not in (b'OFST', b'MHDT')])))
                 elif wk not in skip: push(parts, wk, (dec_l(rt), *fk, fl & ~262144, sha256_bytes(fh.read(cnt))))
         cp._grup_walk(f, head['start'], sz, on_rec, lambda h, wk: wk if wk is not None else (None if (gt_ := u32(h, 12)) == 0 and h[8:12] == b'WRLD'
-            else cp.resolve(_X508(h), ms, pn) if gt_ == 1 else False), None)
+            else _res(_X508(h)) if gt_ == 1 else False), None)
     return [(wk, None, '') for wk in sorted(skip)] + [(wk, gs(ed, wk), sha256_json(rs)) for wk, rs in sitems(parts) if wk not in skip]
 
 def terrain_world_fingerprints(ctx, trees=None, *, exe_sha256='', options=None):

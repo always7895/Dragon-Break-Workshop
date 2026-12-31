@@ -451,6 +451,10 @@ class SliceB1SpeedOrderCpTests(FakeMO2, unittest.TestCase):
         fp_lod = lod.terrain_world_fingerprints(self.ctx, exe_sha256='abc', options=manifest('xlodgen')['options'])
         ae(['tamriel'], sorted(fp_lod['world_fps']))
 
+        # Out-of-range FormID master index (cp.Skip) in third-party WRLD/CELL must NOT crash _parse_world_terrain
+        bad_idx = put(self.mp('Base') / 'OrphanIdx.esp', plugin_bytes([_wrld_group([(0x02000800, 'OrphanW', [(0x02000801, 0x02000802, b'\x09')])])], masters=['Skyrim.esm']))
+        at(isinstance(lod._parse_world_terrain(bad_idx), list))
+
         # pick_worldspaces with only matching 0 TCheckListBox items MUST close form via WM_CLOSE and NOT click Generate
         wlist = ['Tamriel "Skyrim" [WRLD:0000003C]', 'DLC2SolstheimWorld "Solstheim" [WRLD:02000800]']
         ticks, sent = _pick_ticks(wlist, ['Tamriel'], only={'whiterunworld'})
