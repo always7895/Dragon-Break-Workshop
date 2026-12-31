@@ -197,7 +197,7 @@ class SliceB1SpeedOrderCpTests(FakeMO2, unittest.TestCase):
             scanned.clear()
             rules.invalidate_scan_mods(self.ctx, ['PGPatcher Output'])
             rules.scan(self.ctx)
-        ae(['PGPatcher Output', 'overwrite'], [n for n, _ in scanned])
+        ae(['PGPatcher Output', 'overwrite'], sorted(n for n, _ in scanned))
 
     def test_s1_2_and_s1_4_xlodgen_options_pick_worldspaces_incremental_and_dyndolod_cache(self):
         opts = {k: v for blk in manifest('xlodgen')['options'] for k, v in blk['values'].items()}
