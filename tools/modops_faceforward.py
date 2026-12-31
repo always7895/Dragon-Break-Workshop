@@ -53,24 +53,40 @@ def facegen_asset_paths(defining_master, form_id, *, is_esl=False):
 def _fg_k(model, k):
     p = gor(model.plugins, k[0], nx((v for n, v in _X4783(model) if cf(n) == _X84(k))))
     return facegen_asset_paths(k[0], i16(k[1]), is_esl=_X566(_X84(k)) or bool(p and _tes4(p)['flags'] & 512))
+def _live_npcs(model):
+    for k in sorted({k for rows in _X4782(model) for k in rows}):
+        if k != _QT4024 and (w := model.winner(k)) is not None and not _X2613(row := g2(model.records, w, k, {})):
+            yield k, w, row
 def facegen_parity(model):
     out = []
-    roots = _X2611(model) or ()
+    seen = set()
     prov = _X2612(model)
+    for r in _X2611(model) or ():
+        for sub in (_FG_G, 'textures/actors/character/facegendata/facetint'):
+            if isd(base := Path(r) / sub):
+                try:
+                    with os.scandir(base) as mds:
+                        for md in mds:
+                            with _sup(OSError):
+                                if md.is_dir():
+                                    with os.scandir(md.path) as fes:
+                                        for fe in fes:
+                                            with _sup(OSError):
+                                                if fe.is_file():
+                                                    seen.add(f'{sub}/{cf(md.name)}/{cf(fe.name)}')
+                except OSError:
+                    pass
 
     def has(kind, k, rel):
-        return callable(prov) and bool(prov(kind, k)) or any((isf(r / rel) for r in roots))
-    for k in sorted({k for rows in _X4782(model) for k in rows}):
-        if k == _QT4024 or (w := model.winner(k)) is None or _X2613(g2(model.records, w, k, {})):
-            continue
+        return callable(prov) and bool(prov(kind, k)) or cf(rel) in seen
+    for k, w, _ in _live_npcs(model):
         nr, dr = _fg_k(model, k)
         if (hn := has('geom', k, nr)) != (hd := has('tint', k, dr)):
             _X2614(out, _fmt(k), w, nr, dr, hn, hd)
     return out
 def detect(model):
     flagged = []
-    for key in sorted({k for rows in _X4782(model) for k in rows}):
-        if key == _QT4024 or (win := model.winner(key)) is None or (row := sub2(model.records, win, key))["templated"]: continue
+    for key, win, row in _live_npcs(model):
         parts = [dec_u(p) for t, p in row["face"] if t == b"PNAM"]
         status, _, _, plugin, src, geom, _ = model.assess(key)
         usable = bool(src and plugin and geom and all(model.tables.exists(dec_u(p)) for t, p in src["face"] if t == b"PNAM"))
@@ -145,7 +161,7 @@ def build_partitioned(model, flagged, *, max_masters=None, single_plugin=False):
             _X2621(hit, pl[9])
             _X2622(hit, pl)
         elif single_plugin and buckets:
-            ap(skipped, pl[0], 'MORE_THAN_%s_MASTERS' % limit if lgt(_X300(buckets) | pl[9], limit) else (_h0 or 'MORE_THAN_%s_MASTERS' % limit))
+            ap(skipped, pl[0], not lgt(_X300(buckets) | pl[9], limit) and _h0 or 'MORE_THAN_%s_MASTERS' % limit)
         else:
             ap(buckets, _X2623(pl), [pl])
     parts = []
@@ -187,22 +203,23 @@ def validate(path, model, kept, flagged_rows):
     built = _raw_npcs(path, {k for k, _, _ in kept})
     strings = {w: _strings(model, w) for w in winners}
     for key, win, source in kept:
+        fk = _fmt(key)
         if (row := rows.get(key)) is None:
-            _a0("MISSING_RECORD " + _fmt(key))
+            _a0("MISSING_RECORD " + fk)
             continue
         for tag, payload in row["face"]:
-            if tag == b"PNAM" and not model.tables.exists(dec_u(payload)): _a0("DANGLING_PNAM " + _fmt(key))
+            if tag == b"PNAM" and not model.tables.exists(dec_u(payload)): _a0("DANGLING_PNAM " + fk)
         (_, orig, o_names), (_, donor, d_names), (_, mine, m_names) = sub2(winners, win, key), sub2(donors, source, key), built[key]
         try: f_ok = sk(_decode(model, d_names, _split_face(donor, True)), _X1037()) == sk(_decode(model, m_names, _split_face(mine, True)), _X1037())
         except _con_Skip: f_ok = False
-        f_ok or _a0("FACE_CHANGED " + _fmt(key))
+        f_ok or _a0("FACE_CHANGED " + fk)
         _h0 = strings[win]
         if _h0 is False: same = False
         else:
             try: same = _decode(model, o_names, _split_face(orig, False), _h0) == _decode(model, m_names, _split_face(mine, False))
             except _con_Skip as exc:
                 same = (not _h0) and _split_face(orig, False) == _split_face(mine, False) and cfl(m_names[:len(o_names)]) == cfl(o_names) and not (_X568(exc.reason) and len(m_names) - 1 > len(o_names))
-        same or _a0("NON_FACE_CHANGED " + _fmt(key))
+        same or _a0("NON_FACE_CHANGED " + fk)
     return problems
 def fingerprint(ctx_like, mo2, profile_dir):
     import modops_rules as rules
@@ -229,9 +246,9 @@ def run(ctx_like, mo2, state_path, *, enabled=True, max_masters=None, partition=
     mark = read_json_or(_X2633(_c0), {})
     rec = read_json_or(folder / RECEIPT, {})
     r_plugs = [p for p in _X82(rec) if is_text(p) and p] or [PLUGIN]
-    dir_ok = owned(folder) and _X308(rec, digest) and _X573(rec, cfg_k) and bool(_X574(rec)) and ({ncf(p) for p in folder.iterdir() if isf(p) and _X523(p)} == cfs(r_plugs)) if (has_npcs := _X2634(state)) else _X4520(folder)
-    if digest and (not (is_dict(mark) and bool(mark) and _X2635(mark))) and (not (has_npcs and bool(_X2636().damaged(folder,
-        _X574(rec))))) and _X308(state, digest) and _X21(state, SCHEMA) and _X573(state, cfg_k) and dir_ok:
+    dir_ok = owned(folder) and _X308(rec, digest) and _X573(rec, cfg_k) and _X574(rec) and ({ncf(p) for p in folder.iterdir() if isf(p) and _X523(p)} == cfs(r_plugs)) if (has_npcs := _X2634(state)) else _X4520(folder)
+    if digest and (not (is_dict(mark) and mark and _X2635(mark))) and (not (has_npcs and _X2636().damaged(folder,
+        _X574(rec)))) and _X308(state, digest) and _X21(state, SCHEMA) and _X573(state, cfg_k) and dir_ok:
         return _X2637('status changed npcs unfixed plugins facegen_parity_mismatches', False, _X329(state), _X4255(state),
             r_plugs if has_npcs else [], _X4256(state))
     flagged = detect((model := _load_order(ctx_like)))

@@ -1,4 +1,4 @@
-import io, json, re, struct, unittest, zipfile
+import io, json, re, struct, time, unittest, zipfile
 from pathlib import Path
 from types import SimpleNamespace as _NS
 from unittest import mock
@@ -512,6 +512,65 @@ class V1113aFaceForwardPartitionTests(_FFBase):
         rm_op = ff.run(cl_op, mo2, st_op, partition=False)
         ae(("GENERATED", [f"skyrim.esm:{NPC + 1:08x}"], [ff.PLUGIN]), (rm_op["status"], rm_op["npcs"], rm_op["plugins"]))
         at(any(k == f"skyrim.esm:{NPC:08x}" and r for k, r in rm_op["unfixed"]))
+
+    def test_g11_facegen_parity_preindexed_scandir_and_perf(self):
+        r0, r1, r_err, r_none = self.base / "fg_r0", self.base / "fg_r1", self.base / "fg_err", self.base / "fg_missing"
+        # Mixed-case master folders and filenames across multiple roots
+        _puts((
+            (r0 / "meshes/actors/character/facegendata/facegeom/Skyrim.ESM/00001000.NIF", b"NIF"),
+            (r1 / "textures/actors/character/facegendata/facetint/SKYRIM.esm/00001000.DDS", b"DDS"),
+            (r0 / "meshes/actors/character/facegendata/facegeom/Skyrim.ESM/00001001.NIF", b"NIF"),
+            (r1 / "textures/actors/character/facegendata/facetint/Skyrim.esm/00001002.dds", b"DDS"),
+            (r0 / "meshes/actors/character/facegendata/facegeom/skyrim.esm/00001003.nif", b"NIF"),
+            (r0 / "meshes/actors/character/facegendata/facegeom/skyrim.esm/00001004.nif", b"NIF"),
+            (r_err / "meshes/actors/character/facegendata/facegeom/skyrim.esm/00001002.nif", b"NIF"),
+        ))
+        ks = [("skyrim.esm", f"{0x1000 + i:08x}") for i in range(5)]
+        recs = {"Skyrim.esm": {k: {"templated": (i == 4)} for i, k in enumerate(ks)}}
+        prov = lambda kind, k: kind == "tint" and k == ks[3]
+        model = _NS(records=recs, plugins={}, winner=lambda k: "Skyrim.esm", roots=[r0, r1, r_none], provider=prov)
+        got = ff.facegen_parity(model)
+        # Verify exact case-folded parity across roots (Windows/POSIX portable oracle)
+        on_disk = {p.relative_to(r).as_posix().casefold() for r in model.roots if r.is_dir() for p in r.rglob("*") if p.is_file()}
+        expected = []
+        for k in sorted(ks):
+            if recs["Skyrim.esm"][k]["templated"]:
+                continue
+            nr, dr = ff._fg_k(model, k)
+            hn = bool(prov("geom", k)) or nr.casefold() in on_disk
+            hd = bool(prov("tint", k)) or dr.casefold() in on_disk
+            if hn != hd:
+                expected.append({"npc": ff._fmt(k), "winner": "Skyrim.esm", "nif": nr, "dds": dr, "has_nif": hn, "has_dds": hd})
+        ae(expected, got)
+        ae([("skyrim.esm:00001001", True, False), ("skyrim.esm:00001002", False, True)],
+           [(m["npc"], m["has_nif"], m["has_dds"]) for m in got])
+        # Negative: OSError during scandir on an inaccessible root is handled cleanly without crashing
+        real_scandir = ff.os.scandir
+        def _flaky_scandir(p):
+            if "fg_err" in str(p):
+                raise PermissionError("access denied")
+            return real_scandir(p)
+        model_err = _NS(records=recs, plugins={}, winner=lambda k: "Skyrim.esm", roots=[r_err, r0, r1], provider=prov)
+        with _po(ff.os, "scandir", side_effect=_flaky_scandir):
+            ae(expected, ff.facegen_parity(model_err))
+        # Performance: 500 synthetic roots x 1,000 NPC keys must finish well within 1.5s even under 16-core CI load
+        perf_base = self.base / "fg_perf"
+        roots_500 = [perf_base / f"m{i:03d}" for i in range(500)]
+        for r in roots_500:
+            md(r)
+        put(roots_500[0] / "meshes/actors/character/facegendata/facegeom/skyrim.esm/00002000.nif", b"NIF")
+        put(roots_500[1] / "textures/actors/character/facegendata/facetint/skyrim.esm/00002000.dds", b"DDS")
+        put(roots_500[2] / "meshes/actors/character/facegendata/facegeom/skyrim.esm/00002001.nif", b"NIF")
+        perf_ks = [("skyrim.esm", f"{0x2000 + i:08x}") for i in range(1000)]
+        perf_model = _NS(
+            records={"Skyrim.esm": {k: {"templated": False} for k in perf_ks}},
+            plugins={}, winner=lambda k: "Skyrim.esm", roots=roots_500, provider=None,
+        )
+        t0 = time.perf_counter()
+        perf_out = ff.facegen_parity(perf_model)
+        dt = time.perf_counter() - t0
+        ae([("skyrim.esm:00002001", True, False)], [(m["npc"], m["has_nif"], m["has_dds"]) for m in perf_out])
+        self.assertLess(dt, 1.5, f"facegen_parity took {dt:.4f}s across 500 roots x 1000 NPCs")
 
 
 if __name__ == "__main__":

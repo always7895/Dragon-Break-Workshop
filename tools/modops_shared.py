@@ -844,7 +844,7 @@ for _n, _m, _ts in _SG["types"]:
         else (lambda d, k, _t=_t: d.setdefault(k, _t())))
 for _n, _m, _a, _kw, _wp, _po in _SG["mc"]:
     _G[_n] = lambda x, _m=_m, _a=_a, _kw=_kw, _wp=_wp, _po=_POST[_po]: _po(
-        getattr((str(x) if _wp == 2 else Path(x) if _wp else x), _m)(*_a, **_kw))
+        getattr((str(x) if _wp == 2 else Path(x) if _wp and not hasattr(x, _m) else x), _m)(*_a, **_kw))
 for _n, _t, _o in _SG["gdef"]:
     _G[_n] = (lambda d, k, _f=_BT[_t]: d.get(k) or _f()) if _o else (lambda d, k, _f=_BT[_t]: d.get(k, _f()))
 for _n, _t, _m in _SG["col"]:

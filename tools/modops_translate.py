@@ -370,6 +370,7 @@ def _cyr_untrusted(b, txt): return bool((_is_cyr_punct_only(b) or ((c_b := _CYR_
                     and not (any(hs := [_bi_hits(r, _decode_stats()[4]) or _bi_hits(r, _decode_stats()[6]) for r in runs]) and all(h or _X98(r)
                     for h, r in zip(hs, runs))))) and not (
         (runs := _CJK_RUN.findall(txt)) and txt == _X616(b) and all(_X99(r) and _bi_hits(r, _decode_stats()[6]) >= len(r) - 1 and (_X527(r) or _X2745((rb := _X617(r))) or not _CYR_VOWEL.intersection(rb)) for r in runs)))
+def _cjk_src_ok(b, txt): return classify_source(txt) in _QT1038 and (_is_known_cp950(b) or _is_trusted_gbk(b, txt))
 def _raw_untrusted(raw, txt=None):
     if _decode_utf8((b := _cstr(raw))) is not None:
         return False
@@ -378,8 +379,7 @@ def _raw_untrusted(raw, txt=None):
     txt = decode_text(b) if txt is None else txt
     return False if _STRAY.search(txt) and _STRAY.sub("", txt).isascii() else True if _is_1c_b5_gbk_ambig(b, txt) or _cyr_untrusted(b,
         txt) else False if not _is_corrupted_string(b) else True if "??" in txt or is_mojibake_text(txt) else False if _is_cyr(b) and _X615(b) == txt and (not (_X602(b) and (t950 := _decode_utf8(b, "cp950")) is not None and (not _bad_non_cjk(t950, _decode_stats()[5])) and _X286(c950 := lflt(_is_cjk, t950))
-        and all(((c in _known_han() or _big5_l1(c)) and c not in _simplified_only() for c in c950)))) or (classify_source(txt) in _QT1038
-        and (_is_known_cp950(b) or _is_trusted_gbk(b, txt))) else _ambig_cp950(b) if _is_prose_raw(b) else not (not _ambig_cp950(b)
+        and all(((c in _known_han() or _big5_l1(c)) and c not in _simplified_only() for c in c950)))) or _cjk_src_ok(b, txt) else _ambig_cp950(b) if _is_prose_raw(b) else not (not _ambig_cp950(b)
         and (not amap(_is_cjk, txt) and (not _bad_non_cjk(txt, _decode_stats()[5])) and any((_decode_utf8(b, c) == txt for c in _QT51))
         or (not _is_2b_big5_alpha(b) and (b"\xab" in b) == (b"\xbb" in b) and _CP1252_CLEAN_SYM.fullmatch(b)
         and (txt in ((c12 := _X618(b)), c12.translate(_ASCII_PUNCT)))) or ((q := _SJIS_Q.sub(lambda m: b"'" if _X164(m) < 103 else b'"',
@@ -388,8 +388,7 @@ def _raw_q_only(raw, txt):
     b = _cstr(raw)
     return ("??" in txt and not is_mojibake_text(txt) and not _is_truncated_utf8(b) and not _is_ambig_accent_only(b) and not _is_1c_b5_gbk_ambig(b,
             txt) and not _cyr_untrusted(b,
-                    txt) and ((classify_source(txt) in _QT1038 and (_is_known_cp950(b) or _is_trusted_gbk(b,
-                            txt))) or (_is_prose_raw(b) and not _ambig_cp950(b))))
+                    txt) and (_cjk_src_ok(b, txt) or (_is_prose_raw(b) and not _ambig_cp950(b))))
 def _unusable_raw(raw, txt, dictionary): return _raw_untrusted(raw, txt) and not ((_raw_q_only(raw, txt) or (classify_source(txt) == "EN" and not _ambig_cp950(raw))) and txt in (dictionary or {}))
 def _pair_ok(source, target, dictionary, surface=None): return _verified_target_pair(source, target, dictionary or {}, surface=surface) or _verified_owner_pair(source, target, dictionary or {}, surface=surface)
 def _big5_l1(c): return _X286(b := _X617(c)) and (0xA4 <= b[0] <= 0xC5 or (_X2746(b) and _X2747(b)))
@@ -1462,8 +1461,9 @@ def _fill_source_prefix_matches(fill, source):
     return lgt((masters := _X640(fill['record'])), (idx := len((own := _X640(source['record']))))) and m_tup(cf,
         masters[:idx]) == m_tup(cf, own) and cfeq(masters[idx], _low(source)) and (_low(fill) in (cf(FILL_NAME), cf('{} - {}{}'.format(pstem(FILL_NAME),
             _X641(source).stem, _X1083(FILL_NAME))), cf('{} - {}{}'.format(pstem(FILL_NAME), source['name'], _X1083(FILL_NAME)))))
+def _orig_map(parsed): return {k: pos for pos, p in enumerate(parsed) if _X611(p, FILL_MOD) for k in _ids(p)}
 def _original_fill_sources(parsed, final):
-    original = {k: pos for pos, p in enumerate(parsed) if _X611(p, FILL_MOD) for k in _ids(p)}
+    original = _orig_map(parsed)
     fill_sources = {}
     sources = {}
     pg = _X2841()
@@ -1514,44 +1514,41 @@ def _implicit_plugins(ctx):
         from modops_conflicts import BASE_PLUGINS
         return BASE_PLUGINS
 def _init_scan(ctx, extra=(), extra_resources=(), prior=None):
+    ex_v = {cf(n): {"name": n, "path": Path(p), "provider": FILL_MOD} for n, p in extra}
     if prior is not None:
         (sc := Scan()).__dict__.update({k: getattr(prior, k) for k in _QT30}, cache={})
-        sc.visible = dict(prior.visible)
+        sc.visible = dict(prior.visible) | ex_v
         sc.providers = {rel: list(ch) for rel, ch in _X2848(prior)} if extra_resources else prior.providers
         order = list(prior.load_order)
         if extra:
-            sc.visible.update({cf(n): {"name": n, "path": Path(p), "provider": FILL_MOD} for n, p in extra})
             seen = cfs(order)
             for n, _ in extra:
                 if cfnin(n, seen):
                     seen.add(cf(n))
                     order.append(n)
             order = effective_load_order(order, sc.visible, implicit=_implicit_plugins(ctx))
-        sc.load_order = list(order)
-        for rel, path in extra_resources:
-            push(sc.providers, _resource_path(rel), (FILL_MOD, Path(path)))
-        return (sc, order)
-    from modops_conflicts import ordered_mods, plugin_paths
-    sc = Scan()
-    sc.ctx = ctx
-    sc.game = _X48(ctx)
-    sc.enabled = ordered_mods(ctx.profile_dir)
-    sc.cache = {}
-    sc.priority = {m: i for i, m in enumerate(sc.enabled)}
-    sc.visible = plugin_paths(ctx.mo2, ctx.game, sc.enabled) | {cf(n): {"name": n, "path": Path(p), "provider": FILL_MOD} for n, p in extra}
-    implicit = _implicit_plugins(ctx)
-    order = []
-    seen = set()
-    listed = {_X4704(l) for l in _X4660(ptxt) if l.strip()
-        and _X292(l.lstrip())} if isf((ptxt := _X264(ctx))) else set()
-    for name in [*BASE_MASTERS, *[p for p in implicit if cfnin(p, listed) and cfin(p, sc.visible)], *active_plugins(ctx.profile_dir),
-        *(n for n, _ in extra)]:
-        if cfnin(name, seen):
-            seen.add(cf(name))
-            order.append(name)
-    order = effective_load_order(order, sc.visible, implicit=implicit)
+    else:
+        from modops_conflicts import ordered_mods, plugin_paths
+        sc = Scan()
+        sc.ctx = ctx
+        sc.game = _X48(ctx)
+        sc.enabled = ordered_mods(ctx.profile_dir)
+        sc.cache = {}
+        sc.priority = {m: i for i, m in enumerate(sc.enabled)}
+        sc.visible = plugin_paths(ctx.mo2, ctx.game, sc.enabled) | ex_v
+        implicit = _implicit_plugins(ctx)
+        order = []
+        seen = set()
+        listed = {_X4704(l) for l in _X4660(ptxt) if l.strip()
+            and _X292(l.lstrip())} if isf((ptxt := _X264(ctx))) else set()
+        for name in [*BASE_MASTERS, *[p for p in implicit if cfnin(p, listed) and cfin(p, sc.visible)], *active_plugins(ctx.profile_dir),
+            *(n for n, _ in extra)]:
+            if cfnin(name, seen):
+                seen.add(cf(name))
+                order.append(name)
+        order = effective_load_order(order, sc.visible, implicit=implicit)
+        sc.providers, sc.runtime = runtime_resources(ctx, sc.enabled, cf_keep(order, sc.visible))
     sc.load_order = list(order)
-    sc.providers, sc.runtime = runtime_resources(ctx, sc.enabled, cf_keep(order, sc.visible))
     for rel, path in extra_resources:
         push(sc.providers, _resource_path(rel), (FILL_MOD, Path(path)))
     return (sc, order)
@@ -1642,7 +1639,7 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None, p
             and all(a["record"] is b["record"] and _X473(a, b["mod"]) for a, b in zip(prior.parsed, parsed))):
         for k in _QT28: setattr(sc, k, getattr(prior, k))  # same parsed plugins, same winners
     else:
-        ow_ = {k: pos for pos, p in enumerate(parsed) if _X611(p, FILL_MOD) for k in _ids(p)}
+        ow_ = _orig_map(parsed)
         _X2856(sc.__dict__,
               {k: _X1569(parsed, pos) for k, pos in final.items()}, _original_fill_sources(parsed, final), ow_,
               {k: _X1569(parsed, pos) for k, pos in ow_.items()}, conflict_patch_skip(parsed), japanese_plugins(parsed))
@@ -2034,21 +2031,18 @@ def usable_dictionary(entries):
             if nrx(_CJK_RE, en) and (na := en.translate(_ASCII_PUNCT)) != en and (_placeholders(na) == _placeholders(cht)):
                 usable.setdefault(na, cht)
         return (usable, rejected)
-    if tok is not None and real:
-        hit = _FILE_USABLE_CACHE.get((fk := (tok, id(ucfg))))
-        if hit is None or hit[0] is not ucfg:
-            if _X652(_FILE_USABLE_CACHE):
-                _FILE_USABLE_CACHE.clear()
-            hit = _FILE_USABLE_CACHE[fk] = (ucfg, (res := (disk_memo('udict', _udep(tok), _compute) if is_tup(tok) and tok[:1] == ('sha',
-                ) else _compute()))[0], res[1])
-        return (_X653(hit), lmap(dict, hit[2]))
-    if real and tok is None and is_dict(entries) and _X2895(entries) and all((_tt(k, v) for k, v in entries.items())):
-        hit = _SMALL_USABLE_CACHE.get((sk := (id(ucfg), _X4670(entries))))
-        if hit is None or hit[0] is not ucfg:
-            if _X327(_SMALL_USABLE_CACHE):
-                _SMALL_USABLE_CACHE.clear()
-            hit = _SMALL_USABLE_CACHE[sk] = (ucfg, (res := _compute())[0], res[1])
-        return (_X653(hit), lmap(dict, hit[2]))
+    if real:
+        cache, ck, fn = ((_FILE_USABLE_CACHE, (tok, id(ucfg)), lambda: disk_memo('udict', _udep(tok), _compute)
+            if is_tup(tok) and tok[:1] == ('sha',) else _compute()) if tok is not None else (_SMALL_USABLE_CACHE,
+            (id(ucfg), _X4670(entries)), _compute) if is_dict(entries) and _X2895(entries) and all((_tt(k, v)
+            for k, v in entries.items())) else (None, None, None))
+        if cache is not None:
+            hit = cache.get(ck)
+            if hit is None or hit[0] is not ucfg:
+                if (_X652 if tok is not None else _X327)(cache):
+                    cache.clear()
+                hit = cache[ck] = (ucfg, *fn())
+            return (_X653(hit), lmap(dict, hit[2]))
     return _compute()
 def _usable_fill_dictionary(sc, dictionary):
     extra = {}
@@ -2463,47 +2457,49 @@ def _fill_one(plugin, items, record_winners, *, load_order=(), winning_cache=Non
             fk_str = '{}:{:06X}'.format(key[0], key[1])
             vmad_only = is_loc and bool(replacements) and set(map(_X1037(), replacements)) <= {'VMAD'} and not will_inline
             rec_sids, new_sids = [], []
-            if vmad_only:
-                rec_loc = gd(loc_fields, (key[0], key[1], dec_u(kind)))
-                miss_sid = None
-                for fld, sid in rec_loc.items():
-                    if not sid: continue
-                    kind_s = strings_kind(dec_u(kind), fld[0])
-                    if localized_lookup is None or _X2919(localized_lookup(_c0, sid, kind_s)):
-                        miss_sid = '{} ID {}: localized resource unavailable'.format(fld[0], sid)
-                        break
-                    ap(rec_sids, kind_s, sid, sid, _c0)
-                if miss_sid:
-                    skip(fk_str, kind, miss_sid)
-                    continue
-            elif is_loc:
-                rec_loc = gd(loc_fields, (key[0], key[1], dec_u(kind)))
-                if (audited := _LOCALIZED_TEXT_LAYOUTS.get(kind)) is None or not {enc_u(s) for s,
-                    _ in replacements} <= audited or any((enc_u(s) not in audited for s, _ in rec_loc)):
-                    skip(fk_str, kind, 'localized inline record type not audited')
-                    continue
-                unres = None
-                for fld, sid in rec_loc.items():
-                    if fld not in replacements:
-                        kind_s = strings_kind(dec_u(kind), (_c2 := fld[0]))
-                        raw = localized_lookup(_c0, sid, kind_s)[0] if localized_lookup else None
-                        if localized_lookup is None or raw is None or '\x00' in (txt := decode_text(raw)):
-                            unres = '{} ID {}: {}'.format(_c2, sid,
-                                'no localized resource resolver' if localized_lookup is None else 'localized resource unavailable' if raw is None else 'invalid localized text')
+            if is_loc:
+                kd = dec_u(kind)
+                rec_loc = gd(loc_fields, (key[0], key[1], kd))
+                if vmad_only:
+                    miss_sid = None
+                    for fld, sid in rec_loc.items():
+                        if not sid: continue
+                        kind_s = strings_kind(kd, fld[0])
+                        if localized_lookup is None or _X2919(localized_lookup(_c0, sid, kind_s)):
+                            miss_sid = '{} ID {}: localized resource unavailable'.format(fld[0], sid)
                             break
-                        if repair_lookup and (rep := repair_lookup(_c0, sid, kind_s, raw)) is not None:
-                            replacements[fld] = rep
-                            if (rep != txt or classify_source(txt) == 'CHS') and (_clean_repaired_text(rep) or _verified_target_pair(txt, rep, dictionary,
-                                surface='plugin')):
-                                loc_targets[fld] = (txt, rep)
-                        elif not (unres := (unres or ('{} ID {}: corrupted localized text'.format(_c2, sid) if _unusable_raw(raw, txt,
-                            dictionary) else None))):
-                            replacements[fld] = tgt = _translation_for(txt, dictionary, 'plugin') or txt
-                            if _verified_target_pair(txt, tgt, dictionary, surface='plugin'):
-                                loc_targets[fld] = (txt, tgt)
-                if unres:
-                    skip(fk_str, kind, unres)
-                    continue
+                        ap(rec_sids, kind_s, sid, sid, _c0)
+                    if miss_sid:
+                        skip(fk_str, kind, miss_sid)
+                        continue
+                else:
+                    if (audited := _LOCALIZED_TEXT_LAYOUTS.get(kind)) is None or not {enc_u(s) for s,
+                        _ in replacements} <= audited or any((enc_u(s) not in audited for s, _ in rec_loc)):
+                        skip(fk_str, kind, 'localized inline record type not audited')
+                        continue
+                    unres = None
+                    for fld, sid in rec_loc.items():
+                        if fld not in replacements:
+                            kind_s = strings_kind(kd, (_c2 := fld[0]))
+                            raw = localized_lookup(_c0, sid, kind_s)[0] if localized_lookup else None
+                            if localized_lookup is None or raw is None or '\x00' in (txt := decode_text(raw)):
+                                unres = '{} ID {}: {}'.format(_c2, sid, 'no localized resource resolver'
+                                    if localized_lookup is None else 'localized resource unavailable'
+                                    if raw is None else 'invalid localized text')
+                                break
+                            if repair_lookup and (rep := repair_lookup(_c0, sid, kind_s, raw)) is not None:
+                                replacements[fld] = rep
+                                if (rep != txt or classify_source(txt) == 'CHS') and (_clean_repaired_text(rep) or _verified_target_pair(txt, rep, dictionary,
+                                    surface='plugin')):
+                                    loc_targets[fld] = (txt, rep)
+                            elif not (unres := (unres or ('{} ID {}: corrupted localized text'.format(_c2, sid) if _unusable_raw(raw, txt,
+                                dictionary) else None))):
+                                replacements[fld] = tgt = _translation_for(txt, dictionary, 'plugin') or txt
+                                if _verified_target_pair(txt, tgt, dictionary, surface='plugin'):
+                                    loc_targets[fld] = (txt, tgt)
+                    if unres:
+                        skip(fk_str, kind, unres)
+                        continue
             try:
                 built = _rebuild_body(_record_body(mm, pos, end, flags), subs, replacements, zero_loc=is_loc and not vmad_only)
             except _PARSE_ERRORS as exc:
@@ -3281,7 +3277,7 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None, japanese_source=None, r
 
     def _worker(job):
         _X4807(tls) or _X2970(tls.__dict__, {}, {})
-        pos, items = job
+        idx, (pos, items) = job
         plugin = parsed[pos]
         ckey = None
         if fill_cache_dir is not None:
@@ -3296,7 +3292,7 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None, japanese_source=None, r
                 ms = _X640(cached)
                 if tag == 'fill.v2' and hit_key == ckey and all_cfin(ms, order_idx) and (cfl(sk(ms, lambda x: cv(order_idx, x))) == rel_order):
                     _X4287((res := dict(cached)), {i for i, g, _ in items if i is not None and _oo(g) in res['keys']}, items)
-                    return (plugin, res)
+                    return (idx, (plugin, res))
             except (OSError, EOFError, IndexError, TypeError, ValueError):
                 pass
 
@@ -3312,14 +3308,15 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None, japanese_source=None, r
             except _E_OV:
                 pass
         res['items'] = items
-        return (plugin, res)
+        return (idx, (plugin, res))
 
     def _run_p(fn, xs):
         if _X601(xs):
             return lmap(fn, xs)
         with ThreadPoolExecutor(max_workers=_X1599(_X4201() or 4)) as pool:
             return list(pool.map(fn, xs))
-    built = _run_p(_worker, sk(by_plugin.items(), lambda kv: (_X569(kv, patch_pos), kv[0])))
+    ordered_jobs = sk(by_plugin.items(), lambda kv: (_X569(kv, patch_pos), kv[0]))
+    built = [r for _, r in sorted(_run_p(_worker, sk(enumerate(ordered_jobs), lambda x: (-len(x[1][1]), x[0]))))]
     refusals = defaultdict(list)
     for p, b in built:
         _X2974(skipped, b['skipped'])

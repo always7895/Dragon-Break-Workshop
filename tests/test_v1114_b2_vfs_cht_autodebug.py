@@ -1,5 +1,6 @@
 import os, struct, tempfile, time, unittest, zlib
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from fixture import FakeMO2, ROOT, ae, af, ain, at, md, modops, po, put, rbytes, rjson, rtxt, wjson
@@ -8,6 +9,8 @@ import modops_autodebug as ad
 import modops_fastpath as fp
 import modops_finalscan as fs
 import modops_lstring as ls
+import modops_model_translate as mt
+import modops_shared as sh
 import modops_translate as tr
 import modops_uiqa as uiqa
 import modops_vfs_engine as vfs
@@ -605,6 +608,103 @@ class B2VfsChtAutoDebugTests(FakeMO2, unittest.TestCase):
             put(zh_p, tampered_blob)
             ver_tamp = fs.verify_final_winners(self.ctx, scan=tr.scan_profile(self.ctx, validated_targets=built['validated_targets']))
             at(any('UNVERIFIED_FILL_OVERRIDE' in p for p in ver_tamp['gate_problems']), ver_tamp['gate_problems'])
+
+    def test_11_rbytes_bsa_resource_and_original_fill_txt_sources(self):
+        rel = 'interface/translations/bsamod_english.txt'
+        utf16_payload = b'\xff\xfe' + '$GREET\tHello BSA World\r\n'.encode('utf-16-le')
+        rel_utf8 = 'interface/translations/utf8mod_english.txt'
+        bsa_p = self.mp('BsaMod') / 'BsaMod.bsa'
+        md(bsa_p.parent)
+        write_bsa(bsa_p, {rel: utf16_payload, rel_utf8: b'$X\tPlain UTF8\n'})
+        res_map = tr._bsa_resources(bsa_p)
+        bsa_res, bsa_utf8 = res_map[rel], res_map[rel_utf8]
+        at(isinstance(bsa_res, tr._BSAResource))
+        ae(utf16_payload, sh.rbytes(bsa_res))
+        loose = put(self.mp('LooseMod') / 'sample.bin', b'LOOSE-BYTES')
+        class _PL:
+            def __fspath__(self): return str(loose)
+        ae((b'LOOSE-BYTES', b'LOOSE-BYTES', b'LOOSE-BYTES'),
+           (sh.rbytes(str(loose)), sh.rbytes(loose), sh.rbytes(_PL())))
+        with self.assertRaises(TypeError):
+            sh.rbytes(object())
+        fill_txt = put(self.mp(tr.FILL_MOD) / 'Interface/Translations/bsamod_english.txt',
+                       b'\xff\xfe' + '$GREET\t你好 BSA 世界\r\n'.encode('utf-16-le'))
+        rel_gone = 'interface/translations/gonemod_english.txt'
+        gone_res = tr._BSAResource(self.mp('GoneMod') / 'Missing.bsa', rel_gone, bsa_res.entry)
+        scan = SimpleNamespace(
+            providers={
+                rel: [('BsaMod', bsa_res), (tr.FILL_MOD, fill_txt)],
+                rel_utf8: [('BsaMod', bsa_utf8), (tr.FILL_MOD, fill_txt)],
+                rel_gone: [('GoneMod', gone_res), (tr.FILL_MOD, fill_txt)],
+            },
+            winners={
+                rel: (tr.FILL_MOD, fill_txt),
+                rel_utf8: (tr.FILL_MOD, fill_txt),
+                rel_gone: (tr.FILL_MOD, fill_txt),
+            },
+        )
+        ae([(rel, 'BsaMod', ['Hello BSA World'])], list(mt._original_fill_txt_sources(scan)))
+
+    def test_12_build_cht_fill_lpt_worker_ordering_determinism(self):
+        def _misc_esp(mod_name, esp_name, count, base_id, masters=()):
+            recs = [record(b'MISC', base_id + i, [
+                sub(b'EDID', f'{Path(esp_name).stem}_{i}\x00'.encode()),
+                sub(b'FULL', f'{Path(esp_name).stem} Item {i}\x00'.encode()),
+            ]) for i in range(count)]
+            put(self.mp(mod_name) / esp_name, plugin_bytes([group(b'MISC', recs)], masters=masters))
+
+        _misc_esp('ModSmall', 'SmallA.esp', 1, 0x800)
+        _misc_esp('ModMed', 'MedB.esp', 3, 0x810)
+        _misc_esp('ModBig', 'BigC.esp', 8, 0x820)
+        _misc_esp(tr.CONFLICT_PATCH_MOD, 'ModOps - Conflict Patch.esp', 6, 0x850)
+        wjson(self.mp(tr.CONFLICT_PATCH_MOD) / '.modops-generate.json', {'files': {}})
+        put(self.pf('modlist.txt'), f'+{tr.CONFLICT_PATCH_MOD}\n+ModBig\n+ModMed\n+ModSmall\n')
+        pls = ['SmallA.esp', 'MedB.esp', 'BigC.esp', 'ModOps - Conflict Patch.esp']
+        put(self.pf('plugins.txt'), ''.join(f'*{p}\n' for p in pls))
+        put(self.pf('loadorder.txt'), ''.join(f'{p}\n' for p in pls))
+        dictionary = {
+            f'{Path(p).stem} Item {i}': f'{zh}{i}'
+            for p, n, zh in (
+                ('SmallA.esp', 1, '繁體小物'),
+                ('MedB.esp', 3, '繁體中物'),
+                ('BigC.esp', 8, '繁體大物'),
+                ('ModOps - Conflict Patch.esp', 6, '繁體衝突補丁'),
+            )
+            for i in range(n)
+        }
+        sc = tr.scan_profile(self.ctx)
+        submitted = []
+        orig_fill_one = tr._fill_one
+
+        def _spy_fill(plugin, items, *a, **kw):
+            submitted.append((plugin['name'], len(items)))
+            if plugin['name'] == 'BigC.esp':
+                time.sleep(0.02)
+            return orig_fill_one(plugin, items, *a, **kw)
+
+        out_par = self.mo2 / 'mods/ModOps - CHT Fill/ModOps - CHT Fill.esp'
+        with mock.patch.object(tr, '_fill_one', side_effect=_spy_fill), \
+             mock.patch.object(tr, '_X4201', return_value=4):
+            rep_par = tr.build_cht_fill(self.ctx, dictionary, out_par, scan=sc)
+        # LPT submits heaviest jobs first; verify BigC (8) and Conflict Patch (6) beat SmallA (1)
+        counts_by_dispatch = [cnt for _, cnt in submitted]
+        ae([8, 6, 3, 1], sorted(counts_by_dispatch, reverse=True))
+        ae(['SmallA.esp', 'MedB.esp', 'BigC.esp', 'ModOps - Conflict Patch.esp'], [f['source'] for f in rep_par['files']])
+        # Compare against deterministic serial execution (max_workers=1)
+        serial_order = []
+        def _serial_fill(plugin, items, *a, **kw):
+            serial_order.append(plugin['name'])
+            return orig_fill_one(plugin, items, *a, **kw)
+        out_ser = self.mo2 / 'mods/ModOps - CHT Fill Serial/ModOps - CHT Fill.esp'
+        with mock.patch.object(tr, '_fill_one', side_effect=_serial_fill), \
+             mock.patch.object(tr, '_X601', return_value=True):
+            rep_ser = tr.build_cht_fill(self.ctx, dictionary, out_ser, scan=sc)
+        # Under single-threaded dispatch, exact LPT submission order is strictly heaviest-first!
+        ae(['BigC.esp', 'ModOps - Conflict Patch.esp', 'MedB.esp', 'SmallA.esp'], serial_order)
+        ae([(f['source'], Path(f['path']).name, f['records'], f['strings'], f['masters']) for f in rep_ser['files']],
+           [(f['source'], Path(f['path']).name, f['records'], f['strings'], f['masters']) for f in rep_par['files']])
+        ae(list(rep_ser['validated_targets']['plugin_text'].items()),
+           list(rep_par['validated_targets']['plugin_text'].items()))
 
 
 if __name__ == '__main__':
